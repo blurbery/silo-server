@@ -99,33 +99,33 @@ import { numberText, useT, type MessageKey } from "@/i18n";
 const STATUS_CONFIG = {
   queued: {
     icon: Clock,
-    color: "text-info",
+    color: "text-info-label",
     bg: "bg-info/10 border-info/20",
     label: "web.admin.historyImport.status.queued",
   },
   running: {
     icon: Loader2,
-    color: "text-warning",
+    color: "text-warning-label",
     bg: "bg-warning/10 border-warning/20",
     label: "web.admin.historyImport.status.running",
     spin: true,
   },
   canceling: {
     icon: Loader2,
-    color: "text-warning",
+    color: "text-warning-label",
     bg: "bg-warning/10 border-warning/20",
     label: "web.admin.historyImport.status.canceling",
     spin: true,
   },
   completed: {
     icon: CheckCircle2,
-    color: "text-success",
+    color: "text-success-label",
     bg: "bg-success/10 border-success/20",
     label: "web.admin.historyImport.status.completed",
   },
   failed: {
     icon: XCircle,
-    color: "text-destructive",
+    color: "text-destructive-label",
     bg: "bg-destructive/10 border-destructive/20",
     label: "web.admin.historyImport.status.failed",
   },
@@ -336,6 +336,7 @@ function SourceDialog({
           <div className="space-y-1.5">
             <Label htmlFor="src-url">{t("web.admin.historyImport.sourceDialog.serverUrl")}</Label>
             <Input
+              dir="ltr"
               id="src-url"
               placeholder={hints.url}
               value={baseURL}
@@ -666,7 +667,7 @@ function TokenDialog({
           )}
         </div>
         {conflict ? <ImportEditorConflict onReload={reload} /> : null}
-        <DialogFooter className="gap-2">
+        <DialogFooter className="gap-2 sm:flex-wrap">
           {source.has_admin_token && (
             <Button
               variant="destructive"
@@ -1032,7 +1033,7 @@ function SourceBar({
                 <SelectItem key={s.id} value={String(s.id)}>
                   <span className="flex items-center gap-2">
                     {s.name}
-                    <Badge variant="outline" className="text-[10px] capitalize">
+                    <Badge variant="outline" className="text-[0.625rem] capitalize">
                       {s.source_type}
                     </Badge>
                   </span>
@@ -1464,11 +1465,11 @@ function RunsSection({ sourceId }: { sourceId: number }) {
                           })}
                         </p>
                         {run.connection_mode === "admin_token" ? (
-                          <Badge variant="outline" className="text-[10px]">
+                          <Badge variant="outline" className="text-[0.625rem]">
                             {t("web.admin.historyImport.runs.badgeAdmin")}
                           </Badge>
                         ) : (
-                          <Badge variant="secondary" className="text-[10px]">
+                          <Badge variant="secondary" className="text-[0.625rem]">
                             {t("web.admin.historyImport.runs.badgeSelf")}
                           </Badge>
                         )}
@@ -1568,6 +1569,12 @@ function RunsSection({ sourceId }: { sourceId: number }) {
                             {t("web.admin.historyImport.runs.stat.favorites")}
                           </p>
                           <p>{numberText(run.favorites_imported)}</p>
+                        </div>
+                        <div>
+                          <p className="font-medium">
+                            {t("web.admin.historyImport.runs.stat.ratings")}
+                          </p>
+                          <p>{numberText(run.ratings_imported)}</p>
                         </div>
                         <div>
                           <p className="font-medium">
@@ -1816,7 +1823,8 @@ function AdminHistoryImportPage() {
 
 // PlexAdminImportLimits states what an admin-token Plex import cannot read. Plex
 // session history only records finished plays; resume points, titles marked
-// watched, and watchlists are per-user state that only the user's own sign-in reaches.
+// watched, watchlists, and ratings are per-user state that only the user's own
+// sign-in reaches.
 function PlexAdminImportLimits() {
   const t = useT();
   const headingId = useId();
@@ -1836,6 +1844,7 @@ function PlexAdminImportLimits() {
           <li>{t("web.admin.historyImport.plexLimits.resumePoints")}</li>
           <li>{t("web.admin.historyImport.plexLimits.markedWatched")}</li>
           <li>{t("web.admin.historyImport.plexLimits.watchlists")}</li>
+          <li>{t("web.admin.historyImport.plexLimits.ratings")}</li>
         </ul>
         <p>{t("web.admin.historyImport.plexLimits.outro")}</p>
       </div>

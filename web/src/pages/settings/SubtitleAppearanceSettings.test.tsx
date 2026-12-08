@@ -1,178 +1,188 @@
-// @vitest-environment jsdom
-
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-import type { EffectiveSetting, EffectiveSettingsMap } from "@/hooks/queries/settingValues";
-import { SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
-import { DEFAULT_SUBTITLE_APPEARANCE } from "@/lib/subtitleAppearance";
-
-const mocks = vi.hoisted(() => ({
-  useEffectiveSettings: vi.fn(),
-  useSetSettingValue: vi.fn(),
-  useClearSettingValue: vi.fn(),
-  useSubtitleAppearanceSetting: vi.fn(),
-  useSubtitleSyncSetting: vi.fn(),
-}));
-
-vi.mock("@/hooks/queries/settingValues", async () => {
-  const actual = await vi.importActual<typeof import("@/hooks/queries/settingValues")>(
-    "@/hooks/queries/settingValues",
-  );
-
-  return {
-    ...actual,
-    useEffectiveSettings: (...args: unknown[]) => mocks.useEffectiveSettings(...args),
-    useSetSettingValue: (...args: unknown[]) => mocks.useSetSettingValue(...args),
-    useClearSettingValue: (...args: unknown[]) => mocks.useClearSettingValue(...args),
-  };
-});
-
-vi.mock("@/hooks/queries/subtitleAppearance", () => ({
-  useSubtitleAppearanceSetting: (...args: unknown[]) => mocks.useSubtitleAppearanceSetting(...args),
-}));
-
-vi.mock("@/hooks/queries/subtitleSync", async () => {
-  const actual = await vi.importActual<typeof import("@/hooks/queries/subtitleSync")>(
-    "@/hooks/queries/subtitleSync",
-  );
-  return {
-    ...actual,
-    useSubtitleSyncSetting: (...args: unknown[]) => mocks.useSubtitleSyncSetting(...args),
-  };
-});
-
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setAccessToken, setProfileId } from "@/api/client";
+import type { V2Result } from "@/api/v2/request";
+import { createHarness, fakeSettingsServer } from "@/hooks/queries/settingsServer.test-support";
+import { SETTING_KEYS } from "@/lib/settingsContract";
 import SubtitleAppearanceSettings from "./SubtitleAppearanceSettings";
 
-// The appearance panel renders a Slider, whose Radix primitive measures itself.
-// jsdom has no ResizeObserver, so stub one — the measurement is irrelevant to
-// what these tests assert.
-class NoopResizeObserver {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
-globalThis.ResizeObserver ??= NoopResizeObserver as unknown as typeof ResizeObserver;
+const v2Mock = vi.hoisted(() => vi.fn());
+vi.mock("@/api/v2/request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/v2/request")>()),
+  v2: v2Mock,
+}));
 
-function resolved(
-  key: SettingKey,
-  value: unknown,
-  source: EffectiveSetting["source"],
-): EffectiveSettingsMap {
-  return { [key]: { key, value, source } };
-}
+beforeEach(() => {
+  setAccessToken("account-token");
+  setProfileId("profile-1");
+});
 
-describe("SubtitleAppearanceSettings", () => {
-  let mutate: ReturnType<typeof vi.fn>;
-  let mutateAsync: ReturnType<typeof vi.fn>;
-  let clearMutateAsync: ReturnType<typeof vi.fn>;
-  let save: ReturnType<typeof vi.fn>;
-  let reset: ReturnType<typeof vi.fn>;
-  let saveSync: ReturnType<typeof vi.fn>;
+afterEach(() => {
+  setAccessToken(null);
+  setProfileId(null);
+  v2Mock.mockReset();
+});
 
-  beforeEach(() => {
-    mocks.useEffectiveSettings.mockReset();
-    mocks.useSetSettingValue.mockReset();
-    mocks.useClearSettingValue.mockReset();
-    mocks.useSubtitleAppearanceSetting.mockReset();
-    mocks.useSubtitleSyncSetting.mockReset();
-    mutate = vi.fn();
-    mutateAsync = vi.fn().mockResolvedValue(undefined);
-    clearMutateAsync = vi.fn().mockResolvedValue(undefined);
-    save = vi.fn().mockResolvedValue(undefined);
-    reset = vi.fn().mockResolvedValue(undefined);
-    saveSync = vi.fn().mockResolvedValue(undefined);
+const brightnessKey = SETTING_KEYS.PLAYBACK_SUBTITLE_BRIGHTNESS;
+const appearanceKey = SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE;
+const resetLabel = "Reset subtitle appearance to the default";
 
-    mocks.useEffectiveSettings.mockReturnValue({ data: {}, isLoading: false });
-    mocks.useSetSettingValue.mockReturnValue({ isPending: false, mutate, mutateAsync });
-    mocks.useClearSettingValue.mockReturnValue({
-      isPending: false,
-      mutate: vi.fn(),
-      mutateAsync: clearMutateAsync,
-    });
-    mocks.useSubtitleAppearanceSetting.mockReturnValue({
-      appearance: DEFAULT_SUBTITLE_APPEARANCE,
-      isCustomized: false,
-      save,
-      reset,
-      isSaving: false,
-      isLoading: false,
-    });
-    mocks.useSubtitleSyncSetting.mockReturnValue({
-      offsetMs: 0,
-      isLoaded: true,
-      save: saveSync,
-      reset: vi.fn(),
-      isSaving: false,
-    });
+function serveCustomizedSubtitles(
+  revision: number,
+  reads: Partial<Record<typeof appearanceKey | typeof brightnessKey, () => Promise<void>>> = {},
+) {
+  const rows = fakeSettingsServer(
+    v2Mock,
+    brightnessKey,
+    [
+      {
+        key: brightnessKey,
+        scope: "profile",
+        profileId: "profile-1",
+        value: { sdr: 100, hdr: 40, dolbyVision: 100 },
+      },
+    ],
+    revision,
+  );
+  const server = v2Mock.getMockImplementation()!;
+  let appearanceCustomized = true;
+  v2Mock.mockImplementation(async (operation, options) => {
+    if (operation === "GET /api/v2/settings/values/effective") {
+      for (const key of [appearanceKey, brightnessKey]) {
+        if (options.query.keys.includes(key)) await reads[key]?.();
+      }
+      const effective: V2Result<"GET /api/v2/settings/values/effective"> = await server(
+        operation,
+        options,
+      );
+      if (options.query.keys.includes(appearanceKey)) {
+        effective.items.push({
+          key: appearanceKey,
+          value: appearanceCustomized ? { fontSize: "large" } : {},
+          source: appearanceCustomized ? "profile" : "default",
+          constrained: false,
+          definition_revision: revision,
+        });
+      }
+      return effective;
+    }
+    if (
+      operation === "DELETE /api/v2/settings/values/{key}" &&
+      options.path.key === appearanceKey
+    ) {
+      appearanceCustomized = false;
+      return;
+    }
+    return server(operation, options);
   });
+  return rows;
+}
 
-  afterEach(cleanup);
-
-  it("clears the stored metadata exceptions rather than saving an empty map", async () => {
-    mocks.useEffectiveSettings.mockReturnValue({
-      data: resolved(SETTING_KEYS.CATALOG_METADATA_LANGUAGE_OVERRIDES, { ja: "en" }, "profile"),
-      isLoading: false,
+it.each([appearanceKey, brightnessKey])(
+  "waits for %s before resetting both settings",
+  async (key) => {
+    let finishRead!: () => void;
+    const read = new Promise<void>((resolve) => {
+      finishRead = resolve;
     });
-    render(<SubtitleAppearanceSettings />);
+    const rows = serveCustomizedSubtitles(32, { [key]: () => read });
+    const { wrapper } = createHarness();
+    render(<SubtitleAppearanceSettings />, { wrapper });
 
-    fireEvent.click(screen.getByRole("button", { name: /Remove/ }));
-
-    await waitFor(() =>
-      expect(clearMutateAsync).toHaveBeenCalledWith(
-        expect.objectContaining({
-          key: SETTING_KEYS.CATALOG_METADATA_LANGUAGE_OVERRIDES,
-          identity: { scope: "profile" },
-        }),
-      ),
+    const reset = await screen.findByRole("button", { name: resetLabel });
+    expect(reset).toBeDisabled();
+    fireEvent.click(reset);
+    expect(v2Mock).not.toHaveBeenCalledWith(
+      "DELETE /api/v2/settings/values/{key}",
+      expect.anything(),
     );
-  });
 
-  it("writes forced subtitles at profile scope as a typed boolean", () => {
-    render(<SubtitleAppearanceSettings />);
+    finishRead();
+    await waitFor(() => expect(reset).toBeEnabled());
+    fireEvent.click(reset);
 
-    // Contract default is true, so the first click stores an explicit false —
-    // the value the legacy profile column could not distinguish from unset.
-    fireEvent.click(screen.getByLabelText("Show forced subtitles"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: resetLabel })).toBeNull());
+    expect(rows).toEqual([]);
+  },
+);
 
-    // Awaited rather than fire-and-forget: the profile write is followed by a
-    // clear of any device override that would otherwise keep shadowing it.
-    expect(mutateAsync).toHaveBeenCalledWith({
-      key: SETTING_KEYS.PLAYBACK_SHOW_FORCED_SUBTITLES,
-      value: false,
-      identity: { scope: "profile" },
+it("allows appearance reset when the server does not support brightness", async () => {
+  serveCustomizedSubtitles(31);
+  const { wrapper } = createHarness();
+  render(<SubtitleAppearanceSettings />, { wrapper });
+
+  const reset = await screen.findByRole("button", { name: resetLabel });
+  await waitFor(() => expect(reset).toBeEnabled());
+  fireEvent.click(reset);
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: resetLabel })).toBeNull());
+  expect(v2Mock).not.toHaveBeenCalledWith(
+    "DELETE /api/v2/settings/values/{key}",
+    expect.objectContaining({ path: { key: brightnessKey } }),
+  );
+});
+
+it.each([appearanceKey, brightnessKey])(
+  "can retry a failed %s read before resetting",
+  async (key) => {
+    const read = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("Settings read failed"))
+      .mockResolvedValue(undefined);
+    serveCustomizedSubtitles(32, { [key]: read });
+    const { wrapper } = createHarness();
+    render(<SubtitleAppearanceSettings />, { wrapper });
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const reset = await screen.findByRole("button", { name: resetLabel });
+    expect(reset).toBeDisabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(reset).toBeEnabled());
+  },
+);
+
+it("discards unsaved brightness when the active profile changes with an identical baseline", async () => {
+  fakeSettingsServer(v2Mock, SETTING_KEYS.PLAYBACK_SUBTITLE_BRIGHTNESS, [], 32);
+  const { wrapper } = createHarness();
+  const { rerender } = render(<SubtitleAppearanceSettings />, { wrapper });
+  const hdr = await screen.findByRole("spinbutton", { name: "HDR brightness" });
+  await waitFor(() => expect(hdr).toBeEnabled());
+  fireEvent.change(hdr, { target: { value: "45" } });
+  fireEvent.blur(hdr);
+  expect(hdr).toHaveValue(45);
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+
+  setProfileId("profile-2");
+  rerender(<SubtitleAppearanceSettings />);
+
+  const newHdr = await screen.findByRole("spinbutton", { name: "HDR brightness" });
+  await waitFor(() => expect(newHdr).toBeEnabled());
+  expect(newHdr).toHaveValue(100);
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save).toBeDisabled();
+  fireEvent.click(save);
+  expect(v2Mock).not.toHaveBeenCalledWith("PUT /api/v2/settings/values/{key}", expect.anything());
+});
+
+it.each([
+  ["shows", true],
+  ["hides", false],
+])("%s the device-only note for this device's own brightness", async (_, override) => {
+  const rows = serveCustomizedSubtitles(32);
+  if (override) {
+    rows.push({
+      key: brightnessKey,
+      scope: "profile_device",
+      profileId: "profile-1",
+      deviceId: "device-1",
+      value: { sdr: 70, hdr: 90, dolbyVision: 95 },
     });
-  });
+  }
+  const { wrapper } = createHarness();
+  render(<SubtitleAppearanceSettings />, { wrapper });
 
-  it("saves the profile's subtitle offset from the timing control", () => {
-    mocks.useSubtitleSyncSetting.mockReturnValue({
-      offsetMs: -300,
-      isLoaded: true,
-      save: saveSync,
-      reset: vi.fn(),
-      isSaving: false,
-    });
-    render(<SubtitleAppearanceSettings />);
-
-    expect(screen.getByText("−300 ms")).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Subtitle offset" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Show subtitles 100 ms later" }));
-    expect(saveSync).toHaveBeenCalledWith(-200);
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(saveSync).toHaveBeenLastCalledWith(0);
-  });
-
-  it("keeps the timing control disabled until the saved offset has loaded", () => {
-    mocks.useSubtitleSyncSetting.mockReturnValue({
-      offsetMs: 0,
-      isLoaded: false,
-      save: saveSync,
-      reset: vi.fn(),
-      isSaving: false,
-    });
-    render(<SubtitleAppearanceSettings />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Show subtitles 100 ms later" }));
-    expect(saveSync).not.toHaveBeenCalled();
-  });
+  await waitFor(() => expect(screen.getByRole("button", { name: resetLabel })).toBeEnabled());
+  const note = screen.queryByText(/saved only on this device/);
+  if (override) expect(note).toBeInTheDocument();
+  else expect(note).not.toBeInTheDocument();
 });

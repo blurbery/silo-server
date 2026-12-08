@@ -40,6 +40,8 @@ type PlaybackStopResult struct {
 	MediaItemID           string
 	DurationSeconds       float64
 	FinalPositionSeconds  float64
+	ProgressWritten       bool
+	WatchStateErr         error
 	Completed             bool
 	SkippedBelowMinResume bool
 	HistoryID             string
@@ -91,12 +93,12 @@ func (s *Service) RecordManualMarkWatchedWithResult(ctx context.Context, userID 
 // RecordSpannedEpisodesWatched marks the later episodes of a completed
 // multi-episode file watched, recorded as playback like the play of its first
 // episode. Episodes the profile already completed are left alone.
-func (s *Service) RecordSpannedEpisodesWatched(ctx context.Context, userID int, profileID string, targets []LeafWatchTarget, watchedAt time.Time) error {
+func (s *Service) RecordSpannedEpisodesWatched(ctx context.Context, userID int, profileID string, targets []LeafWatchTarget, watchedAt time.Time) (bool, error) {
 	if len(targets) == 0 {
-		return nil
+		return false, nil
 	}
-	_, err := s.recordMarkWatched(ctx, userID, profileID, targets, watchedAt, userstore.WatchHistorySourcePlayback)
-	return err
+	result, err := s.recordMarkWatched(ctx, userID, profileID, targets, watchedAt, userstore.WatchHistorySourcePlayback)
+	return len(result.Entries) != 0, err
 }
 
 // RecordManualMarkUnwatched clears the targets' watched state and resume
@@ -134,7 +136,7 @@ func (s *Service) RecordPlaybackStop(
 		FinalPositionSeconds: position,
 	}
 	// Below minimum resume threshold — skip both progress and history.
-	if duration > 0 && position > 0 && position/duration < userstore.MinResumeFraction(thresholds.MinResumePct) {
+	if _, _, skip := userstore.ResolveProgressState(position, duration, thresholds); skip {
 		result.SkippedBelowMinResume = true
 		return result, nil
 	}
@@ -148,6 +150,7 @@ func (s *Service) RecordPlaybackStop(
 	if err := store.SetProgress(ctx, profileID, targetID, position, duration, thresholds); err != nil {
 		return result, err
 	}
+	result.ProgressWritten = true
 	if hints.FileID > 0 {
 		if err := store.UpdateProgressHints(ctx, profileID, targetID, hints); err != nil {
 			return result, err
@@ -160,7 +163,7 @@ func (s *Service) RecordPlaybackStop(
 		MediaItemID:     targetID,
 		WatchedAt:       formatWatchedAt(watchedAt),
 		DurationSeconds: duration,
-		Completed:       duration > 0 && position/duration > userstore.WatchedFraction(thresholds.WatchedPct),
+		Completed:       thresholds.Watched(position, duration),
 		Source:          userstore.WatchHistorySourcePlayback,
 	}
 	s.applyStableIdentity(ctx, &entry)
@@ -172,6 +175,60 @@ func (s *Service) RecordPlaybackStop(
 	result.HistoryID = historyID
 	if entry.Completed {
 		s.notifyWatchedCompleted(ctx, userID, profileID, []string{targetID})
+	}
+	return result, nil
+}
+
+// RecordFinalPlaybackStop persists the watch state for an arbitrated native
+// stop. The stop identity survives lease takeover and reply loss.
+func (s *Service) RecordFinalPlaybackStop(
+	ctx context.Context,
+	userID int,
+	profileID, targetID string,
+	duration, position float64,
+	watchedAt, replayUntil time.Time,
+	hints userstore.VersionHints,
+	thresholds userstore.ProgressThresholds,
+	historyID string,
+	spannedTargets []LeafWatchTarget,
+) (PlaybackStopResult, error) {
+	result := PlaybackStopResult{MediaItemID: targetID, DurationSeconds: duration, FinalPositionSeconds: position}
+	_, completed, skip := userstore.ResolveProgressState(position, duration, thresholds)
+	if skip {
+		result.SkippedBelowMinResume = true
+		return result, nil
+	}
+	store, err := s.storeForUser(ctx, userID)
+	if err != nil {
+		return result, err
+	}
+	entry := userstore.WatchHistoryEntry{
+		ID: historyID, ProfileID: profileID, MediaItemID: targetID,
+		WatchedAt: formatWatchedAt(watchedAt), DurationSeconds: duration,
+		Completed: completed, Source: userstore.WatchHistorySourcePlayback,
+	}
+	s.applyStableIdentity(ctx, &entry)
+	spannedIDs := make([]string, 0, len(spannedTargets))
+	for _, target := range spannedTargets {
+		spannedIDs = append(spannedIDs, target.MediaItemID)
+	}
+	targets, entries := s.markWatchedBatchEntries(ctx, profileID, spannedIDs, watchedAt, userstore.WatchHistorySourcePlayback, false)
+	spanned, alreadyRecorded, err := userstore.CommitPlaybackStop(ctx, store, userstore.PlaybackStopWrite{
+		Entry: entry, ReplayUntil: replayUntil, PositionSeconds: position, Thresholds: thresholds, Hints: hints, SpannedTargets: targets, SpannedHistory: entries,
+	})
+	if err != nil {
+		return result, err
+	}
+	result.Completed = completed
+	result.AlreadyRecorded = alreadyRecorded
+	result.ProgressWritten = true
+	result.HistoryID = historyID
+	if completed && !alreadyRecorded {
+		ids := []string{targetID}
+		for _, episode := range spanned {
+			ids = append(ids, episode.MediaItemID)
+		}
+		s.notifyWatchedCompleted(ctx, userID, profileID, ids)
 	}
 	return result, nil
 }
@@ -203,7 +260,7 @@ func (s *Service) RecordPlaybackStopOnce(
 		DurationSeconds:      duration,
 		FinalPositionSeconds: position,
 	}
-	if duration > 0 && position > 0 && position/duration < userstore.MinResumeFraction(thresholds.MinResumePct) {
+	if _, _, skip := userstore.ResolveProgressState(position, duration, thresholds); skip {
 		result.SkippedBelowMinResume = true
 		return result, nil
 	}
@@ -220,7 +277,7 @@ func (s *Service) RecordPlaybackStopOnce(
 		MediaItemID:     targetID,
 		WatchedAt:       formatWatchedAt(watchedAt),
 		DurationSeconds: duration,
-		Completed:       duration > 0 && position/duration > userstore.WatchedFraction(thresholds.WatchedPct),
+		Completed:       thresholds.Watched(position, duration),
 		Source:          userstore.WatchHistorySourcePlayback,
 	}
 	s.applyStableIdentity(ctx, &entry)
@@ -271,10 +328,20 @@ func (s *Service) RecordImportedWatchWithSource(
 	if err != nil {
 		return false, err
 	}
+	// History first: adding it again for the same watched time is a no-op,
+	// and progress is what callers compare a redelivered event against
+	// (webhook sync's stale check). If the history write fails, progress
+	// stays as it was, so the event still looks new and its retry writes
+	// both (#5525). A provider that stamps events on receipt (Plex) gives a
+	// retry a new watched time, so only same-second dedup applies to it.
+	added, err := s.addImportedHistoryIfMissingWithSource(ctx, store, profileID, targetID, duration, completed, watchedAt, source)
+	if err != nil {
+		return false, err
+	}
 	if err := store.SetProgressAt(ctx, profileID, targetID, position, duration, completed, updatedAt); err != nil {
 		return false, err
 	}
-	return s.addImportedHistoryIfMissingWithSource(ctx, store, profileID, targetID, duration, completed, watchedAt, source)
+	return added, nil
 }
 
 func (s *Service) RecordImportedWatchIfNewerWithSource(

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/activitylog"
+	"github.com/Silo-Server/silo-server/internal/artworkserve"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/cache"
@@ -67,7 +68,6 @@ type Dependencies struct {
 	TokenGenerator  func() string
 	SessionStore    *SessionStore
 	IDCodec         *ResourceIDCodec
-	ImageCache      *ImageCache
 	DeviceProfiles  *DeviceProfileStore
 	PlaybackStore   CompatPlaybackStore
 	// RecipeNodeStore hands remote-transcode reconstruction recipes to the
@@ -104,6 +104,15 @@ type Dependencies struct {
 	// the server's local network only when it is a direct URL to this store
 	// (artworkurl.FetchContext); every other URL reaches public addresses only.
 	ArtworkStore blobstore.Store
+	// StreamStoredArtwork makes the image routes answer a stored image with its
+	// bytes, read from ArtworkStore, instead of a redirect to a link. It is set
+	// where the links point back at this server (a local store) or at a token
+	// endpoint, so a stored image never leaves through a link a cache keeps.
+	// Other S3 installs redirect.
+	StreamStoredArtwork bool
+	// ArtworkRepair queues the repair of a stored image a streamed request finds
+	// missing. Nil queues none.
+	ArtworkRepair artworkserve.Repairer
 	// AvatarStore holds uploaded profile avatars (the native API's
 	// ProfileHandler.AvatarStore). Nil serves no user avatars.
 	AvatarStore blobstore.Store
@@ -144,9 +153,9 @@ type Dependencies struct {
 	// Person repository
 	PersonRepo *catalog.PersonRepository
 
-	// Library poster presigning
-	PosterPresigner LibraryPosterPresigner
-	PresignTTL      time.Duration
+	// LibraryArtwork resolves library poster and collection artwork keys. Nil
+	// resolves none.
+	LibraryArtwork LibraryArtworkResolver
 
 	// Playback
 	SessionMgr SessionManagerInterface
@@ -154,7 +163,16 @@ type Dependencies struct {
 	// admin live-session table right after compat playback starts/stops, so
 	// the activity dashboard doesn't wait for the periodic reconciler tick.
 	// Optional.
-	SessionSyncer     PlaybackSessionSyncer
+	SessionSyncer PlaybackSessionSyncer
+
+	// RestoreReconstructedWatch returns the watch-time measurement saved for
+	// a native session, so one this server rebuilds after a restart keeps
+	// measuring the same play. Optional.
+	RestoreReconstructedWatch func(ctx context.Context, sessionID string) (playback.WatchTime, bool)
+	// StreamEnds stores where a transcode found a file's media ends; nil
+	// stores nothing.
+	StreamEnds *playback.StreamEndRecorder
+
 	MarkerPopulation  MarkerPopulationService
 	FileResolver      FilePathResolver
 	MediaSourceOwners MediaSourceOwnerLookup // optional; resolves media-source ids sent as item ids

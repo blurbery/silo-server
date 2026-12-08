@@ -41,7 +41,7 @@ func TestAutoUpdateInstallsFanartTVFromTheForkCatalogOnce(t *testing.T) {
 	}}
 	installed := &Installation{ID: 11, PluginID: pluginIDFanartTV}
 	installer := installingAutoUpdateInstaller{fakeAutoUpdateInstaller: &fakeAutoUpdateInstaller{}, installed: installed}
-	service := NewAutoUpdateService(&fakeAutoUpdateRepositories{}, installations, catalog, installer, nil, nil, nil)
+	service := NewAutoUpdateService(&fakeAutoUpdateRepositories{}, installations, catalog, installer, nil, nil)
 	var hooked []*Installation
 	service.SetOnInstalled(func(_ context.Context, installation *Installation) {
 		hooked = append(hooked, installation)

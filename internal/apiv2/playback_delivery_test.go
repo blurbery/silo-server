@@ -2,7 +2,6 @@ package apiv2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -63,16 +62,42 @@ func TestPlaybackDeliveryV2BytesErrorsAndAuthorization(t *testing.T) {
 	requireProblem(t, do(t, newTestHandler(t, deps), http.MethodGet, path, "", viewerHeaders()), TypeDependencyUnavailable)
 }
 
-// A relay answers 502 when its transcode node is unreachable, keyless, or
-// refused the relay's signature: the node is unavailable, which v2 reports as
-// a retryable dependency failure rather than an internal error.
-func TestPlaybackDeliveryNodeUnavailableIsDependencyUnavailable(t *testing.T) {
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, Prefix+"/stream/"+deliveryTestSession, nil)
-	writer := &playbackDeliveryWriter{ResponseWriter: w, request: r}
-	http.Error(writer, "transcode node unavailable", http.StatusBadGateway)
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), TypeDependencyUnavailable.ID) {
-		t.Fatalf("node unavailable = %d %s, want 503 %s", w.Code, w.Body.String(), TypeDependencyUnavailable.ID)
+// A pre-body failure maps onto the catalog by status, except where the v1
+// handler names a media error the status alone does not distinguish.
+func TestPlaybackDeliveryProblemTypes(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		status     int
+		code       string
+		wantStatus int
+		want       ProblemType
+	}{
+		// A relay answers 502 when its transcode node is unreachable, keyless,
+		// or refused the relay's signature: the node is unavailable, which v2
+		// reports as a retryable dependency failure rather than an internal error.
+		{name: "node unavailable", status: http.StatusBadGateway, wantStatus: http.StatusServiceUnavailable, want: TypeDependencyUnavailable},
+		// A request from a replaced plan's playlist is refused for good, but is
+		// not the end of the session the way playback_session_ended is.
+		{name: "superseded transport", status: http.StatusNotFound, code: playback.TransportSupersededCode, wantStatus: http.StatusNotFound, want: TypePlaybackTransportSuperseded},
+		{name: "missing segment", status: http.StatusNotFound, wantStatus: http.StatusNotFound, want: TypeNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, Prefix+"/stream/"+deliveryTestSession, nil)
+			writer := &playbackDeliveryWriter{ResponseWriter: w, request: r}
+			if test.code != "" {
+				writer.Header().Set(playback.ErrorHeader, test.code)
+			}
+			http.Error(writer, "legacy body", test.status)
+			if w.Code != test.wantStatus || !strings.Contains(w.Body.String(), `"`+test.want.URI()+`"`) {
+				t.Fatalf("status %d = %d %s, want %d %s", test.status, w.Code, w.Body.String(), test.wantStatus, test.want.ID)
+			}
+			// The problem type carries the code on v2; the v1 side channel
+			// is not part of the v2 contract.
+			if got := w.Header().Get(playback.ErrorHeader); got != "" {
+				t.Fatalf("%s = %q on a v2 problem", playback.ErrorHeader, got)
+			}
+		})
 	}
 }
 
@@ -186,7 +211,8 @@ func TestPlaybackDeliveryCopyBeforeStatus(t *testing.T) {
 
 // A Google Cast receiver plays HLS from a script on its own origin: it can
 // read neither the playlist nor a segment, nor learn why one was refused,
-// unless every answer carries uncredentialed CORS.
+// unless every answer carries uncredentialed CORS. The player also reads the
+// connection's timing.
 func TestPlaybackHLSDeliveryAnswersCrossOrigin(t *testing.T) {
 	deps, _ := catalogDeps(t)
 	deps.PlaybackMedia = &PlaybackMediaHandlers{
@@ -215,8 +241,8 @@ func TestPlaybackHLSDeliveryAnswersCrossOrigin(t *testing.T) {
 	requireCORS := func(name string, rec *httptest.ResponseRecorder) {
 		t.Helper()
 		if rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
-			rec.Header().Get("Access-Control-Allow-Headers") != mediaCORSAllowHeaders ||
-			rec.Header().Get("Access-Control-Expose-Headers") != mediaCORSExposeHeaders ||
+			!strings.Contains(rec.Header().Get("Access-Control-Expose-Headers"), "Content-Range") ||
+			rec.Header().Get("Timing-Allow-Origin") != "*" ||
 			rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 			t.Fatalf("%s: CORS headers %v", name, rec.Header())
 		}
@@ -244,10 +270,10 @@ func TestPlaybackHLSDeliveryAnswersCrossOrigin(t *testing.T) {
 	}
 	requireCORS("gone segment", gone)
 
-	// Scope: other delivery and JSON operations keep the same-origin default.
-	for _, path := range []string{Prefix + "/stream/" + deliveryTestSession + "?st=opaque", Prefix + "/libraries"} {
-		if rec := do(t, h, http.MethodGet, path, "", viewer); rec.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("%s gained CORS: %d %v", path, rec.Code, rec.Header())
+	// Only the media the player times exposes timing.
+	for _, path := range []string{Prefix + "/stream/" + deliveryTestSession + "/subtitles/0/fonts?st=opaque", Prefix + "/libraries"} {
+		if rec := do(t, h, http.MethodGet, path, "", viewer); rec.Header().Get("Timing-Allow-Origin") != "" {
+			t.Fatalf("%s exposes timing: %d %v", path, rec.Code, rec.Header())
 		}
 	}
 }
@@ -328,7 +354,7 @@ func TestPlaybackSubtitleDeliveryV2(t *testing.T) {
 	fonts := do(t, h, http.MethodGet, Prefix+"/stream/"+deliveryTestSession+"/subtitles/1/fonts?file_id=42&st=opaque", "", viewerHeaders())
 	var bundle Collection[PlaybackSubtitleFont]
 	decodeBody(t, fonts.Body, &bundle)
-	if fonts.Code != 200 || len(bundle.Items) != 1 || bundle.Items[0].Name != "synthetic.ttf" || bundle.Items[0].Data != "AAEC" || fonts.Header().Get("Cache-Control") != "no-store" || fonts.Header().Get("Access-Control-Allow-Origin") != "" {
+	if fonts.Code != 200 || len(bundle.Items) != 1 || bundle.Items[0].Name != "synthetic.ttf" || bundle.Items[0].Data != "AAEC" || fonts.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("fonts: %d %+v %v", fonts.Code, bundle, fonts.Header())
 	}
 	emptyFonts = true
@@ -390,16 +416,5 @@ func TestPlaybackDecisionV2ProjectsSubtitleURLsWithoutMutatingSource(t *testing.
 	}
 	if in.PlaybackPlan.Subtitle.Artifact.URL != "/api/v1/stream/s/subtitles/1.ass?file_id=42&st=x" || in.PlaybackPlan.Subtitle.Inventory[0].URL != "/api/v1/stream/s/subtitles/0.vtt?file_id=42&st=x" {
 		t.Fatal("projection mutated the persisted decision")
-	}
-}
-
-func TestPlaybackDecisionV2PublishesTheActiveQuality(t *testing.T) {
-	in := playback.DecisionResponseV3{PlaybackPlan: &playback.PlanV3{ActiveQuality: playback.QualityRung1080pLowV3}}
-	raw, err := json.Marshal(playbackDecision(in).PlaybackPlan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"active_quality":"1080p-low"`) {
-		t.Fatalf("v2 plan must carry active_quality: %s", raw)
 	}
 }

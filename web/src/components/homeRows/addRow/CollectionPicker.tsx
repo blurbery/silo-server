@@ -50,11 +50,14 @@ export function CollectionPicker({
           onQueryChange={search.setQuery}
           filter={search.filter}
           onFilterChange={search.setFilter}
+          libraries={search.libraries}
+          library={search.library}
+          onLibraryChange={search.setLibrary}
         />
         {missing ? (
           <p
             role="status"
-            className="border-warning/40 bg-warning/10 border-b px-4 py-2.5 text-[13px]"
+            className="border-warning/40 bg-warning/10 border-b px-4 py-2.5 text-[0.8125rem]"
           >
             {t("web.home.addRow.collection.missing")}
           </p>
@@ -80,7 +83,7 @@ export function CollectionPicker({
           </RadioGroup>
         ) : (
           <p role="status" className="text-muted-foreground px-4 py-6 text-sm">
-            {collectionEmptyText(t, collections, search.query.trim())}
+            {collectionEmptyText(t, collections, search.query.trim(), search.library !== "all")}
           </p>
         )}
       </div>

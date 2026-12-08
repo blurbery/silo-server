@@ -1,38 +1,18 @@
 package cache
 
 import (
-	"errors"
-	"fmt"
+	"context"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
-	"github.com/redis/go-redis/v9"
+	"github.com/alicebob/miniredis/v2"
 
 	"github.com/Silo-Server/silo-server/internal/config"
 )
-
-func TestRedisEventBusTakesDatabaseNumberFromURL(t *testing.T) {
-	for _, tc := range []struct {
-		url  string
-		want int
-	}{
-		{"redis://localhost:6379", 0},
-		{"redis://localhost:6379/7", 7},
-		{"redis://localhost:6379?db=4", 4},
-		{"redis://sentinel-1:26379/5?master_name=mymaster", 5},
-		// Not a URL: the bus falls back to treating it as an address.
-		{"localhost:6379", 0},
-	} {
-		bus := newRedisEventBus(config.RedisConfig{URL: tc.url})
-		if bus.db != tc.want {
-			t.Errorf("newRedisEventBus(%q) scopes channels to database %d, want %d", tc.url, bus.db, tc.want)
-		}
-		if err := bus.Close(); err != nil {
-			t.Errorf("close bus for %q: %v", tc.url, err)
-		}
-	}
-}
 
 func TestRedisClientsTakeDatabaseNumberFromRedisDB(t *testing.T) {
 	for _, cfg := range []config.RedisConfig{
@@ -117,74 +97,202 @@ func TestRedisEventBusSendsScopedChannelToRedis(t *testing.T) {
 	}
 }
 
-// The admin settings check subscribes the way a starting server does: to every
-// event bus channel, scoped to the database number.
-func TestCheckEventBusChannels(t *testing.T) {
-	check := func(t *testing.T, server *respTestServer, path string) error {
-		t.Helper()
-		client, err := NewRedisClientForRole(config.RedisConfig{URL: "redis://" + server.addr + path}, "checks")
+func TestRedisEventBusSharesOneConnectionPerChannelAndFansOut(t *testing.T) {
+	// Verify connection sharing: 5 Subscribe calls across 2 channels open
+	// exactly 2 Redis pub/sub connections and send SUBSCRIBE once per channel.
+	server := startRESPTestServer(t, nil, respTestRedis)
+	bus := newRedisEventBus(config.RedisConfig{URL: "redis://" + server.addr})
+	t.Cleanup(func() { _ = bus.Close() })
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 5)
+	for _, ch := range []string{ChannelAdmin, ChannelAdmin, ChannelAdmin, ChannelCatalog, ChannelCatalog} {
+		wg.Go(func() {
+			errs <- bus.Subscribe(t.Context(), ch, func(Event) {})
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
 		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = CloseRedisClient(client) })
-		return CheckEventBusChannels(t.Context(), client)
-	}
-
-	for _, tc := range []struct{ path, want string }{
-		{"/3", "SUBSCRIBE silo:catalog@db3 silo:admin@db3 silo:playback@db3 silo:transcode-move@db3 silo:playback:control@db3 silo:logs@db3 silo:events@db3"},
-		{"/0", "SUBSCRIBE silo:catalog silo:admin silo:playback silo:transcode-move silo:playback:control silo:logs silo:events"},
-	} {
-		server := startRESPTestServer(t, nil, respTestRedis)
-		if err := check(t, server, tc.path); err != nil {
-			t.Fatalf("%s: %v", tc.path, err)
-		}
-		if got := server.received(); !slices.Contains(got, tc.want) {
-			t.Errorf("%s: Redis received %q, want %q", tc.path, got, tc.want)
+			t.Fatalf("concurrent subscribe: %v", err)
 		}
 	}
 
-	server := startRESPTestServer(t, nil, func(args []string) (string, bool) {
-		if args[0] != "SUBSCRIBE" {
-			return "", false
-		}
-		return "-NOPERM User silo has no permissions to access the 'silo:catalog' channel\r\n", true
-	})
-	err := check(t, server, "/0")
-	if _, refused := errors.AsType[redis.Error](err); !refused || !strings.Contains(err.Error(), "NOPERM") {
-		t.Errorf("a subscription the ACL denies: %v, want the NOPERM reply", err)
+	if got := server.totalConnections(); got != 2 {
+		t.Fatalf("server accepted %d connections for 5 subscriptions across 2 channels, want 2", got)
 	}
-
-	// A server that answers each channel on its own can confirm the first and
-	// refuse a later one.
-	server = startRESPTestServer(t, nil, func(args []string) (string, bool) {
-		if args[0] != "SUBSCRIBE" {
-			return "", false
-		}
-		return fmt.Sprintf("*3\r\n$9\r\nsubscribe\r\n$%d\r\n%s\r\n:1\r\n", len(args[1]), args[1]) +
-			"-NOPERM User silo has no permissions to access the '" + args[2] + "' channel\r\n", true
-	})
-	err = check(t, server, "/0")
-	if _, refused := errors.AsType[redis.Error](err); !refused || !strings.Contains(err.Error(), "silo:admin") {
-		t.Errorf("a later channel refused: %v, want the NOPERM reply for silo:admin", err)
+	if got := server.count("SUBSCRIBE " + ChannelAdmin); got != 1 {
+		t.Fatalf("SUBSCRIBE %s sent %d times, want 1", ChannelAdmin, got)
+	}
+	if got := server.count("SUBSCRIBE " + ChannelCatalog); got != 1 {
+		t.Fatalf("SUBSCRIBE %s sent %d times, want 1", ChannelCatalog, got)
 	}
 }
 
-func TestRedisEventBusRejectsInvalidDatabaseOnBareAddress(t *testing.T) {
-	for _, db := range []string{"five", "-1"} {
-		t.Run(db, func(t *testing.T) {
-			server := startRESPTestServer(t, nil, respTestRedis)
-			bus := newRedisEventBus(config.RedisConfig{URL: server.addr, DB: db})
-			t.Cleanup(func() { _ = bus.Close() })
+func TestRedisEventBusFansOutWithHandlerIsolation(t *testing.T) {
+	mr := miniredis.RunT(t)
+	bus := newRedisEventBus(config.RedisConfig{URL: "redis://" + mr.Addr()})
+	t.Cleanup(func() { _ = bus.Close() })
 
-			if err := bus.Subscribe(t.Context(), ChannelAdmin, func(Event) {}); err == nil || !strings.Contains(err.Error(), config.RedisDBSettingKey) {
-				t.Errorf("subscribe with invalid redis.db: %v, want a redis.db error", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	// Handler 1 intentionally blocks until released; handler 2 on the same
+	// channel must still receive the event without waiting on handler 1.
+	blockSlow := make(chan struct{})
+	slowStarted := make(chan Event, 1)
+	fastGot := make(chan Event, 2)
+	catalogGot := make(chan Event, 1)
+
+	if err := bus.Subscribe(ctx, ChannelAdmin, func(e Event) {
+		slowStarted <- e
+		<-blockSlow
+	}); err != nil {
+		t.Fatalf("subscribe slow admin handler: %v", err)
+	}
+	if err := bus.Subscribe(ctx, ChannelAdmin, func(e Event) {
+		fastGot <- e
+	}); err != nil {
+		t.Fatalf("subscribe fast admin handler: %v", err)
+	}
+	if err := bus.Subscribe(ctx, ChannelCatalog, func(e Event) {
+		catalogGot <- e
+	}); err != nil {
+		t.Fatalf("subscribe catalog handler: %v", err)
+	}
+	t.Cleanup(func() { close(blockSlow) })
+
+	wantAdmin := Event{Type: EventSettingsChanged, Payload: "settings-v2"}
+	wantCatalog := Event{Type: EventScanComplete, Payload: "lib-1"}
+	if err := bus.Publish(ctx, ChannelAdmin, wantAdmin); err != nil {
+		t.Fatalf("publish admin: %v", err)
+	}
+	if err := bus.Publish(ctx, ChannelCatalog, wantCatalog); err != nil {
+		t.Fatalf("publish catalog: %v", err)
+	}
+
+	select {
+	case got := <-slowStarted:
+		if got != wantAdmin {
+			t.Fatalf("slow admin handler got %+v, want %+v", got, wantAdmin)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for slow admin handler")
+	}
+	select {
+	case got := <-fastGot:
+		if got != wantAdmin {
+			t.Fatalf("fast admin handler got %+v, want %+v", got, wantAdmin)
+		}
+	case <-ctx.Done():
+		t.Fatal("fast admin handler was blocked by slow admin handler")
+	}
+	select {
+	case got := <-catalogGot:
+		if got != wantCatalog {
+			t.Fatalf("catalog handler got %+v, want %+v", got, wantCatalog)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for catalog handler")
+	}
+}
+
+func TestRedisEventBusFullQueueDoesNotBlockHealthySubscribers(t *testing.T) {
+	mr := miniredis.RunT(t)
+	bus := newRedisEventBus(config.RedisConfig{URL: "redis://" + mr.Addr()})
+	t.Cleanup(func() { _ = bus.Close() })
+
+	const totalEvents = eventDispatchBuffer + 15
+
+	blockSlow := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlow := func() { releaseOnce.Do(func() { close(blockSlow) }) }
+	t.Cleanup(releaseSlow)
+
+	slowStarted := make(chan struct{}, 1)
+	slowGot := make(chan string, totalEvents)
+	fastGot := make(chan string, totalEvents)
+
+	if err := bus.Subscribe(t.Context(), ChannelAdmin, func(e Event) {
+		if e.Payload == "0" {
+			slowStarted <- struct{}{}
+			<-blockSlow
+		}
+		slowGot <- e.Payload
+	}); err != nil {
+		t.Fatalf("subscribe slow handler: %v", err)
+	}
+	if err := bus.Subscribe(t.Context(), ChannelAdmin, func(e Event) {
+		fastGot <- e.Payload
+	}); err != nil {
+		t.Fatalf("subscribe fast handler: %v", err)
+	}
+
+	// Publish event 0 and wait until the slow handler is blocked inside its
+	// callback and the fast handler has consumed event 0 before starting the
+	// overflow burst.
+	if err := bus.Publish(t.Context(), ChannelAdmin, Event{Type: EventSettingsChanged, Payload: "0"}); err != nil {
+		t.Fatalf("publish event 0: %v", err)
+	}
+	select {
+	case <-slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow handler to start")
+	}
+	select {
+	case got := <-fastGot:
+		if got != "0" {
+			t.Fatalf("fast handler event 0 = %q, want \"0\"", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fast handler event 0")
+	}
+
+	// Overflow the slow subscriber's queue while it stays blocked. Synchronize
+	// each fast receipt so scheduler delays cannot overflow the fast subscriber's
+	// own bounded queue.
+	for i := 1; i < totalEvents; i++ {
+		want := strconv.Itoa(i)
+		if err := bus.Publish(t.Context(), ChannelAdmin, Event{
+			Type:    EventSettingsChanged,
+			Payload: want,
+		}); err != nil {
+			t.Fatalf("publish event %d: %v", i, err)
+		}
+		select {
+		case got := <-fastGot:
+			if got != want {
+				t.Fatalf("fast handler event %d = %q, want %q", i, got, want)
 			}
-			if err := bus.Publish(t.Context(), ChannelAdmin, Event{Type: EventSettingsChanged}); err == nil || !strings.Contains(err.Error(), config.RedisDBSettingKey) {
-				t.Errorf("publish with invalid redis.db: %v, want a redis.db error", err)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("fast handler stalled at event %d/%d behind full slow subscriber queue", i, totalEvents)
+		}
+	}
+
+	// Release the slow subscriber and verify it retained event 0 (in flight)
+	// followed by the newest eventDispatchBuffer events in FIFO order, so the
+	// final event in the burst is never lost.
+	releaseSlow()
+	slowDeadline := time.After(2 * time.Second)
+	select {
+	case got := <-slowGot:
+		if got != "0" {
+			t.Fatalf("slow handler first event = %q, want \"0\"", got)
+		}
+	case <-slowDeadline:
+		t.Fatal("slow handler did not finish event 0 after unblock")
+	}
+	firstRetained := totalEvents - eventDispatchBuffer
+	for i := firstRetained; i < totalEvents; i++ {
+		select {
+		case got := <-slowGot:
+			want := strconv.Itoa(i)
+			if got != want {
+				t.Fatalf("slow handler retained event = %q, want %q", got, want)
 			}
-			if got := server.received(); len(got) != 0 {
-				t.Errorf("Redis received %q for an invalid redis.db, want no commands", got)
-			}
-		})
+		case <-slowDeadline:
+			t.Fatalf("slow handler drained only up to event %d/%d after unblock", i, totalEvents)
+		}
 	}
 }

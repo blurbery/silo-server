@@ -24,10 +24,25 @@ admin role, even when its profile is the primary one on an admin account.
 Deleting a profile deletes its keys. `GET /api/v2/profiles` lists only the bound
 profile to a profile key.
 
-Every key also shares its owner's [authenticated account allowance](auth-api.md#authenticated-account-allowance)
-with that account's other keys, profiles, sessions and devices. On the native API,
-the key's own tier, IP and global budgets still apply. Raising a key's tier does not
-raise its owner's shared allowance.
+The Audiobookshelf-compatible listener (beta) accepts an unscoped account key
+as a bearer, the way Audiobookshelf clients send an Audiobookshelf API key. The
+key acts as its account's primary profile without that profile's PIN, or as the
+account when it has no profiles. Scoped and profile keys are refused there with
+`401`.
+
+An acting admin can also manage keys there through Audiobookshelf's
+`/api/api-keys` routes. They list every key, showing the keys that listener
+accepts as active and scoped or profile keys as inactive. They mint unscoped
+account keys under the same Owner rules as `createAdminAPIKey` and delete keys
+under the rules of `deleteAdminAPIKey`. Silo keys never expire and cannot be
+paused or moved to another account, so a request for an expiring or inactive
+key, or to change a key's `isActive` or `userId`, is refused with `400`.
+
+On the native API, every key shares its owner's [authenticated account allowance](auth-api.md#authenticated-account-allowance)
+with that account's other keys, profiles, sessions and devices, and the key's
+own tier, IP and global budgets still apply. Raising a key's tier does not
+raise its owner's shared allowance. The separate Audiobookshelf-compatible
+listener does not mount the native account rate limiter.
 
 ## Scopes
 
@@ -56,8 +71,7 @@ credential: provisioning and managing ordinary accounts is in scope.
 | `POST` with `password` and a non-admin `role` | allowed |
 | `PUT` with `password` when the target account is not an admin | allowed |
 
-The frozen v1 routes refuse the same writes with `403 insufficient_scope`; v1 has no
-`break_glass` member. Unscoped keys and JWT sessions are unaffected.
+Unscoped keys and JWT sessions are unaffected.
 
 Each scope has an `audience`. An `admin` scope names operations that need an
 administrator account. A `user` scope acts as a profile and needs no role; the
@@ -191,7 +205,7 @@ admin-scoped account key is unaffected by the setting and the limit, and an
 admin binds a key to a profile under the same rules as everyone else.
 
 User keys share the `standard` rate tier; only an admin changes a key's tier.
-The Jellyfin and plugin surfaces refuse them, as they refuse every scoped key.
+The Jellyfin, Audiobookshelf and plugin surfaces refuse them, as they refuse every scoped key.
 
 ## User scopes
 
@@ -216,7 +230,7 @@ a stream, a download, a setting, a credential, or household management, and
 
 ## Restricted discovery scopes
 
-The scope catalog includes two additional native v2 read permissions:
+The scope catalog includes two additional native read permissions:
 
 | Scope | Allowed reads |
 |---|---|
@@ -229,8 +243,7 @@ account filter. Neither scope grants diagnostic session details, playback contro
 media playback, account editing, filesystem paths or API-key management.
 
 These additions do not change existing unscoped credentials or add client-specific
-permission rules. Existing native clients need no migration; scope catalogs and
-capability documents remain additive.
+permission rules. Scope catalogs and capability documents remain additive.
 
 ## Monitoring and session control scopes
 
@@ -245,30 +258,42 @@ answers any owner.
 | Area | Paths under `/api/v2` |
 |---|---|
 | Live sessions | `/admin/sessions`, `/admin/sessions/summary`, `/admin/sessions/capabilities`, `/admin/sessions/command-capabilities`, `/events/capabilities` |
-| History and stats | `/admin/playback-history`, `/admin/playback-history/capabilities`, `/admin/stats/timeseries`, `/admin/stats/playback-activity`, `/admin/stats/top-activity`, `/admin/stats/downloads` |
+| History and stats | `/admin/playback-history`, `/admin/playback-history/capabilities`, `/admin/playback-history/{session_id}`, `/admin/stats/timeseries`, `/admin/stats/playback-activity`, `/admin/stats/top-activity`, `/admin/stats/downloads`, `/admin/insights/capabilities`, `/admin/insights/activity`, `/admin/insights/people`, `/admin/insights/devices`, `/admin/insights/bandwidth`, `/admin/insights/titles`, `/admin/insights/titles/{content_id}`, `/admin/insights/library`, `/admin/insights/ai` |
 | Accounts | `/admin/users`, `/admin/users/capabilities`, `/admin/users/{id}`, and `/admin/users/{id}/` `profiles`, `devices`, `ips`, `downloads`, `downloads/summary`, `watch-summary` |
 | Devices and addresses | `/admin/devices`, `/admin/devices/capabilities`, `/admin/ips` |
-| Downloads | `/admin/downloads/entries`, `/admin/downloads/devices`, `/admin/downloads/preparations`, `/admin/downloads/preparations/capabilities` |
+| Downloads | `/admin/downloads/entries`, `/admin/downloads/devices`, `/admin/downloads/storage/capabilities`, `/admin/downloads/preparations`, `/admin/downloads/preparations/capabilities` |
 | Hosts and nodes | `/admin/system/resources`, `/admin/system/resources/capabilities`, `/admin/nodes/summary`, `/admin/nodes/capabilities`, `/admin/server/status` |
 | Catalog | `/admin/catalog/items`, `/admin/catalog/capabilities` |
+| Media requests | `/admin/requests`, `/admin/requests/counts`, `/admin/requests/capabilities`, `/admin/requests/{id}/events`, `/admin/requests/{id}/poster` |
 
 The scope never returns filesystem paths, node addresses, storage keys, setting
 values or credentials. Operations that carry them stay outside it: item files, download
-storage, settings, logs, API keys, audit, per-device setting values and node
-sessions. Three monitored reads withhold details from scoped keys:
+storage other than its capabilities, settings, logs, API keys, audit, per-device setting values, node
+sessions, and the request integrations, settings and routes. The one setting value
+it returns is `requests_enabled` on `/admin/requests/counts`, the server-wide
+requests switch, so a monitor can tell a disabled feature from an empty queue. Five monitored
+reads withhold details from scoped keys:
 
 - `/admin/system/resources` omits each disk's `path`.
+- `/admin/catalog/items` refuses `include_file_paths` with `403` unless the key
+  also holds `admin:catalog:paths`.
 - `/admin/downloads/preparations` omits each job's `error`.
+- `/admin/requests` omits `last_error` on each request and its targets, and
+  `/admin/requests/{id}/events` omits each event's `message`. Both are free
+  text that can name download servers, their addresses and routing rules.
+  `/admin/requests` also omits each target's `instance_name` and `route_name`,
+  the names the administrator gave a download server and a routing rule;
+  `integration_kind` still says what kind of server took the target.
 - Nodes are read through `/admin/nodes/summary`, which has no addresses, paths,
   overrides or capability documents. `/admin/nodes` stays outside the scope.
 
-The stats reads ignore `refresh` for scoped keys and answer from the shared
+The stats and insights reads ignore `refresh` for scoped keys and answer from the shared
 cached aggregate, so a polling tool cannot force the aggregate queries.
 
 Unscoped keys and login sessions keep the full documents.
 
 The scope also admits one write, `POST /api/v2/events/ws-ticket`, which opens
-the realtime events socket for the `sessions` and `catalog` channels for up to
+the realtime events socket for the `sessions`, `catalog` and `downloads` channels for up to
 four hours. The key's revision and scope are rechecked every 15 seconds; see
 [API-key handshake](realtime-api.md#api-key-handshake).
 
@@ -276,4 +301,13 @@ four hours. The key's revision and scope are rechecked every 15 seconds; see
 `pause`, `resume`, `stop`, `message` and `terminate`, plus
 `GET /api/v2/admin/sessions/command-capabilities`. It grants no reads beyond
 that; combine it with `admin:monitor:read` to find the sessions to act on.
+
+## Catalog paths scope
+
+`admin:catalog:paths` admits `GET /api/v2/admin/catalog/items` and
+`/admin/catalog/capabilities`, and lets the listing answer `include_file_paths`
+with each file's path on the server, for a tool that mirrors the library and
+matches its files. It requires a key owned by an administrator account, like
+the monitoring scopes. It grants nothing else: combine it with
+`admin:monitor:read` for the realtime socket that keeps a mirror current.
 

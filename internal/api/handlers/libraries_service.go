@@ -10,15 +10,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/oklog/ulid/v2"
 
 	"github.com/Silo-Server/silo-server/internal/adminjob"
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/ctxerr"
 	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/scantrigger"
 	"github.com/Silo-Server/silo-server/internal/sections"
 )
@@ -238,19 +241,10 @@ func (h *LibraryHandler) seedSections(ctx context.Context, folder *models.MediaF
 	if h.SectionRepo == nil {
 		return nil
 	}
-	var errs []error
-	if err := h.SectionRepo.SeedDefaults(ctx, "library", &folder.ID, sections.DefaultLibrarySectionsForType(&folder.ID, folder.Type)); err != nil {
-		errs = append(errs, fmt.Errorf("seed default sections: %w", err))
+	if err := h.SectionRepo.SeedNewLibrarySections(ctx, folder.ID, folder.Name, folder.Type); err != nil {
+		return []error{err}
 	}
-	if sections.IsAudiobookLibraryType(folder.Type) {
-		if _, err := h.SectionRepo.EnsureHomeContinueListeningSection(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("ensure home continue listening section: %w", err))
-		}
-	}
-	if _, err := h.SectionRepo.CreateGeneratedHomeLibraryRecentSections(ctx, folder.ID, folder.Name, folder.Type); err != nil {
-		errs = append(errs, fmt.Errorf("seed generated home sections: %w", err))
-	}
-	return errs
+	return nil
 }
 
 // seedChain sets a restored library's default provider chain, unless a
@@ -296,6 +290,9 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 	if req.ChapterThumbnailsEnabled != nil && *req.ChapterThumbnailsEnabled && h.ArtworkStore == nil {
 		return LibraryView{}, fieldError("chapter_thumbnails_enabled", "Chapter thumbnails require configured artwork storage")
 	}
+	if req.EpisodeOrderProvider != nil && !models.ValidEpisodeOrderProvider(*req.EpisodeOrderProvider) {
+		return LibraryView{}, fieldError("episode_order_provider", "Invalid episode_order_provider; must be tvdb, tmdb or empty")
+	}
 	if req.TrickplayEnabled != nil && *req.TrickplayEnabled && h.ArtworkStore == nil {
 		return LibraryView{}, fieldError("trickplay_enabled", "Seek previews require configured artwork storage")
 	}
@@ -310,6 +307,12 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 		return LibraryView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to fetch library")
 	}
 
+	if req.EpisodeOrderProvider != nil && *req.EpisodeOrderProvider != oldFolder.EpisodeOrderProvider {
+		if err := h.requireNoLibraryRefresh(ctx, id); err != nil {
+			return LibraryView{}, err
+		}
+	}
+
 	libraryType := oldFolder.Type
 	if req.Type != nil {
 		libraryType = *req.Type
@@ -318,7 +321,7 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 		return LibraryView{}, err
 	}
 
-	err = h.folderRepo.Update(ctx, id, catalog.UpdateFolderInput{
+	enabledChanged, err := h.folderRepo.Update(ctx, id, catalog.UpdateFolderInput{
 		Paths:                    req.Paths,
 		Type:                     req.Type,
 		Name:                     req.Name,
@@ -333,6 +336,7 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 		BoxSetsEnabled:           req.BoxSetsEnabled,
 		BoxSetMinMovies:          req.BoxSetMinMovies,
 		BoxSetsInSearch:          req.BoxSetsInSearch,
+		EpisodeOrderProvider:     req.EpisodeOrderProvider,
 	})
 	if err != nil {
 		if errors.Is(err, catalog.ErrFolderNotFound) {
@@ -343,6 +347,11 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 		}
 		slog.ErrorContext(ctx, "updating library", "component", "api", "error", err)
 		return LibraryView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to update library")
+	}
+	// Publish before the read below: a failed read still answers 500, and a
+	// retry would find nothing left to change.
+	if enabledChanged {
+		h.publishLibraryEnabledChanged(ctx, id, *req.Enabled)
 	}
 	h.pokeRealtimeMonitor()
 	if req.affectsTrickplay() {
@@ -373,19 +382,17 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 	if languageChanged {
 		h.wakeMetadataMatcher(ctx, folder.ID)
 	}
-	if h.JobRepo != nil && languageChanged {
-		job, jobErr := h.JobRepo.CreateLibraryRefresh(ctx, userID, adminjob.LibraryRefreshRequest{
-			LibraryID:   folder.ID,
-			LibraryName: folder.Name,
-			Mode:        adminjob.LibraryRefreshModeQuick,
-		}, "Queued metadata refresh after library language change")
-		if jobErr != nil {
-			var conflict *adminjob.ActiveJobConflictError
-			if !errors.As(jobErr, &conflict) {
-				slog.WarnContext(ctx, "queue language-change metadata refresh failed", "component", "api", "library_id", folder.ID, "error", jobErr)
-			}
-		} else {
-			publishEventJob(ctx, h.EventsHub, "job.created", job)
+	// A new episode order renumbers the library's shows, which a full
+	// refresh does as it fetches each show's episodes.
+	if h.JobRepo != nil && oldFolder.EpisodeOrderProvider != folder.EpisodeOrderProvider {
+		if err := h.queueSettingsRefresh(ctx, userID, folder, adminjob.LibraryRefreshModeFull,
+			"Queued metadata refresh after episode order change"); err != nil {
+			slog.WarnContext(ctx, "queue episode-order metadata refresh failed", "component", "api", "library_id", folder.ID, "error", err)
+		}
+	} else if h.JobRepo != nil && languageChanged {
+		if err := h.queueSettingsRefresh(ctx, userID, folder, adminjob.LibraryRefreshModeQuick,
+			"Queued metadata refresh after library language change"); err != nil {
+			slog.WarnContext(ctx, "queue language-change metadata refresh failed", "component", "api", "library_id", folder.ID, "error", err)
 		}
 	}
 
@@ -407,6 +414,71 @@ func (h *LibraryHandler) UpdateLibrary(ctx context.Context, id, userID int, req 
 	}
 
 	return h.toLibraryResponseWithPoster(ctx, folder), nil
+}
+
+// publishLibraryEnabledChanged tells administrator catalog subscribers that turning the
+// library on or off changed which items the admin listing returns.
+func (h *LibraryHandler) publishLibraryEnabledChanged(ctx context.Context, libraryID int, enabled bool) {
+	if h.RealtimeHub == nil {
+		return
+	}
+	reason := "library_disabled"
+	if enabled {
+		reason = "library_enabled"
+	}
+	if err := h.RealtimeHub.PublishCatalogLibraryChanged(ctx, notifications.LibraryChangeEvent{
+		LibraryID: libraryID,
+		Reason:    reason,
+		// The listing this tells mirrors to re-read is administrator-only.
+		AdminOnly: true,
+	}); err != nil {
+		slog.WarnContext(ctx, "publish library enabled change", "component", "api", "library_id", libraryID, "error", err)
+	}
+}
+
+// requireNoLibraryRefresh refuses a new episode order while a metadata
+// refresh of the library is queued or running: that refresh may already have
+// passed some shows, which would keep the old numbering with no full refresh
+// able to queue behind it.
+func (h *LibraryHandler) requireNoLibraryRefresh(ctx context.Context, libraryID int) error {
+	lookup, ok := h.JobRepo.(interface {
+		GetActiveLibraryRefreshByLibraryID(context.Context, int) (*models.AdminJob, error)
+	})
+	if !ok {
+		return nil
+	}
+	job, err := lookup.GetActiveLibraryRefreshByLibraryID(ctx, libraryID)
+	switch {
+	case err == nil && job != nil:
+		return &APIError{Status: http.StatusConflict, Code: policyErrorConflict,
+			Message: "A metadata refresh of this library is running; change its episode order when it finishes",
+			cause:   &adminjob.ActiveJobConflictError{Job: job}}
+	case err != nil && !errors.Is(err, adminjob.ErrJobNotFound):
+		slog.ErrorContext(ctx, "checking for a running library refresh", "component", "api", "library_id", libraryID, "error", err)
+		return apiError(http.StatusInternalServerError, "internal_error", "Failed to check the library's metadata refresh")
+	}
+	return nil
+}
+
+// queueSettingsRefresh queues a metadata refresh of folder in mode after a
+// library setting changed and announces the job. A refresh already running
+// for the library covers the change, so that conflict is not an error; the
+// caller logs other failures, which do not fail the update.
+func (h *LibraryHandler) queueSettingsRefresh(ctx context.Context, userID int, folder *models.MediaFolder, mode adminjob.LibraryRefreshMode, reason string) error {
+	job, err := h.JobRepo.CreateLibraryRefresh(ctx, userID, adminjob.LibraryRefreshRequest{
+		LibraryID:   folder.ID,
+		LibraryName: folder.Name,
+		Mode:        mode,
+	}, reason)
+	if err != nil {
+		var conflict *adminjob.ActiveJobConflictError
+		if errors.As(err, &conflict) {
+			return nil
+		}
+		return err
+	}
+	publishEventJob(ctx, h.EventsHub, "job.created", job)
+	return nil
 }
 
 // DeleteLibrary disables the library, queues its deletion job and cancels
@@ -495,7 +567,7 @@ func (h *LibraryHandler) ListMetadataMatchQueues(ctx context.Context) ([]Metadat
 	}
 	folders, err := h.folderRepo.List(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "metadata queue: failed to list libraries", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list libraries", "component", "api", "error", err)
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher queues")
 	}
 	folderIDs := make([]int, 0, len(folders))
@@ -506,7 +578,7 @@ func (h *LibraryHandler) ListMetadataMatchQueues(ctx context.Context) ([]Metadat
 	}
 	statuses, err := h.metadataMatchQueueStatuses(ctx, folderIDs)
 	if err != nil {
-		slog.ErrorContext(ctx, "metadata queue: failed to load queue statuses", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to load queue statuses", "component", "api", "error", err)
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to load metadata matcher queues")
 	}
 	resp := make([]MetadataMatchQueueStatusView, 0, len(folderIDs))
@@ -1016,7 +1088,7 @@ func (h *LibraryHandler) ListUnmatchedItems(ctx context.Context, search string, 
 
 	var total int
 	if err := h.pool.QueryRow(ctx, countSQL, filterArgs...).Scan(&total); err != nil {
-		slog.ErrorContext(ctx, "counting unmatched items", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "counting unmatched items", "component", "api", "error", err)
 		return nil, 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to count unmatched items")
 	}
 
@@ -1041,7 +1113,7 @@ func (h *LibraryHandler) ListUnmatchedItems(ctx context.Context, search string, 
 
 	rows, err := h.pool.Query(ctx, listSQL, listArgs...)
 	if err != nil {
-		slog.ErrorContext(ctx, "listing unmatched items", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "listing unmatched items", "component", "api", "error", err)
 		return nil, 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to list unmatched items")
 	}
 	defer rows.Close()
@@ -1056,7 +1128,7 @@ func (h *LibraryHandler) ListUnmatchedItems(ctx context.Context, search string, 
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		slog.ErrorContext(ctx, "iterating unmatched items", "component", "api", "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "iterating unmatched items", "component", "api", "error", err)
 		return nil, 0, apiError(http.StatusInternalServerError, "internal_error", "Failed to iterate items")
 	}
 	return items, total, nil
@@ -1284,7 +1356,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	}
 	status, err := h.metadataMatchQueueStatus(ctx, id)
 	if err != nil {
-		slog.ErrorContext(ctx, "metadata queue: failed to load queue status", "component", "api", "library_id", id, "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to load queue status", "component", "api", "library_id", id, "error", err)
 		return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to load metadata matcher queue")
 	}
 	resp := MetadataMatchQueueDetailView{
@@ -1298,7 +1370,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	if h.MovieMatchQueueRepo != nil {
 		movies, total, err := h.MovieMatchQueueRepo.ListByFolder(ctx, id, limit, offset)
 		if err != nil {
-			slog.ErrorContext(ctx, "metadata queue: failed to list movie queue", "component", "api", "library_id", id, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list movie queue", "component", "api", "library_id", id, "error", err)
 			return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher queue")
 		}
 		resp.MovieTotal = total
@@ -1325,7 +1397,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	if h.SeriesMatchQueueRepo != nil {
 		series, total, err := h.SeriesMatchQueueRepo.ListByFolder(ctx, id, limit, offset)
 		if err != nil {
-			slog.ErrorContext(ctx, "metadata queue: failed to list series queue", "component", "api", "library_id", id, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list series queue", "component", "api", "library_id", id, "error", err)
 			return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher queue")
 		}
 		resp.SeriesTotal = total
@@ -1351,7 +1423,7 @@ func (h *LibraryHandler) GetMetadataMatchQueue(ctx context.Context, id, limit, o
 	if h.RawMatchBacklogRepo != nil {
 		rawFiles, total, err := h.RawMatchBacklogRepo.ListUnmatchedMatchBacklogByFolder(ctx, id, h.rawMatchBacklogMode(), limit, offset)
 		if err != nil {
-			slog.ErrorContext(ctx, "metadata queue: failed to list raw backlog", "component", "api", "library_id", id, "error", err)
+			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "metadata queue: failed to list raw backlog", "component", "api", "library_id", id, "error", err)
 			return MetadataMatchQueueDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to list metadata matcher backlog")
 		}
 		resp.RawFileTotal = total
@@ -1493,8 +1565,21 @@ func (h *LibraryHandler) RefreshLibraryMetadata(ctx context.Context, id, userID 
 	return job, nil
 }
 
+// libraryPosterBusyRetryAfter is the Retry-After, in seconds, of a library
+// poster upload refused because the artwork collector holds its key.
+const libraryPosterBusyRetryAfter = 30
+
 // UploadLibraryPoster stores a poster image for the library, replacing any
 // previous one, and answers the library with its new presigned poster URL.
+//
+// The poster is stored under a key that carries the SHA-256 of its bytes
+// (artworkkey.LibraryPosterKey), so each upload has a name of its own. The
+// order is: reserve the key with the artwork collector, write the object,
+// point the row at it. The row's trigger queues the key it replaces for the
+// collector, which deletes it after the retention period, so links handed out
+// for the old poster keep working. Only a poster under the legacy
+// library-posters/{id}{ext} name is deleted directly, and only after the row
+// update commits.
 func (h *LibraryHandler) UploadLibraryPoster(ctx context.Context, id int, contentType string, data []byte) (LibraryView, error) {
 	if h.ArtworkStore == nil {
 		return LibraryView{}, apiError(http.StatusServiceUnavailable, "unavailable", "Image storage is not configured")
@@ -1513,24 +1598,43 @@ func (h *LibraryHandler) UploadLibraryPoster(ctx context.Context, id int, conten
 	if len(data) > maxLibraryPosterBytes {
 		return LibraryView{}, apiError(http.StatusRequestEntityTooLarge, "too_large", "Poster must be under 10 MB")
 	}
-	s3Key := fmt.Sprintf("library-posters/%d%s", id, ext)
-	if folder.PosterPath != "" && folder.PosterPath != s3Key {
-		_, _ = h.ArtworkStore.Delete(ctx, []string{folder.PosterPath})
+	// An object the collector does not know about would never be removed if
+	// the upload died before the row named it, so no reservation service means
+	// no write.
+	if h.ArtworkReservations == nil {
+		return LibraryView{}, apiError(http.StatusServiceUnavailable, "unavailable", "Image storage is not configured")
 	}
-	if putErr := h.ArtworkStore.Put(ctx, s3Key, data); putErr != nil {
+	key := artworkkey.LibraryPosterKeyFor(id, data, ext)
+	held, err := h.ArtworkReservations.Reserve(ctx, key, artworkkey.ImagePoster, []string{key})
+	if err != nil {
+		slog.ErrorContext(ctx, "reserving library poster", "component", "api", "library_id", id, "error", err)
+		return LibraryView{}, apiError(http.StatusServiceUnavailable, "unavailable", "Failed to upload poster").WithCause(err)
+	}
+	if held {
+		return LibraryView{}, &APIError{
+			Status:     http.StatusServiceUnavailable,
+			Code:       policyErrorUnavailable,
+			Message:    "Library poster is being replaced; try again shortly.",
+			RetryAfter: libraryPosterBusyRetryAfter,
+		}
+	}
+	if putErr := h.ArtworkStore.Put(ctx, key, data); putErr != nil {
 		slog.ErrorContext(ctx, "uploading library poster", "component", "api", "library_id", id, "error", putErr)
 		return LibraryView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to upload poster")
 	}
-	if err := h.folderRepo.SetPosterPath(ctx, id, s3Key); err != nil {
+	if err := h.folderRepo.SetPosterPath(ctx, id, key); err != nil {
 		slog.ErrorContext(ctx, "saving library poster path", "component", "api", "library_id", id, "error", err)
 		return LibraryView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to save poster")
 	}
-	folder.PosterPath = s3Key
+	h.deleteLegacyLibraryPoster(ctx, id, folder.PosterPath)
+	folder.PosterPath = key
 	return h.toLibraryResponseWithPoster(ctx, folder), nil
 }
 
 // DeleteLibraryPoster removes the library's poster; a library without one
-// is left as is.
+// is left as is. The row is cleared first. A versioned poster stays in
+// storage for the retention period, queued by the row's trigger; a poster
+// under the library's legacy name is deleted once the row no longer names it.
 func (h *LibraryHandler) DeleteLibraryPoster(ctx context.Context, id int) error {
 	if h.ArtworkStore == nil {
 		return apiError(http.StatusServiceUnavailable, "unavailable", "Image storage is not configured")
@@ -1543,13 +1647,32 @@ func (h *LibraryHandler) DeleteLibraryPoster(ctx context.Context, id int) error 
 		return apiError(http.StatusInternalServerError, "internal_error", "Failed to fetch library")
 	}
 	if folder.PosterPath != "" {
-		_, _ = h.ArtworkStore.Delete(ctx, []string{folder.PosterPath})
 		if err := h.folderRepo.ClearPosterPath(ctx, id); err != nil {
 			slog.ErrorContext(ctx, "clearing library poster path", "component", "api", "library_id", id, "error", err)
 			return apiError(http.StatusInternalServerError, "internal_error", "Failed to clear poster")
 		}
+		h.deleteLegacyLibraryPoster(ctx, id, folder.PosterPath)
 	}
 	return nil
+}
+
+// libraryPosterDeleteTimeout bounds the delete of a replaced legacy poster,
+// which runs after the request's row update has committed.
+const libraryPosterDeleteTimeout = 30 * time.Second
+
+// deleteLegacyLibraryPoster deletes the library's own legacy poster object,
+// once the row no longer names it. The row update has committed by then, so a
+// client that disconnects does not cancel the delete. A failure is logged and
+// leaves an orphan.
+func (h *LibraryHandler) deleteLegacyLibraryPoster(ctx context.Context, id int, key string) {
+	if !artworkkey.IsLegacyLibraryPosterKey(id, key) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), libraryPosterDeleteTimeout)
+	defer cancel()
+	if _, err := h.ArtworkStore.Delete(ctx, []string{key}); err != nil {
+		slog.WarnContext(ctx, "deleting a replaced legacy library poster", "component", "api", "library_id", id, "key", key, "error", err)
+	}
 }
 
 func (h *LibraryHandler) providerChainLibrary(ctx context.Context, id int, operation string) error {

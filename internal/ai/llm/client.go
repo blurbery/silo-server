@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/ai/reasoning"
+	"github.com/Silo-Server/silo-server/internal/ai/usage"
 )
 
 // Config holds the connection settings for the shared OpenAI-compatible
@@ -40,9 +41,13 @@ type Config struct {
 	// Production text requests resolve provider settings and the registration
 	// together. Draft checks and transcription retain their supplied config.
 	TextConfigSource func(context.Context) (Config, error)
-	BaseURL          string // e.g. "https://api.openai.com" (no trailing /v1)
-	APIKey           string // empty for keyless local servers
-	ChatModel        string // chat-completions model used for translation
+	// ProviderID and ASRProviderID name the AI provider registry entries
+	// chat and transcription use; usage is filed under them.
+	ProviderID    string
+	ASRProviderID string
+	BaseURL       string // e.g. "https://api.openai.com" (no trailing /v1)
+	APIKey        string // empty for keyless local servers
+	ChatModel     string // chat-completions model used for translation
 
 	ASRBaseURL string // empty when no speech-to-text provider is chosen
 	ASRAPIKey  string // empty for keyless local servers
@@ -76,6 +81,7 @@ type Client struct {
 	// (sized to the chunk duration), which a client timeout would silently cap.
 	chatHTTP *http.Client
 	asrHTTP  *http.Client
+	usage    usage.Recorder
 }
 
 // NewClient builds a client from the endpoint config.
@@ -168,7 +174,7 @@ func (c *Client) Chat(ctx context.Context, messages []Message, jsonObject bool) 
 	url := endpointURL(cfg.BaseURL, "chat/completions")
 
 	var content string
-	err = c.doWithRetry(ctx, c.chatHTTP, "chat API",
+	err = c.doWithRetry(ctx, c.chatHTTP, "chat API", textMeter(ctx, cfg),
 		func() (*http.Request, error) {
 			httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 			if reqErr != nil {
@@ -188,7 +194,7 @@ func (c *Client) Chat(ctx context.Context, messages []Message, jsonObject bool) 
 			if parsed.Error != nil && parsed.Error.Message != "" {
 				// 200 with an upstream error object — transient on gateways,
 				// so it reads as an unavailable upstream once retries run out.
-				return &HTTPError{StatusCode: http.StatusBadGateway, message: "chat API error: " + parsed.Error.Message}
+				return &HTTPError{StatusCode: http.StatusBadGateway, InResponse: true, message: "chat API error: " + parsed.Error.Message}
 			}
 			if len(parsed.Choices) == 0 || parsed.Choices[0].Message.Content == "" {
 				slog.WarnContext(ctx, "AI chat returned no choices, retrying", "component", "ai",
@@ -226,23 +232,32 @@ func (e *permanentError) Unwrap() error { return e.err }
 type HTTPError struct {
 	StatusCode int
 	Code       string
+	// Param is the request field an OpenAI-style error names, if any.
+	Param string
+	// InResponse marks a failure the provider reported inside a successful
+	// response, such as a failed stream event. StatusCode is then the status
+	// Silo files it under, not one the provider sent.
+	InResponse bool
 	message    string
 }
 
 func (e *HTTPError) Error() string { return e.message }
 
 // doWithRetry runs the shared request/retry loop: build constructs a fresh
-// request per attempt, parse consumes a 200 body. Transport errors, read
+// request per attempt, parse consumes a 200 body, and each 200 attempt is
+// filed as usage under m (see record). Transport errors, read
 // errors, 429 (honoring Retry-After), 5xx, and retryable parse errors back
 // off and retry; other 4xx and permanentError parse failures return at once.
-func (c *Client) doWithRetry(ctx context.Context, httpClient *http.Client, label string,
+func (c *Client) doWithRetry(ctx context.Context, httpClient *http.Client, label string, m meter,
 	build func() (*http.Request, error), parse func(body []byte) error) error {
 	return c.doReaderWithRetry(ctx, httpClient, label, build, func(body io.Reader) error {
 		data, err := io.ReadAll(body)
 		if err != nil {
 			return fmt.Errorf("read %s response: %w", label, err)
 		}
-		return parse(data)
+		parseErr := parse(data)
+		c.recordBody(ctx, m, data, parseErr)
+		return parseErr
 	})
 }
 
@@ -313,7 +328,8 @@ func (c *Client) doReaderWithRetry(ctx context.Context, httpClient *http.Client,
 			continue
 		case resp.StatusCode != http.StatusOK:
 			// 4xx other than 429: not retryable.
-			return &HTTPError{StatusCode: resp.StatusCode, Code: responseErrorCode(respBody), message: fmt.Sprintf("%s returned %d: %s", label, resp.StatusCode, Truncate(string(respBody), 300))}
+			code, param := responseErrorFields(respBody)
+			return &HTTPError{StatusCode: resp.StatusCode, Code: code, Param: param, message: fmt.Sprintf("%s returned %d: %s", label, resp.StatusCode, Truncate(string(respBody), 300))}
 		}
 	}
 
@@ -323,14 +339,16 @@ func (c *Client) doReaderWithRetry(ctx context.Context, httpClient *http.Client,
 	return lastErr
 }
 
-func responseErrorCode(body []byte) string {
+// responseErrorFields returns the code and param of an OpenAI-style error body.
+func responseErrorFields(body []byte) (code, param string) {
 	var response struct {
 		Error struct {
-			Code string `json:"code"`
+			Code  string `json:"code"`
+			Param string `json:"param"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &response)
-	return response.Error.Code
+	return response.Error.Code, response.Error.Param
 }
 
 func isExhaustedQuota(body []byte) bool {

@@ -3,19 +3,18 @@ package mediasample
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"io"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/processmetrics"
 )
 
 // realFFmpeg returns an ffmpeg from PATH and its capabilities, or skips.
@@ -32,394 +31,6 @@ func realFFmpeg(t *testing.T) (string, Capabilities) {
 		t.Skipf("ffmpeg capabilities unavailable: %v", err)
 	}
 	return path, caps
-}
-
-// TestRunWithRealFFmpeg samples a generated clip: tone, silence from 4 s to
-// 6 s, tone.
-func TestRunWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	silence := Request{Audio: &AudioOutput{Silence: &SilenceParams{NoiseDB: -50, MinSeconds: 0.5}}}
-	if err := caps.Require(silence); err != nil {
-		t.Skipf("ffmpeg cannot detect silence: %v", err)
-	}
-	clip := filepath.Join(t.TempDir(), "clip.wav")
-	generate := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-		"-i", "aevalsrc=if(between(t\\,4\\,6)\\,0\\,0.5*sin(2*PI*440*t)):d=12:s=44100", clip)
-	if output, err := generate.CombinedOutput(); err != nil {
-		t.Fatalf("generate clip: %v: %s", err, output)
-	}
-	runner := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Analysis}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	silence.Input = clip
-	silence.Window = &Window{StartSeconds: 2, DurationSeconds: 8}
-	result, err := runner.Run(ctx, silence)
-	if err != nil {
-		t.Fatalf("silence run: %v", err)
-	}
-	if len(result.Silences) != 1 ||
-		math.Abs(result.Silences[0].Start-4) > 0.05 || math.Abs(result.Silences[0].End-6) > 0.05 {
-		t.Fatalf("silences %+v, want one from 4 s to 6 s in media time", result.Silences)
-	}
-
-	fingerprint := Request{Input: clip, Window: &Window{DurationSeconds: 12}, Audio: &AudioOutput{Fingerprint: true}, Threads: 1}
-	if err := caps.Require(fingerprint); err != nil {
-		t.Logf("skipping the fingerprint run: %v", err)
-		return
-	}
-	result, err = runner.Run(ctx, fingerprint)
-	if err != nil {
-		t.Fatalf("fingerprint run: %v", err)
-	}
-	if len(result.Fingerprint) == 0 {
-		t.Fatal("fingerprint run returned no points")
-	}
-}
-
-// TestRunStatsWithRealFFmpeg samples keyframes of a generated clip, one per
-// second, with a white bar on black, together with its audio in one run.
-func TestRunStatsWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	req := Request{
-		Window: &Window{StartSeconds: 2, DurationSeconds: 8, KeyframesOnly: true},
-		Audio:  &AudioOutput{Silence: &SilenceParams{NoiseDB: -50, MinSeconds: 0.5}},
-		Stats:  &StatsOutput{CropWidth: 0.9, CropHeight: 0.8, Width: 480, BlackThresholds: []int{20, 26, 32}},
-	}
-	if err := caps.Require(req); err != nil {
-		t.Skipf("ffmpeg cannot sample frame statistics: %v", err)
-	}
-	if !caps.HasFilter("drawbox") || !caps.HasFilter("aevalsrc") {
-		t.Skip("ffmpeg lacks the filters that generate the clip")
-	}
-	clip := filepath.Join(t.TempDir(), "clip.mkv")
-	generate := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=640x360:r=24:d=12,drawbox=x=200:y=170:w=240:h=20:color=white:t=fill",
-		"-f", "lavfi", "-i", "aevalsrc=if(between(t\\,4\\,6)\\,0\\,0.5*sin(2*PI*440*t)):d=12:s=44100",
-		"-g", "24", "-shortest", clip)
-	if output, err := generate.CombinedOutput(); err != nil {
-		t.Skipf("cannot generate the clip: %v: %s", err, output)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	req.Input = clip
-	result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Analysis}.Run(ctx, req)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if n := len(result.Frames); n < 6 || n > 10 {
-		t.Fatalf("got %d keyframes, want about one per second of the 8 s window", n)
-	}
-	for _, frame := range result.Frames {
-		if frame.Seconds < 1.9 || frame.Seconds > 10.1 {
-			t.Fatalf("frame at %.3f s is outside the window in media time", frame.Seconds)
-		}
-		if len(frame.PBlack) != 3 || frame.PBlack[2] < 85 || frame.YMax-frame.YLow < 60 || frame.SatLow >= 10 {
-			t.Fatalf("frame %+v does not look like a white bar on black", frame)
-		}
-	}
-	if len(result.Silences) != 1 || math.Abs(result.Silences[0].Start-4) > 0.05 {
-		t.Fatalf("silences %+v, want one starting at 4 s", result.Silences)
-	}
-}
-
-// TestRunSamplesWithRealFFmpeg samples a generated clip with a keyframe every
-// second, black until 16 s and white after, every three seconds from 0.5 s,
-// in containers the concat demuxer reads (Matroska, and MP4 with timestamps
-// shifted to start at 11.4 s) and one it cannot (MPEG-TS). Each frame must
-// carry its sample time and show the picture at that time in media time; the
-// sample at 15.5 s must decode the keyframe at 15 s (black), not the next one.
-func TestRunSamplesWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	var seconds []float64
-	for at := 0.5; at < 30; at += 3 {
-		seconds = append(seconds, at)
-	}
-	req := Request{
-		Samples: &Samples{Seconds: seconds},
-		Stats:   &StatsOutput{CropWidth: 0.9, CropHeight: 0.8, Width: 160, BlackThresholds: []int{32}},
-		Threads: 1,
-	}
-	if err := caps.Require(req); err != nil {
-		t.Skipf("ffmpeg cannot sample frame statistics: %v", err)
-	}
-	dir := t.TempDir()
-	// A path with a quote and a backslash exercises the list's escaping.
-	clip := filepath.Join(dir, `it's a \ clip.mkv`)
-	generate := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=320x240:r=24:d=16",
-		"-f", "lavfi", "-i", "color=c=white:s=320x240:r=24:d=14",
-		"-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]",
-		"-g", "24", "-keyint_min", "24", clip)
-	if output, err := generate.CombinedOutput(); err != nil {
-		t.Skipf("cannot generate the clip: %v: %s", err, output)
-	}
-	remux := func(name string, options ...string) string {
-		path := filepath.Join(dir, name)
-		args := append([]string{"-hide_banner", "-loglevel", "error", "-i", clip, "-c", "copy"}, options...)
-		if output, err := exec.Command(ffmpeg, append(args, path)...).CombinedOutput(); err != nil {
-			t.Skipf("cannot remux the clip to %s: %v: %s", name, err, output)
-		}
-		return path
-	}
-	inputs := map[string]string{
-		"matroska":    clip,
-		"mp4 shifted": remux("shifted.mp4", "-output_ts_offset", "11.4"),
-		"mpegts":      remux("clip.ts"),
-	}
-	for name, input := range inputs {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			req := req
-			req.Input = input
-			result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Analysis}.Run(ctx, req)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if len(result.Frames) != len(seconds) {
-				t.Fatalf("got %d frames, want one per sample (%d): %+v", len(result.Frames), len(seconds), result.Frames)
-			}
-			for i, frame := range result.Frames {
-				if frame.Seconds != seconds[i] {
-					t.Fatalf("frame %d at %.3f s, want its sample time %.3f s", i, frame.Seconds, seconds[i])
-				}
-				black := frame.PBlack[0] >= 90
-				if wantBlack := seconds[i] < 16; black != wantBlack {
-					t.Fatalf("frame for %.1f s black=%t (pblack %d), want %t", seconds[i], black, frame.PBlack[0], wantBlack)
-				}
-			}
-		})
-	}
-}
-
-// TestRunImageWithRealFFmpeg extracts single frames of a generated clip,
-// black until 2 s and white after: the frame at 3 s must be white, at its
-// source size and scaled, and a time past the end must fail.
-func TestRunImageWithRealFFmpeg(t *testing.T) {
-	ffmpeg, _ := realFFmpeg(t)
-	clip := filepath.Join(t.TempDir(), "clip.mkv")
-	generate := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=320x240:r=24:d=2",
-		"-f", "lavfi", "-i", "color=c=white:s=320x240:r=24:d=2",
-		"-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-g", "24", clip)
-	if output, err := generate.CombinedOutput(); err != nil {
-		t.Skipf("cannot generate the clip: %v: %s", err, output)
-	}
-	runner := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Thumbnail}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	for _, width := range []int{0, 160} {
-		req := Request{Input: clip, At: &At{Seconds: 3}, Images: &ImageOutput{Width: width}}
-		result, err := runner.Run(ctx, req)
-		if err != nil {
-			t.Fatalf("width %d: %v", width, err)
-		}
-		if len(result.Images) != 1 || result.Images[0].Seconds != 3 {
-			t.Fatalf("width %d: images %+v, want one at 3 s", width, result.Images)
-		}
-		picture, err := jpeg.Decode(bytes.NewReader(result.Images[0].JPEG))
-		if err != nil {
-			t.Fatalf("width %d: decode image: %v", width, err)
-		}
-		bounds := picture.Bounds()
-		wantWidth := 320
-		if width > 0 {
-			wantWidth = width
-		}
-		if bounds.Dx() != wantWidth {
-			t.Fatalf("image is %d px wide, want %d", bounds.Dx(), wantWidth)
-		}
-		if luma, _, _, _ := picture.At(bounds.Dx()/2, bounds.Dy()/2).RGBA(); luma < 0xe000 {
-			t.Fatalf("width %d: frame at 3 s is not white (red %#x)", width, luma)
-		}
-	}
-	// Depending on the version, ffmpeg writes nothing and succeeds (empty) or
-	// fails because nothing was written (exit).
-	_, err := runner.Run(ctx, Request{Input: clip, At: &At{Seconds: 60}, Images: &ImageOutput{}})
-	var runErr *Error
-	if !errors.As(err, &runErr) || (runErr.Reason != ReasonEmpty && runErr.Reason != ReasonExit) {
-		t.Fatalf("frame past the end: error %v, want no image", err)
-	}
-}
-
-// TestRunImagePixelAspectWithRealFFmpeg extracts a frame from a 360x270 clip
-// with 4:3 pixels, which must come out at its display size, 480x270.
-func TestRunImagePixelAspectWithRealFFmpeg(t *testing.T) {
-	ffmpeg, _ := realFFmpeg(t)
-	clip := filepath.Join(t.TempDir(), "clip.mkv")
-	generate := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=gray:s=360x270:r=24:d=1,setsar=4/3", clip)
-	if output, err := generate.CombinedOutput(); err != nil {
-		t.Skipf("cannot generate the clip: %v: %s", err, output)
-	}
-	runner := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Thumbnail}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	result, err := runner.Run(ctx, Request{Input: clip, At: &At{Seconds: 0.5}, Images: &ImageOutput{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	picture, err := jpeg.Decode(bytes.NewReader(result.Images[0].JPEG))
-	if err != nil {
-		t.Fatalf("decode image: %v", err)
-	}
-	if got, want := picture.Bounds().Size(), image.Pt(480, 270); got != want {
-		t.Fatalf("image is %v, want %v", got, want)
-	}
-}
-
-// TestRunSheetsWithRealFFmpeg tiles a generated 2.4:1 clip of six ten-second
-// gray scenes, keyframes every two seconds, sampled at each scene's middle,
-// into two 2x2 sheets: in Matroska and in MP4 with timestamps shifted to
-// start at 11.4 s (read through a list), and in MPEG-TS (read as a window).
-// Each cell must show its scene's gray at full range, and the cells after the
-// last sample black.
-func TestRunSheetsWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	grays := []int{20, 60, 100, 140, 180, 220}
-	var sources []string
-	var inputs []string
-	for i, gray := range grays {
-		sources = append(sources, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x%02x%02x%02x:s=160x66:r=24:d=10", gray, gray, gray))
-		inputs = append(inputs, fmt.Sprintf("[%d:v]", i))
-	}
-	dir := t.TempDir()
-	clip := filepath.Join(dir, "clip.mkv")
-	args := append([]string{"-hide_banner", "-loglevel", "error"}, sources...)
-	args = append(args, "-filter_complex", strings.Join(inputs, "")+"concat=n=6:v=1:a=0,format=yuv420p[v]", "-map", "[v]",
-		"-g", "48", "-keyint_min", "48", clip)
-	if output, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
-		t.Skipf("cannot generate the clip: %v: %s", err, output)
-	}
-	remux := func(name string, options ...string) string {
-		path := filepath.Join(dir, name)
-		args := append([]string{"-hide_banner", "-loglevel", "error", "-i", clip, "-c", "copy"}, options...)
-		if output, err := exec.Command(ffmpeg, append(args, path)...).CombinedOutput(); err != nil {
-			t.Skipf("cannot remux the clip to %s: %v: %s", name, err, output)
-		}
-		return path
-	}
-	base := Request{
-		Samples: &Samples{Seconds: []float64{5, 15, 25, 35, 45, 55}},
-		Sheets:  &SheetsOutput{TileWidth: 64, TileHeight: 26, Columns: 2, Rows: 2, Quality: 90},
-		Threads: 1,
-	}
-	if err := caps.Require(base); err != nil {
-		t.Skipf("ffmpeg cannot sample sheets: %v", err)
-	}
-	cases := map[string]Request{}
-	for name, input := range map[string]string{
-		"matroska":    clip,
-		"mp4 shifted": remux("shifted.mp4", "-output_ts_offset", "11.4"),
-		"mpegts":      remux("clip.ts"),
-	} {
-		req := base
-		req.Input = input
-		cases[name] = req
-	}
-
-	want := [][]int{{20, 60, 100, 140}, {180, 220, 0, 0}}
-	for name, req := range cases {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Thumbnail}.Run(ctx, req)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if len(result.Sheets) != 2 || result.SheetFrames != (SheetFrames{Decoded: 6}) {
-				t.Fatalf("got %d sheets, frames %+v; want 2 sheets of 6 decoded samples", len(result.Sheets), result.SheetFrames)
-			}
-			for i, sheet := range result.Sheets {
-				img, err := jpeg.Decode(bytes.NewReader(sheet.JPEG))
-				if err != nil {
-					t.Fatalf("sheet %d: %v", i, err)
-				}
-				if size := img.Bounds().Size(); size.X != 128 || size.Y != 52 {
-					t.Fatalf("sheet %d is %v, want 128x52", i, size)
-				}
-				ycc := img.(*image.YCbCr)
-				for cell, gray := range want[i] {
-					x, y := (cell%2)*64+32, (cell/2)*26+13
-					if got := int(ycc.Y[ycc.YOffset(x, y)]); got < gray-4 || got > gray+4 {
-						t.Fatalf("sheet %d cell %d luma %d, want %d", i, cell, got, gray)
-					}
-				}
-			}
-		})
-	}
-}
-
-// TestRunSheetsOpenGOPHEVCWithRealFFmpeg samples open-GOP HEVC clips whose
-// keyframes after the first are CRA pictures, at 25.6 fps with samples ten
-// seconds apart: 256 frames, a whole cycle of the 8-bit picture order count.
-// After each jump through a list the decoder computes the previous
-// keyframe's count again and drops the keyframe as a duplicate. With a
-// keyframe every 64 frames, the repair that lists the lost samples again
-// decodes every keyframe. With a keyframe every 256 frames the keyframes
-// collide in the repair and in the keyframes-only window that reads the
-// samples again too, since skipped pictures do not advance the count, and
-// the window that decodes every reference picture finds them all. Either
-// way every sample must show its own scene, never an earlier one.
-func TestRunSheetsOpenGOPHEVCWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	grays := []int{20, 60, 100, 140, 180, 220}
-	var sources []string
-	var inputs []string
-	for i, gray := range grays {
-		sources = append(sources, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x%02x%02x%02x:s=128x72:r=128/5:d=10", gray, gray, gray))
-		inputs = append(inputs, fmt.Sprintf("[%d:v]", i))
-	}
-	for _, keyint := range []int{64, 256} {
-		t.Run(fmt.Sprintf("keyint %d", keyint), func(t *testing.T) {
-			clip := filepath.Join(t.TempDir(), "open-gop.mkv")
-			args := append([]string{"-hide_banner", "-loglevel", "error"}, sources...)
-			args = append(args, "-filter_complex", strings.Join(inputs, "")+"concat=n=6:v=1:a=0,format=yuv420p[v]", "-map", "[v]",
-				"-c:v", "libx265", "-preset", "ultrafast",
-				"-x265-params", fmt.Sprintf("keyint=%d:min-keyint=%d:scenecut=0:open-gop=1:bframes=3:log2-max-poc-lsb=8:log-level=error", keyint, keyint), clip)
-			if output, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
-				t.Skipf("cannot encode the clip with libx265: %v: %s", err, output)
-			}
-			req := Request{
-				Input:   clip,
-				Samples: &Samples{Seconds: []float64{5, 15, 25, 35, 45, 55}},
-				Sheets:  &SheetsOutput{TileWidth: 64, TileHeight: 36, Columns: 3, Rows: 2, Quality: 90},
-				Threads: 1,
-			}
-			if err := caps.Require(req); err != nil {
-				t.Skipf("ffmpeg cannot sample sheets: %v", err)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Trickplay}.Run(ctx, req)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			// With 64-frame GOPs the list loses the keyframes after its
-			// first jump, and the repair, which lists them again, finds
-			// every one. With 256-frame GOPs the reference-picture window
-			// decodes every sample's keyframe, so nothing is repaired.
-			want := SheetFrames{Decoded: 6, Refined: 5}
-			if keyint == 256 {
-				want = SheetFrames{Decoded: 6}
-			}
-			if len(result.Sheets) != 1 || result.SheetFrames != want {
-				t.Fatalf("got %d sheets, frames %+v; want 1 sheet, frames %+v", len(result.Sheets), result.SheetFrames, want)
-			}
-			img, err := jpeg.Decode(bytes.NewReader(result.Sheets[0].JPEG))
-			if err != nil {
-				t.Fatal(err)
-			}
-			ycc := img.(*image.YCbCr)
-			for cell, gray := range grays {
-				x, y := (cell%3)*64+32, (cell/3)*36+18
-				if got := int(ycc.Y[ycc.YOffset(x, y)]); got < gray-6 || got > gray+6 {
-					t.Fatalf("cell %d luma %d, want %d", cell, got, gray)
-				}
-			}
-		})
-	}
 }
 
 // TestRunSheetsRejectsPrematureEOFWithRealFFmpeg requests an eight-second
@@ -479,308 +90,344 @@ func TestRunSheetsRejectsPrematureEOFWithRealFFmpeg(t *testing.T) {
 	}
 }
 
-// TestRunSheetsAudioTailWithRealFFmpeg reads sheets from a two-second video
-// with audio, sampled at 1, 3, 5, and 7 s, through a window: MPEG-TS always
-// reads one, and Matroska does with ReadThrough. The video is dark until a
-// light keyframe at 1.5 s. Samples after the video ends but within an audio
-// stream show that last frame and publish, whichever audio stream runs on
-// and however many programs list it, and a declared audio stream without
-// packets does not fail the copy. A file whose audio stops with its video,
-// as a truncated one does, still fails as empty.
-func TestRunSheetsAudioTailWithRealFFmpeg(t *testing.T) {
+// TestRunSheetsReadsPastDamagedH264PacketsInAnMP4 samples an H.264 MP4 in
+// which two sampled stretches each hold a non-keyframe packet whose first NAL
+// length runs past the packet. The concat demuxer's default conversion to
+// Annex B fails on such a packet and ends the whole list, so every later
+// sample went unread, and the repair, a list too, stopped at the second one
+// (issue 5829). Each sample's keyframe is intact and must decode: the first
+// read still stops after the 25 s sample, and the repair of the missing
+// cells, which hands the packets over as stored, reads the rest.
+func TestRunSheetsReadsPastDamagedH264PacketsInAnMP4(t *testing.T) {
 	ffmpeg, _ := realFFmpeg(t)
-	tone := func(seconds int) []string {
-		return []string{"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:duration=%d", seconds)}
+	clip := filepath.Join(t.TempDir(), "clip.mp4")
+	if output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=duration=100:size=128x72:rate=30",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-threads", "1",
+		"-x264-params", "keyint=30:min-keyint=30:scenecut=0:bframes=0", "-an", clip).CombinedOutput(); err != nil {
+		t.Skipf("cannot generate the clip: %v: %s", err, output)
 	}
-	tests := []struct {
-		name      string
-		container string
-		inputs    [][]string
-		// codec args after the video's; audio inputs follow the video input.
-		audio     []string
-		published bool
-	}{
-		{"ts audio tail", "ts", [][]string{tone(10)}, []string{"-map", "1:a", "-c:a", "aac"}, true},
-		{"mkv audio tail", "mkv", [][]string{tone(10)}, []string{"-map", "1:a", "-c:a", "aac"}, true},
-		{"ts truncated", "ts", [][]string{tone(2)}, []string{"-map", "1:a", "-c:a", "aac"}, false},
-		{"mkv truncated", "mkv", [][]string{tone(2)}, []string{"-map", "1:a", "-c:a", "aac"}, false},
-		{"mkv second audio tail", "mkv", [][]string{tone(2), tone(10)}, []string{"-map", "1:a", "-map", "2:a", "-c:a", "aac"}, true},
-		{"ts multi-program audio tail", "ts", [][]string{tone(2), tone(10)},
-			[]string{"-map", "1:a", "-map", "2:a", "-c:a", "aac", "-program", "st=0:st=1", "-program", "st=0:st=2", "-program", "st=0:st=1"}, true},
-		{"ts audio without packets", "ts", [][]string{tone(10)},
-			[]string{"-filter_complex", "[1:a]asplit[a][b];[a]atrim=end_sample=1[empty]", "-map", "[empty]", "-map", "[b]", "-c:a:0", "ac3", "-c:a:1", "aac"}, true},
+	// The packets 0.1 s into the 25 s and 85 s samples' stretches.
+	if damaged := damageNonKeyframes(t, clip, func(pts float64) bool {
+		return math.Abs(pts-25.1) < 0.005 || math.Abs(pts-85.1) < 0.005
+	}); damaged != 2 {
+		t.Fatalf("damaged %d packets, want the 2 at 25.1 s and 85.1 s", damaged)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			clip := filepath.Join(t.TempDir(), "clip."+tt.container)
-			args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-				"color=c=0x303030:s=64x36:r=24:d=1.5[a];color=c=0xc0c0c0:s=64x36:r=24:d=0.5[b];[a][b]concat=n=2:v=1:a=0[out0]"}
-			for _, input := range tt.inputs {
-				args = append(args, input...)
-			}
-			args = append(args, "-map", "0:v", "-c:v", "libx264", "-threads", "1", "-g", "240", "-bf", "2", "-force_key_frames", "0,1.5")
-			args = append(append(args, tt.audio...), clip)
-			if output, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
-				t.Skipf("cannot generate the clip: %v: %s", err, output)
-			}
-			req := Request{Input: clip, Samples: &Samples{Seconds: secondsFrom(1, 2, 4), ReadThrough: tt.container == "mkv"},
-				Sheets: &SheetsOutput{TileWidth: 24, TileHeight: 16, Columns: 2, Rows: 2, Quality: 80}, Threads: 1}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			result, err := (Runner{FFmpegPath: ffmpeg}).Run(ctx, req)
-			if !tt.published {
-				if failure, ok := errors.AsType[*Error](err); !ok || failure.Reason != ReasonEmpty {
-					t.Fatalf("frames %+v error %v, want the truncated file rejected", result.SheetFrames, err)
-				}
-			} else if err != nil || result.SheetFrames != (SheetFrames{Decoded: 4}) {
-				t.Fatalf("frames %+v error %v, want 4 decoded", result.SheetFrames, err)
-			} else if got := sheetLumas(t, result, 2, 2); !near(got[0], []int{48, 192, 192, 192}) {
-				t.Fatalf("cells %v, want the dark first keyframe then the light last one", got)
-			}
-		})
-	}
-}
 
-// TestRunSheetsAVIKeyframeTimesWithRealFFmpeg reads six ten-second gray
-// scenes from AVI files with B-frames, whose packets carry no PTS, sampled
-// three seconds into each scene. Every cell shows its own scene, whether the
-// decoder releases keyframes at once (MPEG-4 Part 2 in low delay) or a GOP or
-// more late (H.264, MPEG-2).
-func TestRunSheetsAVIKeyframeTimesWithRealFFmpeg(t *testing.T) {
-	ffmpeg, _ := realFFmpeg(t)
-	grays := []int{20, 60, 100, 140, 180, 220}
-	var sources, inputs []string
-	for i, gray := range grays {
-		sources = append(sources, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x%02x%02x%02x:s=160x66:r=24:d=10", gray, gray, gray))
-		inputs = append(inputs, fmt.Sprintf("[%d:v]", i))
-	}
-	for name, encoder := range map[string][]string{
-		// AVI's default encoder is MPEG-4 Part 2.
-		"xvid":  {"-vtag", "XVID", "-bf", "2", "-q:v", "3"},
-		"h264":  {"-c:v", "libx264", "-bf", "3", "-sc_threshold", "0"},
-		"mpeg2": {"-c:v", "mpeg2video", "-bf", "2", "-q:v", "3"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			clip := filepath.Join(t.TempDir(), "clip.avi")
-			args := append([]string{"-hide_banner", "-loglevel", "error"}, sources...)
-			args = append(args, "-filter_complex", strings.Join(inputs, "")+"concat=n=6:v=1:a=0,format=yuv420p[v]", "-map", "[v]",
-				"-g", "48", "-keyint_min", "48", "-threads", "1")
-			if output, err := exec.Command(ffmpeg, append(append(args, encoder...), clip)...).CombinedOutput(); err != nil {
-				t.Skipf("cannot generate the clip: %v: %s", err, output)
-			}
-			req := Request{
-				Input:   clip,
-				Samples: &Samples{Seconds: []float64{3, 13, 23, 33, 43, 53}, ReadThrough: true},
-				Sheets:  &SheetsOutput{TileWidth: 64, TileHeight: 26, Columns: 2, Rows: 2, Quality: 90},
-				Threads: 1,
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Thumbnail}.Run(ctx, req)
-			if err != nil || len(result.Sheets) != 2 || result.SheetFrames != (SheetFrames{Decoded: 6}) {
-				t.Fatalf("frames %+v, %d sheets, error %v; want 6 decoded samples on 2 sheets", result.SheetFrames, len(result.Sheets), err)
-			}
-			for i, sheet := range result.Sheets {
-				img, err := jpeg.Decode(bytes.NewReader(sheet.JPEG))
-				if err != nil {
-					t.Fatalf("sheet %d: %v", i, err)
-				}
-				ycc := img.(*image.YCbCr)
-				for slot := range min(4, len(grays)-i*4) {
-					x, y := (slot%2)*64+32, (slot/2)*26+13
-					if got, want := int(ycc.Y[ycc.YOffset(x, y)]), grays[i*4+slot]; got < want-4 || got > want+4 {
-						t.Fatalf("sheet %d cell %d luma %d, want %d", i, slot, got, want)
-					}
-				}
-			}
-		})
-	}
-}
-
-// TestRunSheetsRepairsLongGOPWithRealFFmpeg samples a clip whose brightness
-// follows the clock, with a keyframe every 25 seconds, ten seconds apart.
-// The list gives several samples the same keyframe, and the repair decodes
-// each of them at its own time, so every cell shows its sample's moment.
-func TestRunSheetsRepairsLongGOPWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	clip := filepath.Join(t.TempDir(), "long-gop.mkv")
-	args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "nullsrc=s=64x36:r=24:d=60,geq=lum='clip(4*T\\,0\\,255)':cb=128:cr=128",
-		"-c:v", "libx264", "-threads", "1", "-g", "600", "-keyint_min", "600", "-sc_threshold", "0", "-bf", "2", clip}
-	if output, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
-		t.Skipf("cannot encode the clip with libx264: %v: %s", err, output)
-	}
-	seconds := []float64{5, 15, 25, 35, 45, 55}
-	req := Request{
-		Input:   clip,
-		Samples: &Samples{Seconds: seconds},
-		Sheets:  &SheetsOutput{TileWidth: 64, TileHeight: 36, Columns: 3, Rows: 2, Quality: 90},
-		Threads: 1,
-	}
-	if err := caps.Require(req); err != nil {
-		t.Skipf("ffmpeg cannot sample sheets: %v", err)
-	}
+	req := Request{Input: clip, Samples: &Samples{Seconds: secondsFrom(5, 10, 10)},
+		Sheets: &SheetsOutput{TileWidth: 24, TileHeight: 16, Columns: 5, Rows: 2, Quality: 80}, Threads: 1}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Trickplay}.Run(ctx, req)
+	result, err := (Runner{FFmpegPath: ffmpeg}).Run(ctx, req)
 	if err != nil {
-		t.Fatalf("run: %v", err)
+		t.Fatalf("sampling an MP4 with damaged packets in two sampled stretches: %v", err)
 	}
-	// Keyframes at 0, 25, and 50 s serve the samples at 5, 25, and 55 s; the
-	// other three repeat them until repaired.
-	if result.SheetFrames != (SheetFrames{Decoded: 6, Refined: 3}) {
-		t.Fatalf("frames %+v, want 6 decoded, 3 of them repaired", result.SheetFrames)
+	if result.SheetFrames.Decoded != 10 || result.SheetFrames.Filled != 0 {
+		t.Fatalf("frames %+v, want all 10 samples decoded", result.SheetFrames)
 	}
-	img, err := jpeg.Decode(bytes.NewReader(result.Sheets[0].JPEG))
+}
+
+// TestRunSheetsReadsAnMP4ThatReturnsToItsFirstSampleDescription samples an
+// H.264 MP4 whose track plays three sections under sample descriptions 1, 2
+// and 1 again, each holding its parameter sets as libx264 writes them for
+// MP4. Each list entry reopens the file, and the demuxer signals new
+// parameter sets only for a description that differs from the first, so a
+// list that hands the packets over as stored decodes the third section with
+// the second's parameter sets. The first read keeps the concat demuxer's
+// conversion, which puts each entry's own parameter sets in its packets, and
+// every cell must show its own section.
+func TestRunSheetsReadsAnMP4ThatReturnsToItsFirstSampleDescription(t *testing.T) {
+	ffmpeg, _ := realFFmpeg(t)
+	// FFmpeg 6.1 decodes the middle section with the first description's
+	// parameter sets even with the conversion; 8.1 reads it.
+	if major := ffmpegMajorVersion(t, ffmpeg); major < 8 {
+		t.Skipf("ffmpeg %d reads the second sample description wrong", major)
+	}
+	dir := t.TempDir()
+	// Dark, light and mid gray, the middle one larger, 20 s each.
+	sections := []struct {
+		color, size string
+		luma        int
+	}{{"0x303030", "128x72", 48}, {"0xd0d0d0", "192x108", 208}, {"0x808080", "128x72", 128}}
+	var segments [3]string
+	for i, section := range sections {
+		segments[i] = filepath.Join(dir, fmt.Sprintf("section%d.mp4", i))
+		if output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c="+section.color+":size="+section.size+":rate=30:duration=20",
+			"-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-threads", "1",
+			"-x264-params", "keyint=30:min-keyint=30:scenecut=0:bframes=0", "-an", segments[i]).CombinedOutput(); err != nil {
+			t.Skipf("cannot generate the sections: %v: %s", err, output)
+		}
+	}
+	clip := filepath.Join(dir, "clip.mp4")
+	joinSampleDescriptions(t, clip, segments)
+
+	const cols, rows = 6, 2
+	req := Request{Input: clip, Samples: &Samples{Seconds: secondsFrom(2.5, 5, cols*rows)},
+		Sheets: &SheetsOutput{TileWidth: testTileW, TileHeight: testTileH, Columns: cols, Rows: rows, Quality: 90}, Threads: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	result, err := (Runner{FFmpegPath: ffmpeg}).Run(ctx, req)
+	if err != nil {
+		t.Fatalf("sampling an MP4 with two sample descriptions: %v", err)
+	}
+	if result.SheetFrames.Decoded != cols*rows || result.SheetFrames.Filled != 0 {
+		t.Fatalf("frames %+v, want all %d samples decoded", result.SheetFrames, cols*rows)
+	}
+	if len(result.Sheets) != 1 {
+		t.Fatalf("got %d sheets, want 1", len(result.Sheets))
+	}
+	got := cellLuma(t, result.Sheets[0], cols, rows)
+	var want []int
+	for cell := range cols * rows {
+		want = append(want, sections[cell/4].luma)
+	}
+	if !near(got, want) {
+		t.Fatalf("cell luma %v, want %v (four cells per section)", got, want)
+	}
+}
+
+// ffmpegMajorVersion returns the major version ffmpeg reports, or a large
+// number for a development build, which names no release.
+func ffmpegMajorVersion(t *testing.T, ffmpeg string) int {
+	t.Helper()
+	output, err := exec.Command(ffmpeg, "-hide_banner", "-version").Output()
+	if err != nil {
+		t.Fatalf("ffmpeg -version: %v", err)
+	}
+	_, version, _ := strings.Cut(string(output), "ffmpeg version ")
+	major, _, _ := strings.Cut(version, ".")
+	if n, err := strconv.Atoi(major); err == nil {
+		return n
+	}
+	return math.MaxInt
+}
+
+// joinSampleDescriptions writes to out an MP4 whose one video track plays the
+// packets of the three H.264 MP4s in segments in turn, under sample
+// description 1 for the first and the last and 2 for the middle one. The
+// first and last must share their sample description, and the middle one
+// must differ. Every segment runs at 30 fps without B-frames. ffmpeg's MP4
+// muxer writes a single description, so the boxes are written here.
+func joinSampleDescriptions(t *testing.T, out string, segments [3]string) {
+	t.Helper()
+	var samples []mp4Sample
+	var entries [3][]byte
+	for i, segment := range segments {
+		var segmentSamples []mp4Sample
+		entries[i], segmentSamples = readMP4Samples(t, segment, uint32(1+i%2))
+		samples = append(samples, segmentSamples...)
+	}
+	// Only the parameter sets count: a bitrate box may differ.
+	avcC := func(entry []byte) []byte {
+		at := bytes.Index(entry, []byte("avcC")) - 4
+		if at < 0 {
+			t.Fatal("a segment's sample description has no avcC box")
+		}
+		return entry[at : at+int(binary.BigEndian.Uint32(entry[at:]))]
+	}
+	if !bytes.Equal(avcC(entries[0]), avcC(entries[2])) || bytes.Equal(avcC(entries[0]), avcC(entries[1])) {
+		t.Fatal("the first and last segments must share their parameter sets, and the middle one must differ")
+	}
+
+	u32 := func(values ...uint32) []byte {
+		var b []byte
+		for _, v := range values {
+			b = binary.BigEndian.AppendUint32(b, v)
+		}
+		return b
+	}
+	box := func(kind string, parts ...[]byte) []byte {
+		payload := bytes.Join(parts, nil)
+		return append(append(u32(uint32(8+len(payload))), kind...), payload...)
+	}
+	const timescale, delta = 30000, 1000
+	n := uint32(len(samples))
+	duration := n * delta
+	ftyp := box("ftyp", []byte("isom"), u32(512), []byte("isomiso2avc1mp41"))
+	var mdat, keys, chunks, sizes, offsets []byte
+	keyCount, chunkCount, last := uint32(0), uint32(0), uint32(0)
+	offset := uint32(len(ftyp) + 8)
+	for i, s := range samples {
+		mdat = append(mdat, s.data...)
+		if s.key {
+			keys, keyCount = append(keys, u32(uint32(i+1))...), keyCount+1
+		}
+		// A chunk per sample; a row each time the description changes.
+		if s.description != last {
+			chunks, chunkCount, last = append(chunks, u32(uint32(i+1), 1, s.description)...), chunkCount+1, s.description
+		}
+		sizes = append(sizes, u32(uint32(len(s.data)))...)
+		offsets = append(offsets, u32(offset)...)
+		offset += uint32(len(s.data))
+	}
+	stbl := box("stbl",
+		box("stsd", u32(0, 2), entries[0], entries[1]),
+		box("stts", u32(0, 1, n, delta)),
+		box("stss", u32(0, keyCount), keys),
+		box("stsc", u32(0, chunkCount), chunks),
+		box("stsz", u32(0, 0, n), sizes),
+		box("stco", u32(0, n), offsets))
+	minf := box("minf",
+		box("vmhd", u32(1, 0, 0)),
+		box("dinf", box("dref", u32(0, 1), box("url ", u32(1)))),
+		stbl)
+	mdia := box("mdia",
+		box("mdhd", u32(0, 0, 0, timescale, duration), []byte{0x55, 0xc4, 0, 0}),
+		box("hdlr", u32(0, 0), []byte("vide"), make([]byte, 12), []byte("Video\x00")),
+		minf)
+	matrix := u32(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000)
+	tkhd := box("tkhd", u32(3, 0, 0, 1, 0, duration, 0, 0, 0, 0), matrix, u32(128<<16, 72<<16))
+	mvhd := box("mvhd", u32(0, 0, 0, timescale, duration, 0x10000), []byte{1, 0}, make([]byte, 10), matrix, make([]byte, 24), u32(2))
+	file := bytes.Join([][]byte{ftyp, box("mdat", mdat), box("moov", mvhd, box("trak", tkhd, mdia))}, nil)
+	if err := os.WriteFile(out, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mp4Sample is one packet of a track joinSampleDescriptions writes.
+type mp4Sample struct {
+	data        []byte
+	key         bool
+	description uint32
+}
+
+// readMP4Samples returns the sample description of the MP4 at path's video
+// track and its packets, each under description.
+func readMP4Samples(t *testing.T, path string, description uint32) ([]byte, []mp4Sample) {
+	t.Helper()
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe is not installed")
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ycc := img.(*image.YCbCr)
-	// The moment each cell shows: its own keyframe for the samples at 5, 25,
-	// and 55 s, and the repaired samples' own times.
-	shown := []float64{0, 15, 25, 35, 45, 50}
-	for cell, at := range shown {
-		x, y := (cell%3)*64+32, (cell/3)*36+18
-		// geq writes limited-range luma, which the sheet expands to full.
-		want := math.Max(0, (4*at-16)*255/219)
-		if got := float64(ycc.Y[ycc.YOffset(x, y)]); math.Abs(got-want) > 6 {
-			t.Errorf("cell %d: luma %g, want about %g, the frame at %g s", cell, got, want, at)
+	stsd := findMP4Box(t, data, "moov", "trak", "mdia", "minf", "stbl", "stsd")
+	// Version and flags, the entry count, then the first entry.
+	entry := stsd[8 : 8+binary.BigEndian.Uint32(stsd[8:12])]
+	output, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "packet=pos,size,flags", "-of", "json", path).Output()
+	if err != nil {
+		t.Fatalf("probe packets: %v", err)
+	}
+	var probe struct {
+		Packets []struct {
+			Pos, Size, Flags string
 		}
 	}
+	if err := json.Unmarshal(output, &probe); err != nil {
+		t.Fatal(err)
+	}
+	var samples []mp4Sample
+	for _, packet := range probe.Packets {
+		pos, err1 := strconv.Atoi(packet.Pos)
+		size, err2 := strconv.Atoi(packet.Size)
+		if err := errors.Join(err1, err2); err != nil {
+			t.Fatal(err)
+		}
+		samples = append(samples, mp4Sample{data[pos : pos+size], strings.Contains(packet.Flags, "K"), description})
+	}
+	return entry, samples
 }
 
-// TestRunSheetsSharedKeyframesWithRealFFmpeg samples six flat 10-second
-// shades in H.264 Matroska with one keyframe every 40 seconds, every 10
-// seconds from 5. The list starts entries at the keyframes at 0 and 40 s,
-// read from the Cues, and the four samples that share one show the cell
-// before until the repair decodes their own moment, so every cell shows its
-// sample's shade. A list of sample-time entries decodes the shared keyframe
-// from before each later entry's inpoint, where ffmpeg rewrites its time: the
-// third sample's cell then looks unlike the second's, is not repaired, and
-// keeps the first shade. A copy shifted to start at 11.4 s gives the same
-// cells.
-func TestRunSheetsSharedKeyframesWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	grays := []int{20, 60, 100, 140, 180, 220}
-	var sources []string
-	var inputs []string
-	for i, gray := range grays {
-		sources = append(sources, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x%02x%02x%02x:s=64x36:r=25:d=10", gray, gray, gray))
-		inputs = append(inputs, fmt.Sprintf("[%d:v]", i))
+// findMP4Box returns the payload of the first box at path in data.
+func findMP4Box(t *testing.T, data []byte, path ...string) []byte {
+	t.Helper()
+	for _, kind := range path {
+		for {
+			if len(data) < 8 {
+				t.Fatalf("no %s box", kind)
+			}
+			size := binary.BigEndian.Uint32(data)
+			if size < 8 || int(size) > len(data) {
+				t.Fatalf("malformed box before %s", kind)
+			}
+			if string(data[4:8]) == kind {
+				data = data[8:size]
+				break
+			}
+			data = data[size:]
+		}
 	}
-	dir := t.TempDir()
-	clip := filepath.Join(dir, "long-gop.mkv")
-	args := append([]string{"-hide_banner", "-loglevel", "error"}, sources...)
-	args = append(args, "-filter_complex", strings.Join(inputs, "")+"concat=n=6:v=1:a=0,format=yuv420p[v]", "-map", "[v]",
-		"-c:v", "libx264", "-threads", "1", "-g", "1000", "-keyint_min", "1000", "-sc_threshold", "0", "-bf", "2", clip)
-	if output, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
-		t.Skipf("cannot encode the clip with libx264: %v: %s", err, output)
+	return data
+}
+
+// TestRunKeyframesOnlyWindowToleratesDamagedNonKeyframes reads the keyframes
+// of a window whose non-keyframe packets the H.264 decoder rejects. A
+// keyframes-only read never counts the frames it skips, so ffmpeg 8.1 and
+// later would put its decode error rate over the default limit and exit 69
+// although every keyframe decodes (issue 5558).
+func TestRunKeyframesOnlyWindowToleratesDamagedNonKeyframes(t *testing.T) {
+	ffmpeg, _ := realFFmpeg(t)
+	clip := filepath.Join(t.TempDir(), "clip.mp4")
+	if output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=duration=40:size=128x72:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=40",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-threads", "1",
+		"-g", "120", "-keyint_min", "120", "-sc_threshold", "0",
+		"-c:a", "aac", clip).CombinedOutput(); err != nil {
+		t.Skipf("cannot generate the clip: %v: %s", err, output)
 	}
-	shifted := filepath.Join(dir, "shifted.mkv")
-	if output, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-i", clip, "-c", "copy", "-output_ts_offset", "11.4", shifted).CombinedOutput(); err != nil {
-		t.Skipf("cannot shift the clip: %v: %s", err, output)
+	if damageNonKeyframes(t, clip, func(float64) bool { return true }) == 0 {
+		t.Fatal("no non-keyframe packet to damage")
 	}
-	for name, input := range map[string]string{"matroska": clip, "shifted": shifted} {
-		t.Run(name, func(t *testing.T) {
-			req := Request{
-				Input:   input,
-				Samples: &Samples{Seconds: secondsFrom(5, 10, 6)},
-				Sheets:  &SheetsOutput{TileWidth: 64, TileHeight: 36, Columns: 3, Rows: 2, Quality: 90},
-				Threads: 1,
-			}
-			if err := caps.Require(req); err != nil {
-				t.Skipf("ffmpeg cannot sample sheets: %v", err)
-			}
-			if keyframes := sheetKeyframes(t.Context(), req); len(keyframes) != 2 {
-				t.Fatalf("keyframes %v, want the two the Cues list", keyframes)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			result, err := Runner{FFmpegPath: ffmpeg, Workload: processmetrics.Trickplay}.Run(ctx, req)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if result.SheetFrames != (SheetFrames{Decoded: 6, Refined: 4}) {
-				t.Fatalf("frames %+v, want 6 decoded, the 4 that share a keyframe repaired", result.SheetFrames)
-			}
-			img, err := jpeg.Decode(bytes.NewReader(result.Sheets[0].JPEG))
-			if err != nil {
-				t.Fatal(err)
-			}
-			ycc := img.(*image.YCbCr)
-			for cell, gray := range grays {
-				x, y := (cell%3)*64+32, (cell/3)*36+18
-				if got := int(ycc.Y[ycc.YOffset(x, y)]); got < gray-6 || got > gray+6 {
-					t.Errorf("cell %d luma %d, want %d", cell, got, gray)
-				}
-			}
-		})
+
+	req := Request{Input: clip, Window: &Window{StartSeconds: 10, DurationSeconds: 30, KeyframesOnly: true},
+		Stats: &StatsOutput{CropWidth: 1, CropHeight: 1, Width: 64, BlackThresholds: []int{32}},
+		Audio: &AudioOutput{Silence: &SilenceParams{NoiseDB: -50, MinSeconds: 0.5}}, Threads: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	result, err := (Runner{FFmpegPath: ffmpeg}).Run(ctx, req)
+	if err != nil {
+		t.Fatalf("keyframes-only window over damaged non-keyframes: %v", err)
+	}
+	if len(result.Frames) != 6 {
+		t.Fatalf("decoded %d keyframes, want the window's 6", len(result.Frames))
 	}
 }
 
-// TestRunSheetsAbandonsReorderedKeyframesWithRealFFmpeg samples open-GOP
-// HEVC with a keyframe every 10 seconds, as x265 encodes by default, every 10
-// seconds. Jumping from keyframe to keyframe, the decoder derives picture
-// order counts that run backwards and passes on keyframes out of list order,
-// so the keyframe list is abandoned and the samples read from their own
-// times: the cells match a run without keyframe entries.
-func TestRunSheetsAbandonsReorderedKeyframesWithRealFFmpeg(t *testing.T) {
-	ffmpeg, caps := realFFmpeg(t)
-	grays := []int{20, 60, 100, 140, 180, 220}
-	var sources []string
-	var inputs []string
-	for i, gray := range grays {
-		sources = append(sources, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x%02x%02x%02x:s=128x72:r=25:d=10", gray, gray, gray))
-		inputs = append(inputs, fmt.Sprintf("[%d:v]", i))
+// damageNonKeyframes overwrites the first NAL unit length of each video
+// non-keyframe packet of the MP4 at clip whose presentation time pick
+// accepts, and returns how many it damaged. An MP4 packet starts with that
+// length; one far past the packet's size makes the packet malformed.
+func damageNonKeyframes(t *testing.T, clip string, pick func(pts float64) bool) int {
+	t.Helper()
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe is not installed")
 	}
-	clip := filepath.Join(t.TempDir(), "open-gop.mkv")
-	args := append([]string{"-hide_banner", "-loglevel", "error"}, sources...)
-	args = append(args, "-filter_complex", strings.Join(inputs, "")+"concat=n=6:v=1:a=0,format=yuv420p[v]", "-map", "[v]",
-		"-c:v", "libx265", "-preset", "ultrafast",
-		"-x265-params", "keyint=250:min-keyint=250:scenecut=0:open-gop=1:bframes=3:log2-max-poc-lsb=8:log-level=error", clip)
-	if output, err := exec.Command(ffmpeg, args...).CombinedOutput(); err != nil {
-		t.Skipf("cannot encode the clip with libx265: %v: %s", err, output)
+	output, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "packet=pts_time,pos,flags", "-of", "csv=p=0", clip).Output()
+	if err != nil {
+		t.Fatalf("probe packets: %v", err)
 	}
-	req := Request{
-		Input:   clip,
-		Samples: &Samples{Seconds: secondsFrom(5, 10, 6)},
-		Sheets:  &SheetsOutput{TileWidth: 64, TileHeight: 36, Columns: 3, Rows: 2, Quality: 90},
-		Threads: 1,
+	file, err := os.OpenFile(clip, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := caps.Require(req); err != nil {
-		t.Skipf("ffmpeg cannot sample sheets: %v", err)
-	}
-	run := func(t *testing.T) (Result, []string) {
-		var lists []string
-		runner := Runner{FFmpegPath: ffmpeg, Exec: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-			cmd := exec.CommandContext(ctx, name, args...)
-			if stdin != nil {
-				list, err := io.ReadAll(stdin)
-				if err != nil {
-					return err
-				}
-				lists = append(lists, string(list))
-				cmd.Stdin = bytes.NewReader(list)
-			}
-			cmd.Stdout, cmd.Stderr = stdout, stderr
-			return cmd.Run()
-		}}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		result, err := runner.Run(ctx, req)
+	damaged := 0
+	for line := range strings.SplitSeq(strings.TrimSpace(string(output)), "\n") {
+		fields := strings.Split(line, ",")
+		if len(fields) < 3 || strings.Contains(fields[2], "K") {
+			continue
+		}
+		pts, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil || !pick(pts) {
+			continue
+		}
+		offset, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
-			t.Fatalf("run: %v", err)
+			t.Fatal(err)
 		}
-		return result, lists
+		if _, err := file.WriteAt([]byte{0x01, 0x4d, 0x00, 0x1f}, offset); err != nil {
+			t.Fatal(err)
+		}
+		damaged++
 	}
-	result, lists := run(t)
-	if len(lists) < 2 || !strings.Contains(lists[0], "inpoint 0\n") || !strings.Contains(lists[1], "inpoint 5\n") {
-		t.Fatalf("lists %q, want a keyframe list and then a sample-time list", lists)
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
 	}
-	previous := lookupKeyframes
-	lookupKeyframes = func(context.Context, string) []float64 { return nil }
-	t.Cleanup(func() { lookupKeyframes = previous })
-	want, _ := run(t)
-	if result.SheetFrames != want.SheetFrames || !bytes.Equal(result.Sheets[0].JPEG, want.Sheets[0].JPEG) {
-		t.Fatalf("frames %+v, want %+v and the same sheet as sample-time entries give", result.SheetFrames, want.SheetFrames)
-	}
+	return damaged
 }

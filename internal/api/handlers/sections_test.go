@@ -2,21 +2,18 @@ package handlers
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
-	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
-	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/sections"
-	"github.com/Silo-Server/silo-server/internal/userdb"
-	"github.com/Silo-Server/silo-server/internal/userstore"
+	"github.com/Silo-Server/silo-server/internal/sections/recipes"
 )
 
 type stubSectionEpisodeFetcher struct {
@@ -29,503 +26,205 @@ func (s *stubSectionEpisodeFetcher) FetchEpisodesByContentIDs(_ context.Context,
 	return nil, s.meta, nil
 }
 
-func TestSectionBackdropPathUsesExpectedVariants(t *testing.T) {
+// The default ebook and manga rows save with their media_scope, while the
+// legacy filter_type key keeps its narrower, case-insensitive set.
+func TestValidateSectionConfigBookMediaScopes(t *testing.T) {
+	for _, scope := range []string{"ebook", "manga"} {
+		config := json.RawMessage(`{"media_scope":"` + scope + `","match":"all","groups":[],"sort":{"field":"added_at","order":"desc"}}`)
+		if msg, ok := validateSectionConfig(sections.SectionRecentlyReleased, config); !ok {
+			t.Errorf("media_scope %s rejected: %s", scope, msg)
+		}
+	}
+	if msg, ok := validateSectionConfig(sections.SectionRecentlyReleased, json.RawMessage(`{"filter_type":"Movie"}`)); !ok {
+		t.Errorf("legacy filter_type Movie rejected: %s", msg)
+	}
+	if _, ok := validateSectionConfig(sections.SectionRecentlyReleased, json.RawMessage(`{"filter_type":"ebook"}`)); ok {
+		t.Error("legacy filter_type ebook accepted")
+	}
+}
+
+type stubSectionPreviewFetcher struct{ calls int }
+
+func (s *stubSectionPreviewFetcher) FetchOne(context.Context, sections.ResolvedSection, *int, []int, int, string, catalog.AccessFilter) (sections.SectionWithItems, error) {
+	s.calls++
+	return sections.SectionWithItems{}, nil
+}
+
+// Preview rejects a config that save rejects with the same 400, before the
+// fetcher runs, and still previews a config that save accepts.
+func TestPreviewAdminSectionValidatesLikeSave(t *testing.T) {
+	const valid = `{"media_scope":"series","match":"all","groups":[{"match":"all","rules":[{"field":"last_air_date","op":"lt","value":"2030-01-01"}]}],"sort":{"field":"last_air_date","order":"desc"}}`
+	tests := []struct {
+		name      string
+		config    string
+		wantCalls int
+		wantCode  string
+		// rejected is the request value the error message must not repeat.
+		rejected string
+	}{
+		{"random sort", `{"media_scope":"series","match":"all","groups":[],"sort":{"field":"random","order":"desc"}}`, 0, "invalid_config", "random"},
+		{"last_air_date not a date", `{"media_scope":"series","match":"all","groups":[{"match":"all","rules":[{"field":"last_air_date","op":"lt","value":"tomorrow"}]}],"sort":{"field":"added_at","order":"desc"}}`, 0, "invalid_config", ""},
+		// The shared continue_type check decodes every config; a wrong-typed
+		// key must not come back as the decoder's Go type names.
+		{"wrong-typed media_scope", `{"media_scope":7}`, 0, "invalid_config", "Go struct field"},
+		{"valid custom filter", valid, 1, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fetcher := &stubSectionPreviewFetcher{}
+			h := &SectionHandler{previewFetcher: fetcher}
+			_, err := h.previewAdminSection(context.Background(), AdminSectionPreviewRequest{SectionType: string(sections.SectionCustomFilter), Config: json.RawMessage(tt.config)}, catalog.AccessFilter{})
+			if tt.wantCode == "" && err != nil {
+				t.Fatalf("preview of a valid row failed: %v", err)
+			}
+			if tt.wantCode != "" {
+				requirePreviewRejection(t, err, tt.wantCode, tt.rejected)
+			}
+			if fetcher.calls != tt.wantCalls {
+				t.Errorf("fetcher calls = %d, want %d", fetcher.calls, tt.wantCalls)
+			}
+		})
+	}
+}
+
+type recordingBulkSectionRepo struct{ created []*sections.PageSection }
+
+func (r *recordingBulkSectionRepo) CreateMany(_ context.Context, rows []*sections.PageSection) error {
+	r.created = append(r.created, rows...)
+	return nil
+}
+
+// Bulk create rejects what single-row create rejects, before any row is
+// stored, and still stores a config single-row create accepts.
+func TestBulkCreateAdminSectionsValidatesLikeSingleCreate(t *testing.T) {
 	tests := []struct {
 		name        string
 		sectionType sections.SectionType
-		path        string
-		want        string
+		config      string
+		wantRows    int
 	}{
-		{
-			name:        "continue watching uses w1280",
-			sectionType: sections.SectionContinueWatching,
-			path:        "tmdb/movies/550/backdrop/original.webp",
-			want:        "tmdb/movies/550/backdrop/w1280.webp",
-		},
-		{
-			name:        "next up uses w1280",
-			sectionType: sections.SectionNextUp,
-			path:        "/tmdb/movies/550/backdrop/original.webp",
-			want:        "/tmdb/movies/550/backdrop/w1280.webp",
-		},
-		{
-			name:        "other sections use w1920",
-			sectionType: sections.SectionRecentlyAdded,
-			path:        "/tmdb/shows/1399/backdrop/original.jpg",
-			want:        "/tmdb/shows/1399/backdrop/w1920.jpg",
-		},
+		{"random sort", sections.SectionCustomFilter, `{"media_scope":"series","match":"all","groups":[],"sort":{"field":"random","order":"desc"}}`, 0},
+		{"valid custom filter", sections.SectionCustomFilter, `{"media_scope":"series","match":"all","groups":[],"sort":{"field":"added_at","order":"desc"}}`, 2},
+		{"New in 4K preset", sections.SectionFormatShowcase, `{"format":"4k","sort":"recent"}`, 2},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sectionBackdropPath(tt.sectionType, tt.path); got != tt.want {
-				t.Fatalf("sectionBackdropPath(%q) = %q, want %q", tt.path, got, tt.want)
+			repo := &recordingBulkSectionRepo{}
+			h := &SectionBulkHandler{Repo: repo}
+			_, err := h.BulkCreateAdminSections(context.Background(), AdminSectionBulkCreate{
+				Scope: adminSectionScopeLibrary, LibraryIDs: []int{1, 2}, SectionType: string(tt.sectionType),
+				Title: "Row", Config: json.RawMessage(tt.config), Enabled: true,
+			})
+			if tt.wantRows == 0 {
+				apiErr, ok := errors.AsType[*APIError](err)
+				if !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != "bad_request" {
+					t.Fatalf("err = %v, want 400 bad_request", err)
+				}
+			} else if err != nil {
+				t.Fatalf("bulk create failed: %v", err)
+			}
+			if len(repo.created) != tt.wantRows {
+				t.Errorf("rows stored = %d, want %d", len(repo.created), tt.wantRows)
 			}
 		})
 	}
 }
 
-func TestBuildSectionsResponseSupportsMixedEpisodeAndSeriesRecentItems(t *testing.T) {
-	seasonNumber := 3
-	episodeNumber := 7
-	seriesID := "series-running"
-	fetcher := &stubSectionEpisodeFetcher{meta: map[string]sections.SectionItemMeta{
-		"episode-new": {
-			SeriesID:      &seriesID,
-			SeriesTitle:   "Running Show",
-			SeasonNumber:  &seasonNumber,
-			EpisodeNumber: &episodeNumber,
-		},
-	}}
-	// Each card's own hint is profile-independent, so it reaches the response
-	// only after the resolver validates it.
-	resolver := &stubSectionPlayableTargetResolver{targets: map[string]string{
-		playTargetKey("episode", "episode-new", "episode-new"):         "episode-new",
-		playTargetKey("series", "series-batch", "episode-batch-first"): "episode-batch-first",
-	}}
-	h := &SectionHandler{episodeFetcher: fetcher, playableTargets: resolver}
-	withItems := []sections.SectionWithItems{{
-		ResolvedSection: sections.ResolvedSection{ID: "tv-recent", SectionType: sections.SectionRecentlyAdded, Title: "Recently Added in TV Shows"},
-		Items: []*models.MediaItem{
-			{ContentID: "episode-new", Type: "episode", Title: "A New Arrival", Status: "matched", PlayContentID: "episode-new"},
-			{ContentID: "series-batch", Type: "series", Title: "Batch Show", Status: "matched", PlayContentID: "episode-batch-first"},
-		},
-	}}
+// A row type whose config is its recipe's own parameters is not parsed as a
+// query definition. "New in 4K" carries {"sort":"recent"}, which a query
+// parse reads as a legacy query sort and rejects, though the recipe allows it.
+// Single-row create runs validateSectionConfig, so this is its check.
+func TestValidateSectionConfigAcceptsRecipeParams(t *testing.T) {
+	rec, ok := recipes.Get(string(sections.SectionFormatShowcase))
+	if !ok {
+		t.Fatal("format_showcase recipe not registered")
+	}
+	for _, preset := range rec.Definition().Presets {
+		t.Run(preset.Key, func(t *testing.T) {
+			if msg, ok := validateSectionConfig(sections.SectionFormatShowcase, preset.DefaultParams); !ok {
+				t.Errorf("preset config %s rejected: %s", preset.DefaultParams, msg)
+			}
+		})
+	}
+}
 
-	resp := h.buildSections(t.Context(), withItems, nil, catalog.AccessFilter{}, imagesize.Request{}, false)
+// Preview runs the save check, so it previews "New in 4K" too.
+func TestPreviewAdminSectionAcceptsRecipeParams(t *testing.T) {
+	fetcher := &stubSectionPreviewFetcher{}
+	h := &SectionHandler{previewFetcher: fetcher}
+	req := AdminSectionPreviewRequest{SectionType: string(sections.SectionFormatShowcase), Config: json.RawMessage(`{"format":"4k","sort":"recent"}`)}
+	if _, err := h.previewAdminSection(context.Background(), req, catalog.AccessFilter{}); err != nil {
+		t.Fatalf("preview of New in 4K failed: %v", err)
+	}
 	if fetcher.calls != 1 {
-		t.Fatalf("episode metadata fetch calls = %d, want 1", fetcher.calls)
-	}
-	if len(resp.Sections) != 1 || len(resp.Sections[0].Items) != 2 {
-		t.Fatalf("response shape = %#v", resp)
-	}
-	hints := make(map[string]string, len(resolver.query.Items))
-	for _, input := range resolver.query.Items {
-		hints[input.ContentID] = input.PreferredContentID
-	}
-	if hints["series-batch"] != "episode-batch-first" || hints["episode-new"] != "episode-new" {
-		t.Fatalf("resolver hints = %v, want the items' own play targets", hints)
-	}
-	episodeItem := resp.Sections[0].Items[0]
-	if episodeItem.Type != "episode" || episodeItem.SeriesTitle != "Running Show" || episodeItem.SeasonNumber == nil || *episodeItem.SeasonNumber != 3 || episodeItem.EpisodeNumber == nil || *episodeItem.EpisodeNumber != 7 {
-		t.Fatalf("episode response = %#v", episodeItem)
-	}
-	if episodeItem.PlayContentID != "episode-new" {
-		t.Fatalf("episode play content id = %q, want episode-new", episodeItem.PlayContentID)
-	}
-	seriesItem := resp.Sections[0].Items[1]
-	if seriesItem.Type != "series" || seriesItem.Title != "Batch Show" || seriesItem.SeasonNumber != nil || seriesItem.EpisodeNumber != nil {
-		t.Fatalf("series response = %#v", seriesItem)
-	}
-	if seriesItem.PlayContentID != "episode-batch-first" {
-		t.Fatalf("series play content id = %q, want episode-batch-first", seriesItem.PlayContentID)
+		t.Errorf("fetcher calls = %d, want 1", fetcher.calls)
 	}
 }
 
-// newSectionTestUserStore builds an empty in-memory user store; the section
-// tests only need a usable store instance, not seeded rows.
-func newSectionTestUserStore(t *testing.T) userstore.UserStore {
-	t.Helper()
-
-	db, err := sql.Open("sqlite3", "file:"+t.Name()+"?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = db.Close() })
-	if err := userdb.InitSchema(db); err != nil {
-		t.Fatalf("init schema: %v", err)
-	}
-	return userdb.NewSQLiteUserStore(db)
-}
-
-type stubSectionPlayableTargetResolver struct {
-	query   catalog.PlayableTargetQuery
-	targets map[string]string
-}
-
-// playTargetKey mirrors how the handlers look a resolved target up, so a stub
-// can key its answers exactly the way the real resolver does.
-func playTargetKey(mediaType, contentID, preferredContentID string) string {
-	return catalog.PlayableTargetInput{
-		Type:               mediaType,
-		ContentID:          contentID,
-		PreferredContentID: preferredContentID,
-	}.Key()
-}
-
-func (s *stubSectionPlayableTargetResolver) ResolvePlayableTargets(_ context.Context, query catalog.PlayableTargetQuery) (map[string]string, error) {
-	s.query = query
-	return s.targets, nil
-}
-
-// Section rails must resolve play targets with the same profile progress and
-// library scope the catalog endpoints use, so the same series card resumes at
-// the same episode on both surfaces.
-func TestBuildSectionsResponseScopesPlayTargetsToLibraryAndProgress(t *testing.T) {
-	resolver := &stubSectionPlayableTargetResolver{targets: map[string]string{
-		playTargetKey("series", "series-1", ""): "episode-s03e06",
-	}}
-	store := newSectionTestUserStore(t)
-	h := &SectionHandler{
-		playableTargets: resolver,
-		StoreProvider:   testUserStoreProvider{store: store},
-	}
-	withItems := []sections.SectionWithItems{{
-		ResolvedSection: sections.ResolvedSection{ID: "recent", SectionType: sections.SectionRecentlyAdded, Title: "Recently Added"},
-		Items: []*models.MediaItem{
-			{ContentID: "series-1", Type: "series", Title: "Long Runner", Status: "matched"},
-		},
-	}}
-
-	req := httptest.NewRequest(http.MethodGet, "/library/7/sections", nil)
-	ctx := apimw.SetClaims(req.Context(), &auth.Claims{Role: "user", UserID: 42})
-	ctx = apimw.SetProfileID(ctx, "p1")
-	req = req.WithContext(ctx)
-
-	libraryID := 7
-	resp := h.buildSections(req.Context(), withItems, &libraryID, requestAccessFilter(req), imagesize.Request{}, false)
-
-	if got := resolver.query.LibraryIDs; len(got) != 1 || got[0] != 7 {
-		t.Fatalf("library IDs = %v, want [7]", got)
-	}
-	if resolver.query.ProgressStore == nil {
-		t.Fatal("progress store = nil, want the request's user store")
-	}
-	if got := resp.Sections[0].Items[0].PlayContentID; got != "episode-s03e06" {
-		t.Fatalf("play content id = %q, want episode-s03e06", got)
-	}
-}
-
-// Section responses keep the first occurrence of a content ID within each row.
-// A later row may still contain the same item because cross-section overlap is
-// a separate, recipe-controlled behavior.
-func TestBuildSectionsResponseDeduplicatesItemsWithinEachSection(t *testing.T) {
-	resolver := &stubSectionPlayableTargetResolver{targets: map[string]string{
-		playTargetKey("series", "series-1", "episode-s02e05"): "episode-s02e05",
-	}}
-	h := &SectionHandler{playableTargets: resolver}
-	withItems := []sections.SectionWithItems{
-		{
-			ResolvedSection: sections.ResolvedSection{ID: "recent", SectionType: sections.SectionRecentlyAdded, Title: "Recently Added", ItemLimit: 3},
-			Items: []*models.MediaItem{
-				nil,
-				{ContentID: "series-1", Type: "series", Title: "Long Runner", Status: "matched", PlayContentID: "episode-s02e05"},
-				{ContentID: "", Type: "movie", Title: "Invalid", Status: "matched"},
-				{ContentID: "movie-2", Type: "movie", Title: "Second", Status: "matched"},
-				{ContentID: "series-1", Type: "series", Title: "Long Runner", Status: "matched", PlayContentID: "episode-s01e01"},
-				{ContentID: "movie-3", Type: "movie", Title: "Third", Status: "matched"},
-			},
-			TotalCount: 6,
-		},
-		{
-			ResolvedSection: sections.ResolvedSection{ID: "featured", SectionType: sections.SectionRecentlyReleased, Title: "Featured"},
-			Items: []*models.MediaItem{
-				{ContentID: "series-1", Type: "series", Title: "Long Runner", Status: "matched", PlayContentID: "episode-s02e05"},
-				{ContentID: "series-1", Type: "series", Title: "Long Runner", Status: "matched", PlayContentID: "episode-s01e01"},
-			},
-			TotalCount: 10,
-		},
-	}
-
-	resp := h.buildSections(t.Context(), withItems, nil, catalog.AccessFilter{}, imagesize.Request{}, false)
-	if len(resp.Sections) != 2 {
-		t.Fatalf("sections = %d, want 2", len(resp.Sections))
-	}
-	items := resp.Sections[0].Items
-	if len(items) != 3 {
-		t.Fatalf("first section items = %d, want 3", len(items))
-	}
-	if got := []string{items[0].ContentID, items[1].ContentID, items[2].ContentID}; !reflect.DeepEqual(got, []string{"series-1", "movie-2", "movie-3"}) {
-		t.Fatalf("first section IDs = %v, want [series-1 movie-2 movie-3]", got)
-	}
-	if items[0].PlayContentID != "episode-s02e05" {
-		t.Fatalf("first occurrence play content id = %q, want episode-s02e05", items[0].PlayContentID)
-	}
-	if resp.Sections[0].TotalCount != 3 {
-		t.Fatalf("first section total count = %d, want 3", resp.Sections[0].TotalCount)
-	}
-	if got := resp.Sections[1].Items; len(got) != 1 || got[0].ContentID != "series-1" {
-		t.Fatalf("second section items = %#v, want cross-section series-1", got)
-	}
-	if resp.Sections[1].TotalCount != 10 {
-		t.Fatalf("second section full total count = %d, want 10", resp.Sections[1].TotalCount)
-	}
-}
-
-type countingSectionImageResolver struct {
-	batchCalls  int
-	singleCalls int
-	variant     string
-	paths       []string
-}
-
-func (r *countingSectionImageResolver) ResolveImageURL(_ context.Context, path string, variant string) string {
-	r.singleCalls++
-	return "single:" + variant + ":" + path
-}
-
-func (r *countingSectionImageResolver) ResolveImageURLs(_ context.Context, paths []string, variant string) map[string]string {
-	resolved := r.ResolveImageURLsWithExpiry(context.Background(), paths, variant)
-	urls := make(map[string]string, len(resolved))
-	for path, value := range resolved {
-		urls[path] = value.URL
-	}
-	return urls
-}
-
-func (r *countingSectionImageResolver) ResolveImageURLWithExpiry(_ context.Context, path string, variant string) catalog.ResolvedImageURL {
-	r.singleCalls++
-	return catalog.ResolvedImageURL{URL: "single:" + variant + ":" + path}
-}
-
-func (r *countingSectionImageResolver) ResolveImageURLsWithExpiry(_ context.Context, paths []string, variant string) map[string]catalog.ResolvedImageURL {
-	r.batchCalls++
-	r.variant = variant
-	r.paths = append([]string{}, paths...)
-	resolved := make(map[string]catalog.ResolvedImageURL, len(paths))
-	for _, path := range paths {
-		resolved[path] = catalog.ResolvedImageURL{URL: "resolved:" + path}
-	}
-	return resolved
-}
-
-func TestValidateSectionConfigRejectsUnknownContinueType(t *testing.T) {
-	msg, ok := validateSectionConfig(sections.SectionContinueWatching, []byte(`{"continue_type":"scrolling"}`))
-	if ok {
-		t.Fatal("validateSectionConfig accepted unknown continue_type")
-	}
-	if msg != "continue_type must be 'watching', 'listening', or 'reading'" {
-		t.Fatalf("message = %q", msg)
-	}
-}
-
-func TestInjectNextUpAfterContiguousContinueRows(t *testing.T) {
-	in := []sections.ResolvedSection{
-		{
-			ID:          "cw",
-			SectionType: sections.SectionContinueWatching,
-			Title:       "Continue Watching",
-			Config:      sections.ContinueTypeConfig(sections.ContinueTypeWatching),
-		},
-		{
-			ID:          "cl",
-			SectionType: sections.SectionContinueWatching,
-			Title:       "Continue Listening",
-			Config:      sections.ContinueTypeConfig(sections.ContinueTypeListening),
-		},
-		{ID: "recent", SectionType: sections.SectionRecentlyAdded, Title: "Recently Added"},
-	}
-
-	got := injectNextUpSection(in)
-	gotIDs := make([]string, 0, len(got))
-	for _, section := range got {
-		gotIDs = append(gotIDs, section.ID)
-	}
-	wantIDs := []string{"cw", "cl", "system-next-up", "recent"}
-	if len(gotIDs) != len(wantIDs) {
-		t.Fatalf("section ids = %v, want %v", gotIDs, wantIDs)
-	}
-	for i := range wantIDs {
-		if gotIDs[i] != wantIDs[i] {
-			t.Fatalf("section ids = %v, want %v", gotIDs, wantIDs)
-		}
-	}
-}
-
-func TestInjectNextUpMatchesContinueWatchingItemLimit(t *testing.T) {
-	watching := sections.ContinueTypeConfig(sections.ContinueTypeWatching)
-	listening := sections.ContinueTypeConfig(sections.ContinueTypeListening)
-	cases := []struct {
-		name string
-		in   []sections.ResolvedSection
-		want int
-	}{
-		{
-			name: "user limit on continue watching",
-			in: []sections.ResolvedSection{
-				{ID: "cw", SectionType: sections.SectionContinueWatching, Config: watching, ItemLimit: 35},
-			},
-			want: 35,
-		},
-		{
-			name: "continue listening limit is not inherited",
-			in: []sections.ResolvedSection{
-				{ID: "cl", SectionType: sections.SectionContinueWatching, Config: listening, ItemLimit: 50},
-			},
-			want: 20,
-		},
-		{
-			name: "unset limit keeps the default",
-			in: []sections.ResolvedSection{
-				{ID: "cw", SectionType: sections.SectionContinueWatching, Config: watching},
-			},
-			want: 20,
-		},
-		{
-			name: "no continue row",
-			in:   []sections.ResolvedSection{{ID: "recent", SectionType: sections.SectionRecentlyAdded, ItemLimit: 40}},
-			want: 20,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, section := range injectNextUpSection(tc.in) {
-				if section.ID != "system-next-up" {
-					continue
-				}
-				if section.ItemLimit != tc.want {
-					t.Fatalf("next-up item limit = %d, want %d", section.ItemLimit, tc.want)
-				}
-				return
+// Rows that read their config as a query definition still reject one that
+// does not parse: the same {"sort":"recent"} that format_showcase accepts is
+// no query sort.
+func TestValidateSectionConfigRejectsBadQueryDefinition(t *testing.T) {
+	for _, typ := range []sections.SectionType{
+		sections.SectionCustomFilter, sections.SectionGenre, sections.SectionRandom,
+		sections.SectionRecentlyAdded, sections.SectionRecentlyReleased, sections.SectionContinueWatching,
+		sections.SectionWatchlist, sections.SectionFavorites,
+	} {
+		t.Run(string(typ), func(t *testing.T) {
+			msg, ok := validateSectionConfig(typ, json.RawMessage(`{"sort":"recent"}`))
+			if ok {
+				t.Fatal("config with an unsupported query sort accepted")
 			}
-			t.Fatal("next-up section was not injected")
+			if msg != "sort.field is not supported" {
+				t.Errorf("message = %q, want %q", msg, "sort.field is not supported")
+			}
 		})
 	}
 }
 
-func TestFilterResolvedSectionsByAccessHidesBlockedLibraryRows(t *testing.T) {
-	sectionsIn := []sections.ResolvedSection{
-		{
-			ID:          "continue",
-			SectionType: sections.SectionContinueWatching,
-			Title:       "Continue Watching",
-			Config:      sections.ContinueTypeConfig(sections.ContinueTypeWatching),
-		},
-		{
-			ID:          "allowed-library",
-			SectionType: sections.SectionRecentlyAdded,
-			Title:       "Recently Added in Allowed",
-			Config:      sections.GeneratedHomeLibraryRecentConfig(11),
-		},
-		{
-			ID:          "blocked-library",
-			SectionType: sections.SectionRecentlyAdded,
-			Title:       "Recently Added in Blocked",
-			Config:      sections.GeneratedHomeLibraryRecentConfig(42),
-		},
+// requirePreviewRejection fails the test unless err is a 400 with the given
+// code whose message does not repeat the rejected request value.
+func requirePreviewRejection(t *testing.T, err error, wantCode, rejected string) {
+	t.Helper()
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != wantCode {
+		t.Fatalf("err = %v, want 400 %s", err, wantCode)
 	}
-
-	got := filterResolvedSectionsByAccess(sectionsIn, catalog.AccessFilter{
-		AllowedLibraryIDs: []int{11},
-	})
-
-	if len(got) != 2 {
-		t.Fatalf("filtered sections length = %d, want 2", len(got))
-	}
-	if got[0].ID != "continue" || got[1].ID != "allowed-library" {
-		t.Fatalf("filtered section ids = [%s %s], want [continue allowed-library]", got[0].ID, got[1].ID)
+	if rejected != "" && strings.Contains(apiErr.Message, rejected) {
+		t.Errorf("message %q repeats the rejected value %q", apiErr.Message, rejected)
 	}
 }
 
-func TestFilterResolvedSectionsByAccessHidesDisabledOnlyRows(t *testing.T) {
-	sectionsIn := []sections.ResolvedSection{
-		{
-			ID:          "disabled-library",
-			SectionType: sections.SectionRecentlyReleased,
-			Title:       "Recently Released in Disabled",
-			Config:      sections.GeneratedHomeLibraryRecentConfig(42),
-		},
-		{
-			ID:          "mixed-libraries",
-			SectionType: sections.SectionRecentlyReleased,
-			Title:       "Mixed",
-			Config:      []byte(`{"filter_library_ids":[11,42]}`),
-		},
-	}
-
-	got := filterResolvedSectionsByAccess(sectionsIn, catalog.AccessFilter{
-		DisabledLibraryIDs: []int{42},
-	})
-
-	if len(got) != 1 {
-		t.Fatalf("filtered sections length = %d, want 1", len(got))
-	}
-	if got[0].ID != "mixed-libraries" {
-		t.Fatalf("filtered section id = %s, want mixed-libraries", got[0].ID)
-	}
-}
-
-func TestApplyDiversityFilterSkipsDuplicatesInLaterAvoidSection(t *testing.T) {
-	in := []sections.SectionWithItems{
-		{ResolvedSection: sections.ResolvedSection{ID: "ra", SectionType: sections.SectionRecentlyAdded}, Items: []*models.MediaItem{{ContentID: "abc"}}},
-		{ResolvedSection: sections.ResolvedSection{ID: "hg", SectionType: sections.SectionHiddenGems}, Items: []*models.MediaItem{{ContentID: "abc"}, {ContentID: "def"}}},
-	}
-	out := applyDiversityFilter(in)
-	if len(out) != 2 {
-		t.Fatalf("expected 2 sections, got %d", len(out))
-	}
-	if len(out[0].Items) != 1 || out[0].Items[0].ContentID != "abc" {
-		t.Errorf("first section should keep abc")
-	}
-	if len(out[1].Items) != 1 || out[1].Items[0].ContentID != "def" {
-		t.Errorf("hidden_gems should drop abc, keep def; got %v", out[1].Items)
-	}
-	if out[1].TotalCount != 1 {
-		t.Errorf("hidden_gems TotalCount should be 1, got %d", out[1].TotalCount)
-	}
-}
-
-func TestApplyDiversityFilterPreservesItemsInNonAvoidSections(t *testing.T) {
-	in := []sections.SectionWithItems{
-		{ResolvedSection: sections.ResolvedSection{ID: "ra", SectionType: sections.SectionRecentlyAdded}, Items: []*models.MediaItem{{ContentID: "abc"}}},
-		{ResolvedSection: sections.ResolvedSection{ID: "rr", SectionType: sections.SectionRecentlyReleased}, Items: []*models.MediaItem{{ContentID: "abc"}}},
-	}
-	out := applyDiversityFilter(in)
-	if len(out[0].Items) != 1 || len(out[1].Items) != 1 {
-		t.Errorf("non-avoid sections should keep their items; got %d/%d", len(out[0].Items), len(out[1].Items))
-	}
-}
-
-// A profile override the resolver could not run, or one whose item_limit
-// would size the fetchers' buffers past the admin cap, is refused before the
-// store is touched.
-func TestSaveProfileOverridesRejectsBeforeTheStore(t *testing.T) {
-	over := sections.MaxItemLimit + 1
-	huge := 1_000_000_000
+// A row filtered to one library names it, so a client opens the row's cards
+// there and catalog.scope_versions_to_library applies from Home. A row over
+// no library or several names none, and so does a row whose library the
+// viewer cannot reach: the config must not reveal it.
+func TestBuildSectionsNamesARowsSingleLibrary(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		write SectionOverrideWrite
-		code  string
+		name   string
+		config string
+		access catalog.AccessFilter
+		want   *int
 	}{
-		{"unknown recipe", SectionOverrideWrite{IsUserAdded: true, UserSectionType: "no_such_recipe", UserConfig: []byte(`{}`)}, "unknown_recipe"},
-		{"item_limit over the cap", SectionOverrideWrite{ID: "o1", SectionID: "s1", ItemLimit: &over}, "invalid_item_limit"},
-		{"huge item_limit", SectionOverrideWrite{ID: "o1", SectionID: "s1", ItemLimit: &huge}, "invalid_item_limit"},
+		{"legacy filter", `{"filter_library_ids":[7]}`, catalog.AccessFilter{}, new(7)},
+		{"query definition", `{"library_ids":[7]}`, catalog.AccessFilter{AllowedLibraryIDs: []int{3, 7}}, new(7)},
+		{"several libraries", `{"library_ids":[7,8]}`, catalog.AccessFilter{}, nil},
+		{"no library", `{}`, catalog.AccessFilter{}, nil},
+		{"library outside the viewer's access", `{"library_ids":[7]}`, catalog.AccessFilter{AllowedLibraryIDs: []int{3}}, nil},
+		{"disabled library", `{"library_ids":[7]}`, catalog.AccessFilter{DisabledLibraryIDs: []int{7}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &sourcePolicyStore{}
-			h := &SectionHandler{StoreProvider: sourcePolicyProvider{store: store}}
-			ctx := apimw.SetClaims(t.Context(), &auth.Claims{Role: "user", UserID: 1})
-			err := h.SaveProfileOverrides(ctx, SectionOverridesQuery{UserID: 1, ProfileID: "p1", Scope: "home"}, []SectionOverrideWrite{tc.write})
-			apiErr, ok := errors.AsType[*APIError](err)
-			if !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != tc.code {
-				t.Fatalf("err = %#v, want 400 %s", err, tc.code)
+			handler := &SectionHandler{episodeFetcher: &stubSectionEpisodeFetcher{}}
+			response := handler.buildSections(t.Context(), []sections.SectionWithItems{{
+				ResolvedSection: sections.ResolvedSection{ID: "row", SectionType: sections.SectionRecentlyAdded, Config: json.RawMessage(tc.config)},
+				Items:           []*models.MediaItem{{ContentID: "movie", Type: "movie", Title: "Movie"}},
+			}}, nil, tc.access, imagesize.Request{}, false)
+			if len(response.Sections) != 1 {
+				t.Fatalf("sections = %+v", response.Sections)
 			}
-			if store.overrides != nil {
-				t.Fatalf("refused save reached the store: %+v", store.overrides)
+			if got := response.Sections[0].LibraryID; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("library = %v, want %v", got, tc.want)
 			}
 		})
-	}
-}
-
-// TestListProfileOverridesCapsStoredItemLimit: a row saved before the cap
-// lists at the cap, so a client that saves back what it read is not refused.
-func TestListProfileOverridesCapsStoredItemLimit(t *testing.T) {
-	huge := 1_000_000_000
-	store := &sourcePolicyStore{overrides: []userstore.SectionOverride{{ID: "o1", SectionID: "s1", ItemLimit: &huge}}}
-	h := &SectionHandler{StoreProvider: sourcePolicyProvider{store: store}}
-	q := SectionOverridesQuery{UserID: 1, ProfileID: "p1", Scope: "home"}
-
-	listed, err := h.ListProfileOverrides(t.Context(), q)
-	if err != nil {
-		t.Fatalf("ListProfileOverrides: %v", err)
-	}
-	if len(listed) != 1 || listed[0].ItemLimit == nil || *listed[0].ItemLimit != sections.MaxItemLimit {
-		t.Fatalf("listed = %+v, want one override with item_limit %d", listed, sections.MaxItemLimit)
-	}
-
-	writes := []SectionOverrideWrite{{ID: listed[0].ID, SectionID: listed[0].SectionID, ItemLimit: listed[0].ItemLimit}}
-	if err := h.SaveProfileOverrides(t.Context(), q, writes); err != nil {
-		t.Fatalf("saving the listed overrides back: %v", err)
 	}
 }

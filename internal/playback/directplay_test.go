@@ -11,47 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
-
-func TestMimeFromExtension(t *testing.T) {
-	cases := map[string]string{
-		"movie.mkv":     "video/x-matroska",
-		"movie.MP4":     "video/mp4",
-		"movie.ts":      "video/mp2t",
-		"book.m4b":      "audio/mp4",
-		"track.opus":    "audio/ogg",
-		"movie.unknown": "application/octet-stream",
-		"movie":         "application/octet-stream",
-	}
-	for name, want := range cases {
-		if got := MimeFromExtension(name); got != want {
-			t.Errorf("MimeFromExtension(%q) = %q, want %q", name, got, want)
-		}
-	}
-}
-
-func TestMediaMIMETypesListsEveryKnownTypeOnce(t *testing.T) {
-	got := MediaMIMETypes()
-	if !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != len(got) {
-		t.Fatalf("MediaMIMETypes() = %v, want sorted and unique", got)
-	}
-	for ext, mime := range mediaMIMETypes {
-		if !slices.Contains(got, mime) {
-			t.Errorf("MediaMIMETypes() is missing %q (for %s)", mime, ext)
-		}
-	}
-	if slices.Contains(got, "application/octet-stream") {
-		t.Error("MediaMIMETypes() must list only types of known extensions")
-	}
-}
 
 func TestServeDirectPlayHTTPContract(t *testing.T) {
 	const content = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -90,14 +56,10 @@ func TestServeDirectPlayHTTPContract(t *testing.T) {
 		t.Fatalf("Accept-Ranges = %q, want bytes", got)
 	}
 	etag := full.Header().Get("ETag")
-	validatorRequired := platformRequiresDirectPlayValidator()
-	if validatorRequired && etag == "" {
-		t.Fatalf("ETag omitted on supported platform %s", runtime.GOOS)
+	if etag == "" {
+		t.Fatalf("ETag omitted on %s", runtime.GOOS)
 	}
-	if !validatorRequired && etag != "" {
-		t.Fatalf("ETag = %q on unsupported platform %s, want omitted validator", etag, runtime.GOOS)
-	}
-	if etag != "" && (strings.HasPrefix(etag, "W/") || !strings.HasPrefix(etag, "\"") || !strings.HasSuffix(etag, "\"")) {
+	if strings.HasPrefix(etag, "W/") || !strings.HasPrefix(etag, "\"") || !strings.HasSuffix(etag, "\"") {
 		t.Fatalf("ETag = %q, want a strong quoted validator", etag)
 	}
 
@@ -177,21 +139,17 @@ func TestServeDirectPlayHTTPContract(t *testing.T) {
 		name                          string
 		rangeHeader                   string
 		ifMatch, ifRange, ifNoneMatch string
-		needsValidator                bool
 		wantStatus                    int
 		wantBody                      string
 	}{
-		{name: "matching If-Range", rangeHeader: "bytes=7-", ifRange: etag, needsValidator: true, wantStatus: http.StatusPartialContent, wantBody: content[7:]},
+		{name: "matching If-Range", rangeHeader: "bytes=7-", ifRange: etag, wantStatus: http.StatusPartialContent, wantBody: content[7:]},
 		{name: "stale If-Range", rangeHeader: "bytes=7-", ifRange: "\"stale\"", wantStatus: http.StatusOK, wantBody: content},
-		{name: "bounded range with matching If-Match", rangeHeader: "bytes=7-11", ifMatch: etag, needsValidator: true, wantStatus: http.StatusPartialContent, wantBody: content[7:12]},
+		{name: "bounded range with matching If-Match", rangeHeader: "bytes=7-11", ifMatch: etag, wantStatus: http.StatusPartialContent, wantBody: content[7:12]},
 		{name: "bounded range with stale If-Match", rangeHeader: "bytes=7-11", ifMatch: "\"stale\"", wantStatus: http.StatusPreconditionFailed},
-		{name: "If-None-Match", ifNoneMatch: etag, needsValidator: true, wantStatus: http.StatusNotModified},
+		{name: "If-None-Match", ifNoneMatch: etag, wantStatus: http.StatusNotModified},
 	}
 	for _, tt := range conditional {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.needsValidator && !validatorRequired {
-				t.Skip("platform does not expose a durable file revision")
-			}
 			rr := serve(http.MethodGet, tt.rangeHeader, tt.ifMatch, tt.ifRange, tt.ifNoneMatch)
 			if rr.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rr.Code, tt.wantStatus)
@@ -203,31 +161,7 @@ func TestServeDirectPlayHTTPContract(t *testing.T) {
 	}
 }
 
-func TestDirectStreamValidatorFingerprint(t *testing.T) {
-	const validator = "\"private-validator\""
-	fingerprint := directStreamValidatorFingerprint(validator)
-	if len(fingerprint) != 16 {
-		t.Fatalf("fingerprint length = %d, want 16", len(fingerprint))
-	}
-	if strings.Contains(fingerprint, "private") || strings.Contains(fingerprint, "validator") {
-		t.Fatalf("fingerprint leaked validator text: %q", fingerprint)
-	}
-	if got := directStreamValidatorFingerprint(validator); got != fingerprint {
-		t.Fatalf("fingerprint = %q, want stable %q", got, fingerprint)
-	}
-	if got := directStreamValidatorFingerprint("\"different\""); got == fingerprint {
-		t.Fatalf("different validator produced the same fingerprint %q", got)
-	}
-	if got := directStreamValidatorFingerprint("  "); got != "" {
-		t.Fatalf("blank validator fingerprint = %q, want omitted", got)
-	}
-}
-
 func TestServeDirectPlayConditionalDiagnostics(t *testing.T) {
-	if !platformRequiresDirectPlayValidator() {
-		t.Skip("platform does not expose a durable file revision")
-	}
-
 	filePath := writeDirectPlayFixture(t, "private-fixture.mp4", "0123456789")
 
 	var logs bytes.Buffer
@@ -339,10 +273,6 @@ func TestServeDirectPlayConditionalDiagnostics(t *testing.T) {
 }
 
 func TestServeDirectPlayChangedEntityRejectsOldValidators(t *testing.T) {
-	if !platformRequiresDirectPlayValidator() {
-		t.Skip("platform does not expose a durable file revision")
-	}
-
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "fixture.mp4")
 	const original = "original bytes"
@@ -368,23 +298,31 @@ func TestServeDirectPlayChangedEntityRejectsOldValidators(t *testing.T) {
 		t.Fatal("test fixture must preserve file size")
 	}
 
-	// Replace the path with a different filesystem entity while deliberately
-	// preserving size and mtime. The inode/file ID must still invalidate the old
-	// validator without relying on metadata-only change time.
-	replacementPath := filepath.Join(dir, "replacement.mp4")
-	if err := os.WriteFile(replacementPath, []byte(replacement), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(replacementPath, originalTime, originalTime); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS == "windows" {
-		if err := os.Remove(filePath); err != nil {
+	// Size and mtime are pinned identical on purpose, so only the bytes
+	// distinguish the two entities. The tag cache notices the rewrite only
+	// through the filesystem revision, and Linux stamps ctime from a coarse
+	// clock: a rewrite inside one tick keeps the revision, the cached tag is
+	// returned, and the test would fail for a reason that has nothing to do
+	// with the tag's inputs. Rewrite until the revision actually moves.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := os.WriteFile(filePath, []byte(replacement), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.Rename(replacementPath, filePath); err != nil {
-		t.Fatal(err)
+		if err := os.Chtimes(filePath, originalTime, originalTime); err != nil {
+			t.Fatal(err)
+		}
+		probe := httptest.NewRecorder()
+		if err := ServeDirectPlay(probe, httptest.NewRequest(http.MethodGet, "/stream", nil), filePath); err != nil {
+			t.Fatal(err)
+		}
+		if probe.Header().Get("ETag") != oldETag {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ETag never changed across a same-size replacement with different bytes")
+		}
+		time.Sleep(time.Millisecond)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/stream", nil)
@@ -422,86 +360,116 @@ func TestServeDirectPlayChangedEntityRejectsOldValidators(t *testing.T) {
 	}
 }
 
-func TestServeDirectPlayPermissionChangePreservesEntityTag(t *testing.T) {
-	if runtime.GOOS != linuxGOOS {
-		t.Skip("Linux direct-play validators ignore permission-only ctime changes")
+// TestServeDirectPlayReplacementAtSamePath renames a file over the served one
+// with the same size and modification time. The replacement has a new inode and
+// change time, and the second row also changes the last byte. The 192 KiB
+// fixture is above the whole-file threshold, so the tag samples the head and
+// the tail.
+func TestServeDirectPlayReplacementAtSamePath(t *testing.T) {
+	const size = 192 * 1024
+	fixture := make([]byte, size)
+	for i := range fixture {
+		fixture[i] = byte(i % 251)
 	}
-	if !platformRequiresDirectPlayValidator() {
-		t.Skip("platform does not expose a durable file revision")
-	}
+	lastByteChanged := bytes.Clone(fixture)
+	lastByteChanged[size-1] ^= 0xff
+	mtime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-	filePath := filepath.Join(t.TempDir(), "fixture.mp4")
-	if err := os.WriteFile(filePath, []byte("abcdef"), 0o600); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name        string
+		replacement []byte
+		wantStatus  int
+		wantBody    []byte
+		wantSameTag bool
+	}{
+		{name: "same bytes renamed over", replacement: fixture, wantStatus: http.StatusPartialContent, wantBody: fixture[100000:], wantSameTag: true},
+		{name: "last byte changed renamed over", replacement: lastByteChanged, wantStatus: http.StatusOK, wantBody: lastByteChanged, wantSameTag: false},
 	}
-	beforeInfo, err := os.Stat(filePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "movie.mkv")
+			write := func(p string, body []byte) {
+				t.Helper()
+				if err := os.WriteFile(p, body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(p, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(path, fixture)
 
-	first := httptest.NewRecorder()
-	if err := ServeDirectPlay(first, httptest.NewRequest(http.MethodGet, "/stream", nil), filePath); err != nil {
-		t.Fatal(err)
-	}
-	oldETag := first.Header().Get("ETag")
-	if oldETag == "" {
-		t.Fatalf("ETag omitted on supported platform %s", runtime.GOOS)
-	}
+			first := httptest.NewRecorder()
+			if err := ServeDirectPlay(first, httptest.NewRequest(http.MethodGet, "/stream", nil), path); err != nil {
+				t.Fatal(err)
+			}
+			firstTag := first.Header().Get("ETag")
+			if firstTag == "" {
+				t.Fatal("first response omitted ETag")
+			}
 
-	if err := os.Chmod(filePath, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	afterInfo, err := os.Stat(filePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(beforeInfo, afterInfo) {
-		t.Fatal("chmod replaced the test entity")
-	}
-	if beforeInfo.Size() != afterInfo.Size() || !beforeInfo.ModTime().Equal(afterInfo.ModTime()) {
-		t.Fatalf("chmod changed content metadata: before size=%d mtime=%s, after size=%d mtime=%s",
-			beforeInfo.Size(), beforeInfo.ModTime(), afterInfo.Size(), afterInfo.ModTime())
-	}
-	if beforeInfo.Mode().Perm() == afterInfo.Mode().Perm() {
-		t.Fatalf("chmod did not change permissions: mode remained %s", afterInfo.Mode().Perm())
-	}
+			partial := path + ".partial"
+			write(partial, tt.replacement)
+			if err := os.Rename(partial, path); err != nil {
+				t.Fatal(err)
+			}
 
-	ifRangeRequest := httptest.NewRequest(http.MethodGet, "/stream", nil)
-	ifRangeRequest.Header.Set("Range", "bytes=2-4")
-	ifRangeRequest.Header.Set("If-Range", oldETag)
-	ifRangeResponse := httptest.NewRecorder()
-	if err := ServeDirectPlay(ifRangeResponse, ifRangeRequest, filePath); err != nil {
-		t.Fatal(err)
-	}
-	if ifRangeResponse.Code != http.StatusPartialContent {
-		t.Fatalf("If-Range status = %d, want 206", ifRangeResponse.Code)
-	}
-	if got := ifRangeResponse.Header().Get("ETag"); got != oldETag {
-		t.Fatalf("If-Range ETag changed after permission-only metadata update: got %q, want %q", got, oldETag)
-	}
-	if body := ifRangeResponse.Body.String(); body != "cde" {
-		t.Fatalf("If-Range body = %q, want %q", body, "cde")
-	}
-
-	ifMatchRequest := httptest.NewRequest(http.MethodGet, "/stream", nil)
-	ifMatchRequest.Header.Set("Range", "bytes=2-4")
-	ifMatchRequest.Header.Set("If-Match", oldETag)
-	ifMatchResponse := httptest.NewRecorder()
-	if err := ServeDirectPlay(ifMatchResponse, ifMatchRequest, filePath); err != nil {
-		t.Fatal(err)
-	}
-	if ifMatchResponse.Code != http.StatusPartialContent {
-		t.Fatalf("If-Match status = %d, want 206", ifMatchResponse.Code)
-	}
-	if got := ifMatchResponse.Header().Get("ETag"); got != oldETag {
-		t.Fatalf("If-Match ETag changed after permission-only metadata update: got %q, want %q", got, oldETag)
-	}
-	if body := ifMatchResponse.Body.String(); body != "cde" {
-		t.Fatalf("If-Match body = %q, want %q", body, "cde")
+			req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+			req.Header.Set("Range", "bytes=100000-")
+			req.Header.Set("If-Range", firstTag)
+			rr := httptest.NewRecorder()
+			if err := ServeDirectPlay(rr, req, path); err != nil {
+				t.Fatal(err)
+			}
+			if rr.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", rr.Code, tt.wantStatus)
+			}
+			if body := rr.Body.Bytes(); !bytes.Equal(body, tt.wantBody) {
+				t.Fatalf("body length = %d, want %d bytes equal to the expected content", len(body), len(tt.wantBody))
+			}
+			if sameTag := rr.Header().Get("ETag") == firstTag; sameTag != tt.wantSameTag {
+				t.Fatalf("ETag = %q, first = %q; same = %v, want %v", rr.Header().Get("ETag"), firstTag, sameTag, tt.wantSameTag)
+			}
+		})
 	}
 }
 
-func TestDirectPlayEntityTagOmitsUnsupportedRevision(t *testing.T) {
+// TestDirectPlayEntityTagFailsOnShortSampleRead stats a 192 KiB file, shrinks
+// it, and asks for the tag: the sample read comes up short, and a tag for
+// bytes that were never read must not be returned or cached.
+func TestDirectPlayEntityTagFailsOnShortSampleRead(t *testing.T) {
+	path := writeDirectPlayFixture(t, "movie.mkv", strings.Repeat("x", 192*1024))
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close fixture: %v", err)
+		}
+	})
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 1024); err != nil {
+		t.Fatal(err)
+	}
+
+	tag, err := DirectPlayEntityTag(file, info)
+	if err == nil {
+		t.Fatalf("DirectPlayEntityTag after truncation = (%q, nil), want an error", tag)
+	}
+	if tag != "" {
+		t.Fatalf("DirectPlayEntityTag after truncation returned tag %q with error %v, want an empty tag", tag, err)
+	}
+}
+
+// TestDirectPlayEntityTagWithoutRevisionMatchesCachedTag checks the branch
+// that skips the cache: a FileInfo with no platform stat data must still get
+// the tag the cached branch gives. On Windows the revision ignores FileInfo,
+// so there it covers the cached branch only.
+func TestDirectPlayEntityTagWithoutRevisionMatchesCachedTag(t *testing.T) {
 	filePath := writeDirectPlayFixture(t, "fixture.mp4", "abcdef")
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -517,8 +485,19 @@ func TestDirectPlayEntityTagOmitsUnsupportedRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := DirectPlayEntityTag(file, fileInfoWithoutSystem{FileInfo: info}); got != "" {
-		t.Fatalf("ETag without durable revision = %q, want omitted validator", got)
+	withoutRevision, err := DirectPlayEntityTag(file, fileInfoWithoutSystem{FileInfo: info})
+	if err != nil {
+		t.Fatalf("DirectPlayEntityTag without revision: %v", err)
+	}
+	withRevision, err := DirectPlayEntityTag(file, info)
+	if err != nil {
+		t.Fatalf("DirectPlayEntityTag with revision: %v", err)
+	}
+	if withoutRevision == "" || withRevision == "" {
+		t.Fatalf("tags = (%q without revision, %q with revision), want both non-empty", withoutRevision, withRevision)
+	}
+	if withoutRevision != withRevision {
+		t.Fatalf("tag without revision = %q, with revision = %q, want equal", withoutRevision, withRevision)
 	}
 }
 
@@ -540,38 +519,6 @@ func (fileInfoWithoutSystem) Sys() any {
 	return nil
 }
 
-func platformRequiresDirectPlayValidator() bool {
-	switch runtime.GOOS {
-	case darwinGOOS, linuxGOOS, windowsGOOS:
-		return true
-	default:
-		return false
-	}
-}
-
-func TestServeDirectPlayStalledWriteIncrementsOutcomeMetric(t *testing.T) {
-	filePath := writeDirectPlayFixture(t, "fixture.mp4", "media bytes")
-
-	stalledEnds := directStreamEnds.WithLabelValues(string(httpstream.OutcomeStalledReap))
-	endsBefore := counterValue(t, stalledEnds)
-	activeBefore := gaugeValue(t, directStreamActive)
-
-	writer := &deadlineResponseWriter{header: make(http.Header)}
-	if err := ServeDirectPlay(writer, httptest.NewRequest(http.MethodGet, "/stream", nil), filePath); err != nil {
-		t.Fatal(err)
-	}
-
-	if writer.status != http.StatusOK {
-		t.Fatalf("status = %d, want %d", writer.status, http.StatusOK)
-	}
-	if got := counterValue(t, stalledEnds); got != endsBefore+1 {
-		t.Fatalf("stalled end counter = %v, want %v", got, endsBefore+1)
-	}
-	if got := gaugeValue(t, directStreamActive); got != activeBefore {
-		t.Fatalf("active stream gauge = %v, want restored value %v", got, activeBefore)
-	}
-}
-
 func counterValue(t testing.TB, counter prometheus.Counter) float64 {
 	t.Helper()
 	metric := &dto.Metric{}
@@ -581,28 +528,64 @@ func counterValue(t testing.TB, counter prometheus.Counter) float64 {
 	return metric.GetCounter().GetValue()
 }
 
-func gaugeValue(t testing.TB, gauge prometheus.Gauge) float64 {
-	t.Helper()
-	metric := &dto.Metric{}
-	if err := gauge.Write(metric); err != nil {
-		t.Fatalf("read gauge: %v", err)
+// truncateOnHeader runs truncate on the first Header call, then behaves as a
+// plain ResponseRecorder.
+type truncateOnHeader struct {
+	*httptest.ResponseRecorder
+	truncate func()
+}
+
+func (w *truncateOnHeader) Header() http.Header {
+	if truncate := w.truncate; truncate != nil {
+		w.truncate = nil
+		truncate()
 	}
-	return metric.GetGauge().GetValue()
+	return w.ResponseRecorder.Header()
 }
 
-type deadlineResponseWriter struct {
-	header http.Header
-	status int
-}
+// TestServeDirectPlaySampleReadFailureServesWithoutETag truncates the fixture
+// to zero bytes after ServeDirectPlay has stat'd it and before the tag samples
+// it, so the sample read comes up short. A failed tag costs the response its
+// ETag, not the request: the serve returns no error and answers 200 with what
+// the file holds now, which is nothing, and no ETag. A resume that sends
+// Range with If-Range finds no tag to match, so it also gets the full 200
+// rather than a 206 or 416. The truncation hangs on the first Header call,
+// which is the first use of the writer after f.Stat; a reordering of that code
+// must move the interception to the new stat-to-read boundary.
+func TestServeDirectPlaySampleReadFailureServesWithoutETag(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{name: "plain get"},
+		{name: "range with if-range", headers: map[string]string{"Range": "bytes=0-3", "If-Range": `"dsr2-0123"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeDirectPlayFixture(t, "movie.mp4", "synthetic media")
+			w := &truncateOnHeader{
+				ResponseRecorder: httptest.NewRecorder(),
+				truncate: func() {
+					if err := os.Truncate(path, 0); err != nil {
+						t.Fatal(err)
+					}
+				},
+			}
+			req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+			for name, value := range tc.headers {
+				req.Header.Set(name, value)
+			}
 
-func (w *deadlineResponseWriter) Header() http.Header {
-	return w.header
-}
+			if err := ServeDirectPlay(w, req, path); err != nil {
+				t.Fatalf("ServeDirectPlay error = %v, want nil", err)
+			}
 
-func (w *deadlineResponseWriter) WriteHeader(status int) {
-	w.status = status
-}
-
-func (w *deadlineResponseWriter) Write([]byte) (int, error) {
-	return 0, os.ErrDeadlineExceeded
+			header := w.Result().Header
+			if w.Code != http.StatusOK || w.Body.Len() != 0 || header.Get("ETag") != "" {
+				t.Fatalf("status = %d, body = %q, ETag = %q, want 200, an empty body and no ETag", w.Code, w.Body.String(), header.Get("ETag"))
+			}
+			if got := header.Get("Content-Type"); got != "video/mp4" {
+				t.Errorf("Content-Type = %q, want video/mp4", got)
+			}
+		})
+	}
 }

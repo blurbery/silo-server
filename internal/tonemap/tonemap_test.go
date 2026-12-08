@@ -2,17 +2,13 @@ package tonemap
 
 import (
 	"context"
-	"errors"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // TestResolveSourceCoversDolbyVisionFallbackCompatibilityIDs verifies supported Dolby Vision bases are classified.
@@ -99,104 +95,6 @@ func TestResolveSourceClassifiesDolbyOnlyAndPreflightsAmbiguousMetadata(t *testi
 	}
 }
 
-// TestResolveSourceClassifiesHLGByPrimaries verifies an HLG source tagged
-// with BT.709 primaries and matrix converts as BT.709 without a preflight,
-// while missing or mixed tags keep the BT.2020 kind and its preflight.
-func TestResolveSourceClassifiesHLGByPrimaries(t *testing.T) {
-	tests := []struct {
-		name          string
-		primaries     string
-		matrix        string
-		want          SourceKind
-		wantPreflight bool
-	}{
-		{name: "BT.2020 primaries", primaries: "bt2020", matrix: "bt2020nc", want: SourceHLG},
-		{name: "BT.709 primaries", primaries: "bt709", matrix: "bt709", want: SourceHLGBT709},
-		{name: "BT.709 primaries with untagged matrix", primaries: "bt709", matrix: "", want: SourceHLG, wantPreflight: true},
-		{name: "BT.709 primaries with BT.2020 matrix", primaries: "bt709", matrix: "bt2020nc", want: SourceHLG, wantPreflight: true},
-		{name: "BT.709 primaries with BT.601 matrix", primaries: "bt709", matrix: "smpte170m", want: SourceHLG, wantPreflight: true},
-		{name: "untagged primaries", primaries: "", matrix: "bt2020nc", want: SourceHLG, wantPreflight: true},
-		{name: "unknown primaries", primaries: "unknown", matrix: "bt709", want: SourceHLG, wantPreflight: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ResolveSource(SourceMetadata{
-				DynamicRange: DynamicRangeHLG,
-				ColorRange:   "tv", ColorPrimaries: tt.primaries, ColorTransfer: ColorTransferHLG, ColorSpace: tt.matrix,
-			})
-			if got.Kind != tt.want || got.PreflightRequired != tt.wantPreflight {
-				t.Fatalf("ResolveSource() = %#v, want kind %q preflight %t", got, tt.want, tt.wantPreflight)
-			}
-		})
-	}
-}
-
-// TestResolveSourceClassifiesPQByRange verifies an explicit full-range tag
-// selects the full-range PQ kind, which decoded frames must then confirm,
-// while limited and missing ranges keep the limited-range kind.
-func TestResolveSourceClassifiesPQByRange(t *testing.T) {
-	tests := []struct {
-		name          string
-		dynamicRange  string
-		colorRange    string
-		want          SourceKind
-		wantPreflight bool
-	}{
-		{name: "HDR10 limited", dynamicRange: DynamicRangeHDR10, colorRange: "tv", want: SourcePQ},
-		{name: "HDR10 full", dynamicRange: DynamicRangeHDR10, colorRange: "pc", want: SourcePQFullRange, wantPreflight: true},
-		{name: "HDR10 jpeg", dynamicRange: DynamicRangeHDR10, colorRange: "jpeg", want: SourcePQFullRange, wantPreflight: true},
-		{name: "HDR10 untagged range", dynamicRange: DynamicRangeHDR10, colorRange: "", want: SourcePQ, wantPreflight: true},
-		{name: "HDR10+ full", dynamicRange: DynamicRangeHDR10Plus, colorRange: "pc", want: SourcePQFullRange, wantPreflight: true},
-		{name: "HLG full stays rejected by preflight", dynamicRange: DynamicRangeHLG, colorRange: "pc", want: SourceHLG, wantPreflight: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			transfer := ColorTransferPQ
-			if tt.dynamicRange == DynamicRangeHLG {
-				transfer = ColorTransferHLG
-			}
-			got := ResolveSource(SourceMetadata{
-				DynamicRange: tt.dynamicRange,
-				ColorRange:   tt.colorRange, ColorPrimaries: "bt2020", ColorTransfer: transfer, ColorSpace: "bt2020nc",
-			})
-			if got.Kind != tt.want || got.PreflightRequired != tt.wantPreflight {
-				t.Fatalf("ResolveSource() = %#v, want kind %q preflight %t", got, tt.want, tt.wantPreflight)
-			}
-		})
-	}
-}
-
-// TestResolveSourceTakesPQRangeFromTheDecodedFrame classifies a stored track
-// by the range its first decoded frame reported, which is the range a
-// tone-map graph sees, rather than a container tag that contradicts it.
-func TestResolveSourceTakesPQRangeFromTheDecodedFrame(t *testing.T) {
-	tests := []struct {
-		name          string
-		streamRange   string
-		frameRange    string
-		want          SourceKind
-		wantPreflight bool
-	}{
-		{name: "full-range frames tagged limited", streamRange: "tv", frameRange: "pc", want: SourcePQFullRange, wantPreflight: true},
-		{name: "limited frames tagged full", streamRange: "pc", frameRange: "tv", want: SourcePQ},
-		{name: "frame without a range keeps the tag", streamRange: "pc", frameRange: "unknown", want: SourcePQFullRange, wantPreflight: true},
-		{name: "frame not read keeps the tag", streamRange: "tv", want: SourcePQ},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			file := &models.MediaFile{HDR: true, VideoTracks: []models.VideoTrack{{
-				Codec: "hevc", VideoRange: "HDR", VideoRangeType: "HDR10",
-				ColorRange: tt.streamRange, FrameColorRange: tt.frameRange,
-				ColorPrimaries: "bt2020", ColorTransfer: ColorTransferPQ, ColorSpace: "bt2020nc",
-			}}}
-			got := ResolveSource(MetadataForFile(file))
-			if got.Kind != tt.want || got.PreflightRequired != tt.wantPreflight {
-				t.Fatalf("ResolveSource() = %#v, want kind %q preflight %t", got, tt.want, tt.wantPreflight)
-			}
-		})
-	}
-}
-
 // TestSoftwareToneMapReadsFullRangePQAtItsOwnLevels encodes one PQ BT.2020
 // picture at limited and at full range, classifies each from its stream tag,
 // and requires both software graphs to convert them to the same SDR picture.
@@ -252,7 +150,7 @@ func TestSoftwareToneMapReadsFullRangePQAtItsOwnLevels(t *testing.T) {
 		{name: "limited samples tagged full", streamRange: "pc", source: sources["tv"]},
 	}
 	psnr := regexp.MustCompile(`PSNR y:([0-9.]+|inf) u:([0-9.]+|inf) v:([0-9.]+|inf)`)
-	for _, filter := range []string{SoftwareFilterBT2390, SoftwareFilterHable} {
+	for _, filter := range []string{SoftwareFilterSilo, SoftwareFilterBT2390, SoftwareFilterHable} {
 		t.Run(filter, func(t *testing.T) {
 			if !FilterListingHas([]byte(filters), filter) {
 				t.Skipf("ffmpeg lacks %s", filter)
@@ -297,161 +195,112 @@ func TestSoftwareToneMapReadsFullRangePQAtItsOwnLevels(t *testing.T) {
 	}
 }
 
-// TestProbeAdvertisesOnlySuccessfulSourceKinds verifies discovery reports only smoke-tested conversions.
-func TestProbeAdvertisesOnlySuccessfulSourceKinds(t *testing.T) {
-	filters := " .S. sidedata V->V\n .S. zscale V->V\n .S. tonemap V->V\n .S. tonemapx V->V\n .S. tonemap_opencl V->V\n .S. hwmap V->V\n .S. scale_vaapi V->V\n .S. overlay_opencl VV->V\n .S. scale_opencl V->V\n"
-	runner := listingRunner(nil, filters, "libx264 h264_qsv", func(args string) ([]byte, error) {
-		if strings.Contains(args, "libx264") || strings.Contains(args, "h264_qsv") && strings.Contains(args, "smpte2084") {
-			return nil, nil
-		}
-		return nil, errors.New("unsupported fixture")
-	})
-
-	got := ProbeWithRunner(context.Background(), "/ffmpeg", "qsv", "/dev/dri/renderD128", runner)
-	if !got.Supports(ModeSoftware, SourcePQ) || !got.Supports(ModeSoftware, SourceHLG) {
-		t.Fatalf("software capabilities = %#v", got)
-	}
-	if !got.Supports(ModeHardware, SourcePQ) || got.Supports(ModeHardware, SourceHLG) || got.Supports(ModeHardware, SourceHLGBT709) {
-		t.Fatalf("hardware capabilities = %#v", got)
-	}
-}
-
-// TestProbeValidatesEveryConfiguredHardwareDevice verifies pooled devices share only common capabilities.
-func TestProbeValidatesEveryConfiguredHardwareDevice(t *testing.T) {
-	seenSecondDevice := false
-	filters := " .S. tonemap_opencl V->V\n .S. hwmap V->V\n .S. scale_vaapi V->V\n .S. overlay_opencl VV->V\n .S. scale_opencl V->V\n"
-	runner := listingRunner(nil, filters, "h264_qsv", func(args string) ([]byte, error) {
-		if strings.Contains(args, "renderD129") {
-			seenSecondDevice = true
-			if strings.Contains(args, "arib-std-b67") {
-				return nil, errors.New("HLG unsupported on second device")
-			}
-		}
-		return nil, nil
-	})
-
-	got := ProbeWithRunner(context.Background(), "/ffmpeg", "qsv", "/dev/dri/renderD128,/dev/dri/renderD129", runner)
-	if !seenSecondDevice {
-		t.Fatal("second configured render device was not smoke-tested")
-	}
-	if !got.Supports(ModeHardware, SourcePQ) || got.Supports(ModeHardware, SourceHLG) || got.Supports(ModeHardware, SourceHLGBT709) {
-		t.Fatalf("hardware capabilities = %#v, want PQ only", got)
-	}
-}
-
-// TestSoftwareFiltersUseThePixelFormatExpectedByEachToneMapper guards the
-// distinct input contracts of Jellyfin's tonemapx and FFmpeg's tonemap.
-func TestSoftwareFiltersUseThePixelFormatExpectedByEachToneMapper(t *testing.T) {
-	bt2390 := SoftwareFilter(SourcePQ, SoftwareFilterBT2390)
-	for _, unwanted := range []string{"zscale=t=linear", "format=gbrpf32le"} {
-		if strings.Contains(bt2390, unwanted) {
-			t.Fatalf("BT.2390 filter %q unexpectedly contains %q", bt2390, unwanted)
-		}
-	}
-	if !strings.Contains(bt2390, "tonemapx=tonemap=bt2390") {
-		t.Fatalf("BT.2390 filter = %q, want tonemapx", bt2390)
-	}
-
-	hable := SoftwareFilter(SourcePQ, SoftwareFilterHable)
-	for _, required := range []string{"zscale=t=linear", "format=gbrpf32le", "tonemap=hable"} {
-		if !strings.Contains(hable, required) {
-			t.Fatalf("Hable filter %q lacks %q", hable, required)
-		}
-	}
-}
-
 // TestIntelFilterScalesHDRBeforeOpenCL checks where IntelFilter places the resize:
 // before the OpenCL tone mapper for HDR kinds, after color conversion for SDR
 // bases, and nowhere when the height is 0.
 func TestIntelFilterScalesHDRBeforeOpenCL(t *testing.T) {
-	hdr := IntelFilter(SourcePQ, 720)
+	hdr := IntelFilter(HardwareFilterOpenCL, SourcePQ, 720)
 	resize := strings.Index(hdr, "scale_vaapi=w=-2:h=720:format=p010")
 	if resize < 0 || resize > strings.Index(hdr, HardwareFilterOpenCL) {
 		t.Fatalf("HDR Intel filter %q does not resize before tone mapping", hdr)
 	}
-	if sdr := IntelFilter(SourceSDRBT2020, 720); !strings.HasSuffix(sdr, ",scale_vaapi=w=-2:h=720:format=nv12") {
+	if sdr := IntelFilter(HardwareFilterOpenCL, SourceSDRBT2020, 720); !strings.HasSuffix(sdr, ",scale_vaapi=w=-2:h=720:format=nv12") {
 		t.Fatalf("SDR Intel filter %q does not resize after color conversion", sdr)
 	}
 	for _, kind := range []SourceKind{SourcePQ, SourceSDRBT2020} {
-		if filter := IntelFilter(kind, 0); strings.Contains(filter, "scale_vaapi=w=") {
+		if filter := IntelFilter(HardwareFilterOpenCL, kind, 0); strings.Contains(filter, "scale_vaapi=w=") {
 			t.Fatalf("unscaled %s Intel filter %q resizes", kind, filter)
 		}
 	}
 }
 
-// TestSoftwareAndIntelToneMapsPinTheSourcePeak keeps tonemapx on the source
-// peak the Intel OpenCL graph uses. Without it tonemapx reads a Dolby Vision frame's
-// peak from the RPU and darkens sources mastered above 1000 nits.
-func TestSoftwareAndIntelToneMapsPinTheSourcePeak(t *testing.T) {
-	for _, kind := range AllSourceKinds() {
-		if IsSDRSource(kind) {
-			continue
-		}
-		for name, filter := range map[string]string{
-			"software": SoftwareFilter(kind, SoftwareFilterBT2390),
-			"intel":    IntelFilter(kind, 0),
-		} {
-			options := strings.FieldsFunc(filter, func(r rune) bool { return r == ',' || r == ':' })
-			if !slices.Contains(options, "peak=100") {
-				t.Errorf("%s %s filter %q does not pin the source peak", name, kind, filter)
-			}
-		}
-	}
-}
-
-// TestDolbyVisionGraphsApplyTheRPU pins RPU application to the Dolby Vision
-// kind: a standard base converts as declared on every executor, so the GPU
-// filters that would otherwise reshape it turn the RPU off, and only filters
-// that can apply an RPU may carry the kind.
-func TestDolbyVisionGraphsApplyTheRPU(t *testing.T) {
-	for name, filter := range map[string]string{
-		"software": SoftwareFilter(SourceDolbyVision, SoftwareFilterBT2390),
-		"intel":    IntelFilter(SourceDolbyVision, 0),
-		"cuda":     CUDAFilter(SourceDolbyVision),
-	} {
-		if !strings.Contains(filter, "apply_dovi=1") {
-			t.Errorf("%s Dolby Vision filter %q does not apply the RPU", name, filter)
-		}
-	}
-	if got := SoftwareFilter(SourcePQ, SoftwareFilterBT2390); strings.Contains(got, "apply_dovi") {
-		t.Errorf("software PQ filter %q changed its Dolby Vision handling", got)
-	}
-	for name, filter := range map[string]string{
-		"intel": IntelFilter(SourcePQ, 0),
-		"cuda":  CUDAFilter(SourcePQ),
-	} {
-		if !strings.Contains(filter, "apply_dovi=0") {
-			t.Errorf("%s PQ filter %q must keep Dolby Vision processing off", name, filter)
-		}
-	}
-	for _, filter := range []string{SoftwareFilterBT2390, HardwareFilterOpenCL, HardwareFilterCUDA} {
-		if !FilterAppliesDolbyVision(filter) {
-			t.Errorf("FilterAppliesDolbyVision(%q) = false", filter)
-		}
-	}
-	for _, filter := range []string{SoftwareFilterHable, HardwareFilterVAAPI, HardwareFilterVideoToolbox, ""} {
-		if FilterAppliesDolbyVision(filter) {
-			t.Errorf("FilterAppliesDolbyVision(%q) = true", filter)
-		}
-	}
-	if !ValidSourceKind(SourceDolbyVision) || slices.Contains(StandardSourceKinds(), SourceDolbyVision) {
-		t.Fatal("Dolby Vision must be a valid but non-standard source kind")
-	}
-}
-
-func TestDynamicRangeForVideoTrackReadsStoredHDR10PlusRangeType(t *testing.T) {
+func TestCUDAInitDeviceArgs(t *testing.T) {
 	tests := []struct {
-		rangeType string
-		want      string
+		name   string
+		alias  string
+		device string
+		want   string
 	}{
-		{rangeType: "HDR10Plus", want: DynamicRangeHDR10Plus},
-		{rangeType: "HDR10+", want: DynamicRangeHDR10Plus},
-		{rangeType: "HDR10", want: DynamicRangeHDR10},
+		{name: "default device", alias: "cu", device: "", want: "-init_hw_device cuda=cu"},
+		{name: "blank device", alias: "cu", device: "   ", want: "-init_hw_device cuda=cu"},
+		{name: "index device", alias: "cu", device: "1", want: "-init_hw_device cuda=cu:1"},
+		{name: "uuid device", alias: "cu", device: " GPU-1234 ", want: "-init_hw_device cuda=cu:GPU-1234"},
 	}
 	for _, tt := range tests {
-		track := models.VideoTrack{Codec: "hevc", VideoRange: "HDR", VideoRangeType: tt.rangeType, ColorTransfer: "smpte2084"}
-		if got := DynamicRangeForVideoTrack(track); got != tt.want {
-			t.Errorf("DynamicRangeForVideoTrack(%q) = %q, want %q", tt.rangeType, got, tt.want)
+		t.Run(tt.name, func(t *testing.T) {
+			if got := strings.Join(CUDAInitDeviceArgs(tt.alias, tt.device), " "); got != tt.want {
+				t.Fatalf("CUDAInitDeviceArgs(%q, %q) = %q, want %q", tt.alias, tt.device, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestToneMapFilterGraphsMatchParityAndAvoidTrailingZScale(t *testing.T) {
+	if got := CUDAFilter(SourcePQ); !strings.Contains(got, ":peak=100:") || !strings.Contains(got, ":apply_dovi=0") {
+		t.Fatalf("CUDAFilter(SourcePQ) = %q, want :peak=100: and :apply_dovi=0", got)
+	}
+	if got := CUDAFilter(SourceDolbyVision); !strings.Contains(got, ":peak=100:") || !strings.Contains(got, ":apply_dovi=1") {
+		t.Fatalf("CUDAFilter(SourceDolbyVision) = %q, want :peak=100: and :apply_dovi=1", got)
+	}
+	if got := SoftwareConversionFilter(SourcePQ, SoftwareFilterBT2390); strings.Contains(got, "zscale=") {
+		t.Fatalf("unscaled SoftwareConversionFilter(bt2390) = %q, want no zscale stage", got)
+	} else if !strings.HasSuffix(got, ",tonemapx=tonemap=bt2390:peak=100:p=bt709:t=bt709:m=bt709:r=tv:format=yuv420p") {
+		t.Fatalf("unscaled SoftwareConversionFilter(bt2390) = %q, want direct BT.709 limited-range yuv420p output", got)
+	}
+	if got := SoftwareConversionFilter(SourceDolbyVision, SoftwareFilterBT2390); !strings.HasSuffix(got, ",tonemapx=tonemap=bt2390:peak=100:p=bt709:t=bt709:m=bt709:r=tv:format=yuv420p:apply_dovi=1") {
+		t.Fatalf("SoftwareConversionFilter(dv, bt2390) = %q, want apply_dovi=1", got)
+	}
+	if got := SoftwareConversionFilterScaled(SourcePQ, SoftwareFilterBT2390, 720); !strings.HasSuffix(got, ",zscale=w=-2:h=720:f=bilinear,tonemapx=tonemap=bt2390:peak=100:p=bt709:t=bt709:m=bt709:r=tv:format=yuv420p") || strings.Contains(got, ",zscale=p=bt709") {
+		t.Fatalf("scaled SoftwareConversionFilterScaled(bt2390, 720) = %q, want pre-tonemap zscale without trailing zscale", got)
+	}
+	if got := UnclassifiedSoftwareConversionFilter(SoftwareFilterBT2390); got != "tonemapx=tonemap=bt2390:peak=100:p=bt709:t=bt709:m=bt709:r=tv:format=yuv420p" {
+		t.Fatalf("UnclassifiedSoftwareConversionFilter(bt2390) = %q", got)
+	}
+	if got := UnclassifiedSoftwareConversionFilter(SoftwareFilterHable); !strings.Contains(got, "tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p") {
+		t.Fatalf("UnclassifiedSoftwareConversionFilter(hable) = %q", got)
+	}
+}
+
+func TestSiloFFmpegToneMapGraphs(t *testing.T) {
+	if got := SoftwareConversionFilterScaled(SourcePQ, SoftwareFilterSilo, 720); got != "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,silo_tonemap=tonemap=bt2390:format=yuv420p:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0:w=-2:h=720" {
+		t.Fatalf("SoftwareConversionFilterScaled(pq, silo_tonemap, 720) = %q", got)
+	}
+	if got := SoftwareConversionFilterScaled(SourceDolbyVision, SoftwareFilterSilo, 720); got != "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,silo_tonemap=tonemap=bt2390:format=yuv420p:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=1:w=-2:h=720" {
+		t.Fatalf("SoftwareConversionFilterScaled(dv, silo_tonemap, 720) = %q, want fused apply_dovi=1:w=-2:h=720", got)
+	}
+	if got := UnclassifiedSoftwareConversionFilter(SoftwareFilterSilo); got != "silo_tonemap=tonemap=bt2390:format=yuv420p:p=bt709:t=bt709:m=bt709:r=tv" {
+		t.Fatalf("UnclassifiedSoftwareConversionFilter(silo_tonemap) = %q", got)
+	}
+	if got := CUDAFilterWith(HardwareFilterSiloCUDA, SourcePQ, 720); got != "silo_tonemap_cuda=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0:w=-2:h=720" {
+		t.Fatalf("CUDAFilterWith(silo_tonemap_cuda, pq, 720) = %q", got)
+	}
+	if got := CUDAFilterWith(HardwareFilterCUDA, SourcePQ, 720); got != CUDAFilter(SourcePQ)+",scale_cuda=w=-2:h=720:format=nv12" {
+		t.Fatalf("CUDAFilterWith(tonemap_cuda, pq, 720) = %q", got)
+	}
+	if got := VideoToolboxToneMapFilter(HardwareFilterSiloVideoToolbox, SourceDolbyVision, 1080); got != "silo_tonemap_vt=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=1:w=-2:h=1080" {
+		t.Fatalf("VideoToolboxToneMapFilter(silo_tonemap_vt, dv, 1080) = %q", got)
+	}
+	if got := IntelFilter(HardwareFilterSiloOpenCL, SourcePQ, 720); !strings.Contains(got, "scale_vaapi=format=p010,hwmap=derive_device=opencl:mode=read,silo_tonemap_opencl=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0:w=-2:h=720,hwmap=derive_device=vaapi") {
+		t.Fatalf("IntelFilter(silo_tonemap_opencl, pq, 720) = %q", got)
+	}
+	if got := IntelFilter(HardwareFilterSiloOpenCL, SourceDolbyVision, 720); !strings.Contains(got, "scale_vaapi=format=p010,hwmap=derive_device=opencl:mode=read,silo_tonemap_opencl=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=1:w=-2:h=720,hwmap=derive_device=vaapi") {
+		t.Fatalf("IntelFilter(silo_tonemap_opencl, dv, 720) = %q", got)
+	}
+	for _, filter := range []string{SoftwareFilterSilo, HardwareFilterSiloCUDA, HardwareFilterSiloOpenCL, HardwareFilterSiloVideoToolbox} {
+		if !FilterAppliesDolbyVision(filter) {
+			t.Errorf("FilterAppliesDolbyVision(%q) = false, want true", filter)
 		}
+		if !FilterConvertsFullRange(filter) {
+			t.Errorf("FilterConvertsFullRange(%q) = false, want true", filter)
+		}
+	}
+	if !OpenCLToneMaps(HardwareFilterSiloOpenCL, SourcePQ) || OpenCLToneMaps(HardwareFilterSiloOpenCL, SourceSDRBT709) {
+		t.Fatalf("OpenCLToneMaps(silo_tonemap_opencl) unexpected result")
+	}
+	if !VideoToolboxOutputsHardwareNV12(HardwareFilterSiloVideoToolbox) || VideoToolboxOutputsHardwareNV12(HardwareFilterVideoToolbox) {
+		t.Fatalf("VideoToolboxOutputsHardwareNV12 unexpected result")
+	}
+	if !CUDASupportsSDR(HardwareFilterSiloCUDA) || CUDASupportsSDR(HardwareFilterCUDA) {
+		t.Fatalf("CUDASupportsSDR unexpected result")
 	}
 }

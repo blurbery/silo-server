@@ -174,7 +174,7 @@ against the v2 entry points, in the packages that own it. The ledger's history i
 
 ### Contract foundation
 
-The first implementation slice establishes and tests rules shared by every later operation:
+The foundation establishes and tests rules every operation shares:
 
 - one RFC 9457 Problem Details envelope with stable type URIs, safe human-readable text,
   optional field-level validation details, and request correlation;
@@ -189,34 +189,34 @@ The first implementation slice establishes and tests rules shared by every later
   older server;
 - response models that first-party clients decode leniently: clients ignore unknown response
   fields and preserve an unknown-enum fallback;
-- auth, profile, acting-admin, rate-limit, demo-mode, and request-ID middleware behavior identical
-  in strength to the existing router (v2 additionally returns the canonical ID in `X-Request-ID`;
-  see Foundation).
+- auth, profile, acting-admin, rate-limit, demo-mode, and request-ID behavior composed from the
+  shared `internal/api/middleware` gates, with the canonical request ID returned in
+  `X-Request-ID` (see Foundation).
 
-The exact shared schemas and status mapping land in the foundation pull request before domain
-operations begin. Huma defaults are not accepted implicitly: generated validation errors, schema
-hooks, requiredness, and unknown-property handling are configured and locked by tests.
+The shared schemas and status mapping live in `internal/apiv2`. Huma defaults are not accepted
+implicitly: generated validation errors, schema hooks, requiredness, and unknown-property handling
+are configured and locked by tests.
 
-The foundation configures the framework rather than inheriting convenience defaults:
+The foundation configures the framework rather than inheriting convenience defaults. It:
 
-- set `RejectUnknownQueryParameters` so undeclared query parameters fail with the validation
+- sets `RejectUnknownQueryParameters` so undeclared query parameters fail with the validation
   problem instead of being ignored;
-- set `NoFormatFallback` so an unacceptable `Accept` header returns `406` instead of silently
+- sets `NoFormatFallback` so an unacceptable `Accept` header returns `406` instead of silently
   falling back to JSON;
-- add a structured-body media-type guard because Huma otherwise treats a missing `Content-Type`
+- adds a structured-body media-type guard because Huma otherwise treats a missing `Content-Type`
   as JSON and accepts `+json` formats; missing, parameter-incompatible, and vendor media types use
   Silo's `415` problem exactly as specified below;
-- disable Huma's default array nullability and require response builders to initialize slices and
+- disables Huma's default array nullability and requires response builders to initialize slices and
   maps, with schema-validated response tests proving that collections never serialize as `null`;
-- use a named v2 instant transport type or canonical mapper; ordinary `time.Time` marshaling does
+- uses a named v2 instant transport type; ordinary `time.Time` marshaling does
   not guarantee UTC or exactly millisecond precision. Schema and exact-wire tests cover UTC,
   three fractional digits, omission, explicit null where allowed, and zero-value rejection;
-- require explicit Huma `explode` metadata for slice query parameters and lint/test every array
+- requires explicit Huma `explode` metadata for slice query parameters and lint/test every array
   parameter so the accepted repeated-key wire form is not replaced by comma-separated values;
-- disable the built-in OpenAPI, documentation, and schema routes and remove the default schema-link
+- disables the built-in OpenAPI, documentation, and schema routes and removes the default schema-link
   response transformer; Silo serves the exact committed artifact and omits production `$schema`
   additions as specified above; and
-- set the structured-body read deadline to 30 seconds, the server's own `ReadTimeout` baseline,
+- sets the structured-body read deadline to 30 seconds, the server's own `ReadTimeout` baseline,
   rather than inheriting Huma's audited five-second default, which would silently supersede it.
   The deadline, its boundary, and Silo's `408` Problem Details response have integration tests.
 
@@ -269,7 +269,13 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
   policy (`internal/contractspec`): pre-lock, a breaking change against the merge base needs
   an exact entry — operation id, rule id, fingerprint — in
   `contracts/api/v2/breaking-approvals.json`; once `contracts/api/v2/LOCKED` exists no entry
-  applies. An approval lives only on the pull request that needs it: an entry matching no
+  applies. A new value on a response enum is additive under the enum rules below, so the policy
+  reports oasdiff's `response-property-enum-value-added` as information that needs no entry,
+  before and after the lock. Two cases stay breaking: an addition paired with a removal on the
+  same response property, which is a rename, and a value removed from a request enum, which
+  stays closed. The spec lint also requires the variants
+  of a `oneOf` to keep a shared required tag (such as `kind`) disjoint, so a new tag value can't make a
+  response match two variants. An approval lives only on the pull request that needs it: an entry matching no
   change in the diff fails the gate, so the next pull request removes entries that have
   merged (the record is the file's history and the entry's `approved_in`), and a push whose
   merge base is the commit itself compares identical documents and consults no approval.
@@ -517,6 +523,13 @@ client upgrade required, and internal error. Domain-specific types are added onl
 needs distinct corrective behavior. `token_refresh_required` (401) is one: the login
 session is valid but the access token predates a change to the account's role, so the client
 refreshes and retries instead of signing out.
+`direct_device_limit` and `direct_node_key_conflict` (both 409) are two more, on direct
+connection enrollment: the first tells the client to show the account's device limit, the second to
+make a new node key and enroll again. The validation code `missing` is the code of
+`body.connection_receipt` on `reportPlaybackBandwidthProbe` when a device that holds a direct
+connection enrollment sends no receipt; it differs from `required` because account state, not the
+schema, makes the field mandatory. `invalid` at the same location means the receipt is not the
+probe host's for that account and device.
 
 The foundation adapter replaces Huma's default problem output where necessary: every response has
 a Silo type and instance; validation details add stable codes and omit Huma's rejected `value`;
@@ -739,7 +752,7 @@ does for the Apple display token. The link authorizes the start of a request; a 
 began in time may run longer.
 
 The playback delivery routes (`getPlaybackMedia`, `getPlaybackManifest`, `getPlaybackSegment`,
-`getPlaybackSubtitle` and their HEAD forms) accept the plan's signed stream reference `st` the
+`getPlaybackSubtitle` and the HEAD forms of the media, manifest and subtitle routes) accept the plan's signed stream reference `st` the
 same way, for a receiver such as a Google Cast device that is handed only the plan URL. A request
 with an `Authorization` header or a `token` parameter takes the account path unchanged. Without
 either, a valid `st` that names a playback session (not a download, theme song or bandwidth
@@ -1103,20 +1116,61 @@ owning section instead of being flattened by foundation middleware.
 
 ### Browser origins
 
-The native `/api/v2` JSON surface has no global CORS middleware. Silo's bundled web application
-and plugin pages use the server's own origin, while Apple, Android, and other native clients are
-not governed by browser CORS. The narrow plugin launch cookie remains same-origin and path-scoped;
-it does not authorize cross-origin API access.
+Every native `/api/v2` answer is readable from a page on any origin. Packaged TV and desktop web
+apps load their pages from the device (`file://`, so `Origin: null`) or from a host name of their
+own, and call the server directly. The `crossOrigin` router middleware (`internal/apiv2/cors.go`)
+runs right after request ID and observation:
 
-Media proxy routes retain their explicit cross-origin behavior because a browser player can fetch
-streams from a separate proxy or transcode-node origin. Those routes still perform their normal
-token or bearer authorization and do not enable credentialed wildcard CORS; CORS is never an
-authorization mechanism. Jellyfin compatibility and other non-native surfaces retain their own
-tested policies. The native HLS manifest and segment routes send the same uncredentialed
-wildcard on every answer, authorization refusals included, because a Google Cast receiver plays
-them from a script on Google's origin; a raw operation opts in with `RawOperation.CrossOrigin`.
-Support for a separately hosted browser client may later add an explicit
-administrator-configured origin allowlist without changing the default native contract.
+- Every answer, refusals and recovered panics included, carries `Access-Control-Allow-Origin: *`
+  and `Access-Control-Expose-Headers` (the wildcard, plus the names clients read for engines that
+  predate it). The headers do not depend on the request's `Origin`, so a cache that ignores `Vary`
+  still serves them.
+- A preflight (an `OPTIONS` carrying `Origin` and `Access-Control-Request-Method`) is answered
+  `204` before routing and authorization, with the methods the API uses, the requested headers
+  reflected (the wildcard would not cover `Authorization`), and `Access-Control-Max-Age: 7200`.
+  Any other `OPTIONS` is routed like any other method. The activity log records no row for an
+  answered preflight.
+- A preflight never grants a forwarding header (`Forwarded`, `X-Forwarded-For`,
+  `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, the ingress headers). The server honors
+  them from trusted proxies, by default every private address, so a page in a visitor's browser
+  must not be able to say where its request came from; the browser refuses a request whose
+  preflight left out a header it asked for.
+- No answer carries `Access-Control-Allow-Credentials`. A browser therefore never sends cookies
+  with a preflighted cross-origin request and never shows a page a response to one that carried
+  them, so the plugin launch and OAuth handshake cookies authorize nothing cross-origin.
+- Dynamic plugin mounts (`/api/v2/plugin-content/plugins/...` and `.../plugin-assets/...`) carry no
+  CORS headers: plugin pages run on the server's own origin, and the plugin proxy forwards only a
+  few representation headers, so a plugin cannot add its own. A sign-in provider's icon served from
+  its plugin's assets can be shown in an `<img>` on another origin but not read.
+
+CORS is never an authorization mechanism. Native operations authorize by a credential the caller
+sends itself: a bearer token, an API key, or a signed URL. An operation that acts on what the
+request itself is instead sets `Operation.SameOrigin`: today first-run `setupServer` (no
+credential yet) and `signInWithNetworkIdentity` and `linkAccountIdentityWithNetwork` (the network
+access provider vouches for the device). Its answers carry no CORS headers and its preflight is
+not granted, so a page on another origin can neither send it JSON nor read the answer; a
+cross-site form or `text/plain` post still arrives, and the media-type gate refuses it. As a second line, its gate refuses a request
+whose `Sec-Fetch-Site` names another site with `403 permission_denied` before any other gate, so
+the refusal spends no rate-limit budget. Browsers send Fetch Metadata only to HTTPS and loopback
+origins, and native clients send none.
+
+`listAuthProviders` must stay readable to every page, so it lists no network provider, and looks
+up no peer, for a browser request from another origin: `Sec-Fetch-Site` decides, and without it
+`Origin` is compared with the origin the request arrived on (`clientip.RequestOrigin`), failing
+closed on ambiguous proxy scheme metadata.
+
+The original-file stream and HLS routes also send `Timing-Allow-Origin: *`
+(`RawOperation.TimingAllowOrigin`), so a player on another origin can tell whether a range came
+over HTTP/2 or HTTP/3.
+
+The events, playback-control, Watch Party and admin-log WebSockets accept any `Origin`: they
+authorize with a single-use ticket in the handshake's subprotocols, which a page on any origin can
+mint with its own credential ([native-raw-handshakes](native-raw-handshakes.md#websocket-origin)).
+Direct-connection signaling is for native clients only: its ticket travels in a header a browser
+WebSocket cannot send.
+
+Media proxy routes and the Jellyfin compatibility listener keep their own, equivalent wildcard
+policies.
 
 ### What Huma covers
 
@@ -1162,7 +1216,7 @@ without v1. Silo is pre-1.0 and that update is a coordinated maintenance-window 
 accepting that bounded break keeps the stable contract and routers honest.
 
 Operational liveness and readiness are not native-client operations and gain no v2 JSON
-operation. Owner decision (Quick104, 2026-09-07): the existing probes are **retained unversioned
+operation. Maintainer decision (2026-09-07): the existing probes are **retained unversioned
 on the listener that serves them** — `GET /api/v1/health` and `GET /api/v1/ready` on the API
 listener, `GET /api/v1/health` on the proxy and transcode-node listeners — outside the native
 OpenAPI artifact and generated clients and outside the `/api/v1` tombstone. Only `GET` is
@@ -1206,6 +1260,13 @@ contract is:
   with `status` `draining`, then `drained` once it has no work left; the values are additive to
   the frozen shape, and the status code does not change, so probes keep passing while the node
   finishes its sessions. See [node-drain.md](node-drain.md).
+  Revision (2026-11-26, with job kind balancing): a transcode node adds `active_jobs_by_kind`, an
+  object naming every job kind with its count, which the API server stores in the node's
+  `last_stats` and balances placements on; additive to the frozen shape. See
+  [admin-api.md](../admin-api.md#job-kind-balancing).
+  Revision (2026-11-26, with process CPU percent): the optional `attribution` object, the same
+  type `GET /api/v2/admin/system/resources` returns, gains `process.cpu_pct` and
+  `children.cpu_pct`; both are additive and omitted when not measured.
 
 Probe traffic is excluded from request and activity logging. Consumers stay where they are:
 container `HEALTHCHECK`s (`Dockerfile`, `Dockerfile.dev`, `dev/compose.yml`), orchestrator
@@ -1342,7 +1403,8 @@ paged with `limit` plus an opaque cursor whose cards are the shared `CatalogItem
 `{item_id, rating, rated_at}` entries instead), a membership read that answers the entry
 (`{item_id, added_at}`, or `{item_id, rating, rated_at}`) or `404`, a bodiless `PUT` add
 (ratings take `{rating}`) answering `204`, and a `DELETE` answering `204` whether or not
-the entry existed. The four favorites and watchlist mutations are `natural_idempotent`: each
+the entry existed. A rating, and an item's `user_rating`, run from 1 to 10, which clients show as
+five stars with half stars (7 is three and a half). The four favorites and watchlist mutations are `natural_idempotent`: each
 store add and remove reports whether it inserted or deleted the row, and the shared seam
 sends the provider list event, the recommendation refresh, and the user-state event only for a
 change, so a repeated add or remove answers `204` and notifies nobody. The notices run detached
@@ -1434,6 +1496,53 @@ an `admin_only` recipe (Editor's picks, `admin_curated_list`); a row of that kin
 the page is kept and may change. The refusal is `403 permission_denied` saying only an admin can
 add an Editor's picks row. Every profile mutation in the section is demo-restricted (v1's demo guard listed none of them), and `createProfile`'s `Location` names the `PATCH`/`DELETE` resource; the created profile is read back through `listProfiles`.
 
+`replaceProfileSectionOverrides` and its admin counterpart take an optional `listed_ids` beside
+`overrides`: the id of every row the editor showed (an admin row's section id, a profile-built
+row's override id) plus every profile-built row it deleted, at most 5,000 ids of at most 128
+characters each. Without `listed_ids` the save replaces the page's whole override set, and the
+layout import sends that form. With it (a present empty array counts, `null`
+is refused) the save replaces only the saved overrides of the listed rows and of the rows
+`overrides` names, and keeps every other saved override, fields and stamps unchanged. A client
+lists what it read because an editor never sees every saved row: a row an administrator turned
+off, or one in a library the profile cannot see, is not in the settings read, and a whole-page
+save would delete its override. The PUT is scoped rather than a change list so both editors keep
+sending the page they hold, and a write for a row takes effect even when the row is not listed.
+Two saves refuse with `422 validation_failed` at `body.overrides`, leaving the stored set
+unchanged: code `duplicate` when a write reuses the id of a saved row the save keeps, and
+`out_of_range` when the profile's entries on the page would exceed 500 after the merge, even
+when the request itself holds fewer. Two more saves refuse with `422 validation_failed`, also
+leaving the stored set unchanged. A listed id that names both an admin section and a profile-built
+row on the page refuses at `body.listed_ids` with code `duplicate`: listing it would drop the saved
+override of the kind the editor did not mean. The admin section is one the profile may see (a
+stored section, enabled or not, or, when none is enabled, a default one) or one the profile has a
+saved or written override for. On the admin route every section on the page counts, whatever the
+libraries the account, the profile or the administrator may see, because the admin editor's settings
+read lists them all. The profile-built row is a saved override with no `section_id` or a
+written one with none. A profile-built row with no `id` refuses at `body.overrides[i].id` with code `required`, so
+replaying a save whose response was lost cannot add a second row; a save without `listed_ids`
+still gives such a row an id.
+`getProfileSectionFlags` reports `scoped_override_replace`, always `true`, so a client can tell a
+server that accepts `listed_ids` from an older one that refuses the member.
+
+`getProfileSectionBaseline` (added after the port, with no v1 counterpart) serves home layout
+export and import. For one page (`scope`, `library_id`) it returns `section_tokens`, opaque
+tokens for the server rows on the page in libraries the acting profile is allowed: every stored
+row, enabled or disabled, and, when no stored row is enabled, the default rows the page falls
+back to as well. Libraries the profile only hid from its own browsing still count. It also
+returns `visible_sections`, the active server rows the profile may see before its own overrides,
+each with its `token`. Rows tied to libraries the profile isn't allowed are left out of both, so
+a restricted profile learns nothing about them. A token is an HMAC of the profile, page, and
+section ID keyed by the server's JWT secret: another profile's export matches nothing, tokens
+recorded before the secret rotated match nothing, and tokens identify rows, not servers (the
+client checks the server identity separately). The web client records `section_tokens` in an
+export. When it imports that file on the same server, it offers to hide visible rows whose
+tokens the export lacks, but only if at least one visible row's token is in the export;
+otherwise, or for a file without tokens, it offers nothing and imports the page as before.
+`getProfileSectionFlags` reports `home_layout_baseline: true` on servers that serve it.
+`getProfileSectionSettings` and the admin view of a profile's settings fall back to the default
+rows when no stored row on the page is enabled, the same rows the Home and library feeds show
+there, so a profile can hide or reorder them.
+
 **Settings section (Phase 4).** Operations: `getSettingsContract` (replaced both v1
 `/settings/contract` and `/settings/manifest`), `getSettingsContractCapabilities` (replaced v1
 `/settings/capability`), `getOverlayConfig`, `getEffectiveSubtitleAppearance`,
@@ -1454,10 +1563,10 @@ shortcut `item` are declared extension bags because the plugin and the contract'
 schema own their keys; `X-Silo-Device-Id` is a required declared header on device-override
 mutations; ids are string `ID`s and `updated_at` is an instant. `updateNavigationShortcut` declares
 the `409` `conflict` its seam answers when concurrent shortcut updates exhaust the bounded
-compare-and-set loop; nothing is stored and the same request may be retried. Not carried here: the
-`If-None-Match` conditional manifest GET, the `X-Silo-Mutation-Id` idempotent replay, and the
-admin-only `admin_form` descriptor; the first two land with the foundation caching and
-mutation-retry work.
+compare-and-set loop; nothing is stored and the same request may be retried. The manifest GET
+always answers `200` with its `ETag` and does not honor `If-None-Match`. The writes are classified
+naturally idempotent (`RetrySafetyNaturalIdempotent`): repeating one stores the same value, so they
+take no `X-Silo-Mutation-Id`. The admin-only `admin_form` descriptor is not carried.
 The first Phase 4 section, **settings-prefs** (`internal/apiv2/preferences.go`, tag
 `preferences`), ports the nine `profile_scoped` preference rows: `getAudioPreference`,
 `updateAudioPreference`, `deleteAudioPreference`, `getSubtitlePreference`,
@@ -1628,7 +1737,9 @@ repeat cards on later pages. PostgreSQL and SQLite share this witness rule. A pa
 short or empty; clients follow `page.next_cursor` until absent, regardless of item count.
 The cursor advances over scanned rows, including omitted cards. History ordering retains
 whole-second timestamps with the unique history ID as its descending tiebreaker, including
-when PostgreSQL stores fractional seconds. The witness lookup uses that same ordering.
+when PostgreSQL stores fractional seconds. The witness lookup orders the same way, except
+that within one second a completed play wins over a partial one before the ID is compared, so a
+card shows the completed play and appears on the page that holds its witness row.
 The operation answers
 `CatalogItem` cards with a `watch` record (`media_item_id`,
 `watched_at` instant, `duration_seconds`, `completed`, `source`); `removeHistoryEntries` takes a
@@ -2178,7 +2289,7 @@ the acting profile's own collections; any other ID is a `422 validation_failed` 
 `body.ordered_ids`. The order validator remains account-wide, so another profile's edit can make a
 profile's order tag stale; clients recover from the 412 as for any stale tag.
 
-Personal collection groups are removed in two phases. Today `groups` is always `[]`, `group_id`
+Personal collection groups are removed in two phases. `groups` is always `[]`, `group_id`
 always null, the `groups` capability false, and the six group operations and a `group_id` update
 answer `501 capability_unsupported`. The members and operations leave `/api/v2` once shipped Apple
 and Android builds tolerate their absence, before the lock. `CollectionCapabilities.login_sharing`
@@ -2487,7 +2598,8 @@ item has no poster; storage keys are never serialized. Creation, bulk creation, 
 and a PATCH that changes `section_type` or `config` run the recipe's own config check and answer
 `validation_failed` when it fails, for example an Editor's Picks list with no items; a PATCH that
 leaves both unchanged, including one that echoes their stored values, does not re-check the stored
-config. Capabilities report whether the
+config. Preview also runs the config checks single-row creation runs, so it answers
+`validation_failed` for any config those checks reject. Capabilities report whether the
 service, preview, and atomic profile reset are available. Clients do not automatically replay
 administrator section operations after a conflict or a partial multi-request flow.
 
@@ -2498,15 +2610,13 @@ the page's hero spot (`ClearFeaturedForSurface`). A PATCH that makes a row featu
 unless it sends `web_only`, so a value an older server left on a demoted row never returns. The
 web shows a page's first featured section as its banner and any later one as a regular row, so
 `web_only` applies to that first featured section only. The viewer section reads (`getHomeLayout`,
-`listHomeSections`, `getHomeSectionItems`, and the three library page equivalents, on v2 and the
-frozen v1 routes alike) answer it only to a caller whose `X-Silo-Client-Family` is `web`. Any
-other caller, including one that sends no family, never gets it: layouts and lists leave it out and
-its single-section read answers `404`. Dropping the row from the frozen v1 reads changes no shape;
-the v1 bridge exists for the same apps the switch is meant for. The rule is a positive match because some native callers,
-such as the tvOS Top Shelf extension, send no client headers at all. A profile that turns the
-row's hero banner off gets a regular row, which every client receives. The profile layout editor
-reads and the catalog browse of a section (`source=section`) are not filtered, so the web's See
-all keeps working. The frozen `/api/v1` admin bodies neither accept nor answer the field.
+`listHomeSections`, `getHomeSectionItems`, and the three library page equivalents) answer it
+only to a caller whose `X-Silo-Client-Family` is `web`. Any other caller, including one that sends
+no family, never gets it: layouts and lists leave it out and its single-section read answers
+`404`. The rule is a positive match because some native callers, such as the tvOS Top Shelf
+extension, send no client headers at all. A profile that turns the row's hero banner off gets a
+regular row, which every client receives. The profile layout editor reads and the catalog browse
+of a section (`source=section`) are not filtered, so the web's See all keeps working.
 
 ### Administrator policy document storage
 

@@ -17,6 +17,7 @@ import (
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	sdkcapability "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/capability"
 
+	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/plugins"
@@ -34,6 +35,9 @@ type PluginHandler struct {
 	installations *plugins.InstallationStore
 	configs       *plugins.RuntimeConfigStore
 	service       *plugins.Service
+	// stopForTest replaces service.Stop in tests that must see whether a
+	// refused change stopped the plugin; nil in production.
+	stopForTest   func(installationID int) error
 	userConfig    *plugins.UserConfigStore
 	proxy         *plugins.HTTPProxy
 	chainRepo     *metadata.ChainRepository
@@ -43,6 +47,14 @@ type PluginHandler struct {
 	// authProvidersChanged rebuilds the sign-in provider registry on every
 	// node after an auth binding write; nil when sign-in is not wired.
 	authProvidersChanged func(context.Context)
+	// groupMappings moves the accounts a sign-in provider's group rules
+	// placed to its fallback access group when the provider stops signing
+	// people in (auth.ProviderRecheck); nil when sign-in is not wired.
+	groupMappings GroupMappingReleaser
+	// pluginTasksChanged re-syncs plugin tasks on every API server after a
+	// task binding write; nil when no task manager is wired, and then a
+	// binding applies at the next restart.
+	pluginTasksChanged func(context.Context)
 	// seedPlacement resolves a provider's chain placement; nil uses
 	// metadata.LookupSeedPlacementChecked. Tests replace it.
 	seedPlacement seedPlacementLookup
@@ -56,10 +68,58 @@ func (h *PluginHandler) SetAuthProvidersChanged(fn func(context.Context)) {
 	}
 }
 
+// GroupMappingReleaser empties a sign-in provider's access-group tiers
+// (auth.ProviderRecheck).
+type GroupMappingReleaser interface {
+	ReleaseGroupMapping(ctx context.Context, installationID int) error
+	GroupMappingInUse(ctx context.Context, installationID int) (bool, error)
+}
+
+// SetGroupMappingRelease registers the release a sign-in provider's
+// group-mapped accounts get when the provider is disabled or removed.
+func (h *PluginHandler) SetGroupMappingRelease(releaser GroupMappingReleaser) {
+	if h != nil {
+		h.groupMappings = releaser
+	}
+}
+
+// releaseProviderGroups empties the provider's access-group tiers once a
+// change that stops it signing people in has committed, so no tier outlives
+// the provider that granted it. The change stands if this fails; the error
+// asks the administrator to turn the rules off by hand.
+func (h *PluginHandler) releaseProviderGroups(ctx context.Context, id int) error {
+	if h == nil || h.groupMappings == nil {
+		return nil
+	}
+	if err := h.groupMappings.ReleaseGroupMapping(ctx, id); err != nil {
+		return fmt.Errorf("the change was saved, but moving the accounts the provider's group rules placed failed; turn the rules off to retry: %w", err)
+	}
+	return nil
+}
+
 func (h *PluginHandler) notifyAuthProvidersChanged(ctx context.Context) {
 	if h != nil && h.authProvidersChanged != nil {
 		h.authProvidersChanged(ctx)
 	}
+}
+
+// SetPluginTasksChanged registers the callback a task binding write runs so
+// the binding applies without a restart.
+func (h *PluginHandler) SetPluginTasksChanged(fn func(context.Context)) {
+	if h != nil {
+		h.pluginTasksChanged = fn
+	}
+}
+
+// applyTaskBinding applies a stored task binding and reports whether a
+// restart is still needed for it to take effect.
+func (h *PluginHandler) applyTaskBinding(ctx context.Context) (restartRequired bool) {
+	if h.pluginTasksChanged == nil {
+		h.restartStatus.MarkRequired("plugin_task_binding")
+		return true
+	}
+	h.pluginTasksChanged(ctx)
+	return false
 }
 
 func NewPluginHandler(
@@ -142,6 +202,11 @@ type PluginInstallationView struct {
 	// Signature is the release signature check recorded at install, exposed
 	// by v2 as `signature`. The frozen v1 bridge does not carry it.
 	Signature plugins.Signature `json:"-"`
+	// ConnectionCheckSupported reports whether the config test endpoint has
+	// a check to run for this plugin, exposed by v2 as
+	// `connection_check_supported`. The frozen v1 bridge does not carry it.
+	ConnectionCheckSupported bool                       `json:"-"`
+	ProvisionOwnership       plugins.ProvisionOwnership `json:"-"`
 }
 
 // PluginRuntimeView is one installation's process state. Resident marks a
@@ -191,6 +256,10 @@ type PluginCapabilityView struct {
 	// fields the plugin can do without from it; the frozen v1 projection does
 	// not carry it.
 	RequestRouter *pluginv1.RequestRouterDescriptor `json:"-"`
+	// ScheduledTask is a scheduled_task.v1 capability's descriptor, nil when
+	// the manifest declares none. The v2 admin view reports its default
+	// schedule; the frozen v1 projection does not carry it.
+	ScheduledTask *pluginv1.ScheduledTaskDescriptor `json:"-"`
 }
 
 type PluginRouteView struct {
@@ -217,6 +286,7 @@ type PluginConfigValueView struct {
 }
 
 type PluginAuthBindingView struct {
+	CallbackMode  string    `json:"-"`
 	CapabilityID  string    `json:"capability_id"`
 	Enabled       bool      `json:"enabled"`
 	DisplayOrder  int       `json:"display_order"`
@@ -451,6 +521,7 @@ type PluginConnectionCheckResult struct {
 
 // PluginAuthBindingInput is the whole-row auth binding assignment.
 type PluginAuthBindingInput struct {
+	CallbackMode  string
 	CapabilityID  string
 	Enabled       bool
 	DisplayOrder  int
@@ -534,10 +605,13 @@ func (h *PluginHandler) SetAdminPluginAuthBinding(ctx context.Context, id int, i
 	if err := h.pluginMutationTarget(ctx, id); err != nil {
 		return err
 	}
-	if err := h.configs.UpsertAuthBinding(ctx, plugins.AuthBinding{InstallationID: id, CapabilityID: in.CapabilityID, Enabled: in.Enabled, DisplayOrder: in.DisplayOrder, AutoProvision: in.AutoProvision, DefaultLogin: in.DefaultLogin}); err != nil {
+	if err := h.configs.UpsertAuthBinding(ctx, plugins.AuthBinding{InstallationID: id, CapabilityID: in.CapabilityID, Enabled: in.Enabled, DisplayOrder: in.DisplayOrder, AutoProvision: in.AutoProvision, DefaultLogin: in.DefaultLogin, CallbackMode: in.CallbackMode}); err != nil {
 		return err
 	}
 	h.notifyAuthProvidersChanged(ctx)
+	if !in.Enabled {
+		return h.releaseProviderGroups(ctx, id)
+	}
 	return nil
 }
 
@@ -552,23 +626,37 @@ func (h *PluginHandler) TestAdminPluginAuthConnection(ctx context.Context, id in
 	if err := h.pluginMutationTarget(ctx, id); err != nil {
 		return plugins.AuthConnectionTestResult{}, err
 	}
-	return h.service.TestAuthProviderConnection(ctx, id, capabilityID, staged)
+	result, err := h.service.TestAuthProviderConnection(ctx, id, capabilityID, staged)
+	if err != nil || h.configs == nil || auth.ProviderModeForAuthModes(result.AuthModes) != auth.ProviderModeOAuth {
+		return result, err
+	}
+	binding, err := h.configs.GetAuthBinding(ctx, id, result.CapabilityID)
+	if err != nil && !errors.Is(err, plugins.ErrAuthBindingNotFound) {
+		// The probe already ran. Return its verdict without guessing a callback URL.
+		slog.WarnContext(ctx, "could not read callback mode after plugin connection test", "installation_id", id)
+		return result, nil
+	}
+	result.CallbackMode = plugins.AuthCallbackInstallation
+	if binding != nil && binding.CallbackMode != "" {
+		result.CallbackMode = binding.CallbackMode
+	}
+	return result, nil
 }
 
-// SetAdminPluginTaskBinding replaces one task binding row and marks a
-// server restart required. Errors as SetAdminPluginAuthBinding.
-func (h *PluginHandler) SetAdminPluginTaskBinding(ctx context.Context, id int, capabilityID string, in PluginTaskBindingInput) error {
+// SetAdminPluginTaskBinding replaces one task binding row and applies it to
+// the task manager of every API server, reporting whether a restart is still
+// needed instead. Errors as SetAdminPluginAuthBinding.
+func (h *PluginHandler) SetAdminPluginTaskBinding(ctx context.Context, id int, capabilityID string, in PluginTaskBindingInput) (restartRequired bool, err error) {
 	if h == nil || h.configs == nil {
-		return apiError(http.StatusServiceUnavailable, "unavailable", "Plugin stores not configured")
+		return false, apiError(http.StatusServiceUnavailable, "unavailable", "Plugin stores not configured")
 	}
 	if err := h.pluginMutationTarget(ctx, id); err != nil {
-		return err
+		return false, err
 	}
 	if err := h.configs.UpsertTaskBinding(ctx, plugins.TaskBinding{InstallationID: id, CapabilityID: capabilityID, Enabled: in.Enabled, Trigger: in.Trigger}); err != nil {
-		return err
+		return false, err
 	}
-	h.restartStatus.MarkRequired("plugin_task_binding")
-	return nil
+	return h.applyTaskBinding(ctx), nil
 }
 
 // manifestHasUserNavigableRoute returns true if the manifest declares any
@@ -639,35 +727,41 @@ type PluginUserSettingsDetailView struct {
 // getPluginSettings both answer from it; an installation that is unknown,
 // disabled, builtin, or without user settings is a 404.
 func (h *PluginHandler) GetUserPluginSettings(ctx context.Context, userID, installationID int) (PluginUserSettingsDetailView, error) {
+	view, _, err := h.userPluginSettings(ctx, userID, installationID)
+	return view, err
+}
+
+// userPluginSettings is GetUserPluginSettings plus the manifest the surface
+// was read from.
+func (h *PluginHandler) userPluginSettings(ctx context.Context, userID, installationID int) (PluginUserSettingsDetailView, *pluginv1.PluginManifest, error) {
 	installation, manifest, err := h.loadUserConfigInstallation(ctx, installationID)
 	if err != nil {
-		return PluginUserSettingsDetailView{}, err
+		return PluginUserSettingsDetailView{}, nil, err
 	}
 
 	values, err := h.userConfig.Get(ctx, userID, installationID)
 	if err != nil {
 		slog.ErrorContext(ctx, "loading plugin user config", "component", "api", "installation_id", installationID, "error", err)
-		return PluginUserSettingsDetailView{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to load plugin settings")
+		return PluginUserSettingsDetailView{}, nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to load plugin settings")
 	}
 
 	return PluginUserSettingsDetailView{
 		Installation: toUserPluginSettingsSummary(installation, manifest),
 		Values:       values,
-	}, nil
+	}, manifest, nil
 }
 
 // SetUserPluginSettings replaces the account's values for the installation
 // after the same installation checks the read performs. v1 PUT
 // /settings/plugins/{installation_id} and v2 updatePluginSettings both go
-// through it; a value the plugin's schema rejects is a 400 naming values.
+// through it; a value the plugin's schema rejects is a 400 naming values,
+// and a failure to store is a 500.
 func (h *PluginHandler) SetUserPluginSettings(ctx context.Context, userID, installationID int, values map[string]string) error {
 	if _, _, err := h.loadUserConfigInstallation(ctx, installationID); err != nil {
 		return err
 	}
-	if err := h.userConfig.Set(ctx, userID, installationID, values); err != nil {
-		return fieldError("values", err.Error())
-	}
-	return nil
+	err := h.userConfig.Set(ctx, userID, installationID, values)
+	return userConfigWriteError(ctx, installationID, err, false)
 }
 
 // loadUserConfigInstallation resolves an installation that exposes user
@@ -723,6 +817,10 @@ func (h *PluginHandler) buildInstallationResponses(
 	if err != nil {
 		return nil, err
 	}
+	ownership, err := h.installations.ListProvisionOwnership(ctx)
+	if err != nil {
+		return nil, err
+	}
 	response := make([]PluginInstallationView, 0, len(installations))
 	for _, installation := range installations {
 		// The reserved builtin row is not a manageable plugin: old web builds
@@ -738,7 +836,23 @@ func (h *PluginHandler) buildInstallationResponses(
 			authBindings,
 			taskBindings,
 			repositoriesByID,
+			ownership[installation.ID],
 		)
+		if errors.Is(err, plugins.ErrInstallationChanged) {
+			// A peer replaced this release during the list. Reload this item
+			// with its current ownership and bindings before rendering it.
+			current, readErr := h.installations.GetByID(ctx, installation.ID)
+			if errors.Is(readErr, plugins.ErrInstallationNotFound) {
+				continue
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+			item, err = h.buildInstallationResponse(ctx, current, nil)
+			if errors.Is(err, plugins.ErrInstallationChanged) {
+				continue // Still changing. Serve the rest of the inventory.
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -771,6 +885,10 @@ func (h *PluginHandler) buildInstallationResponse(
 	if err != nil {
 		return PluginInstallationView{}, err
 	}
+	ownership, err := h.installations.GetProvisionOwnership(ctx, installation.ID)
+	if err != nil {
+		return PluginInstallationView{}, err
+	}
 	return h.buildInstallationResponseWithBindings(
 		ctx,
 		installation,
@@ -778,6 +896,7 @@ func (h *PluginHandler) buildInstallationResponse(
 		authBindings,
 		taskBindings,
 		repositoriesByID,
+		ownership,
 	)
 }
 
@@ -799,6 +918,7 @@ func (h *PluginHandler) buildInstallationResponseWithBindings(
 	authBindings []*plugins.AuthBinding,
 	taskBindings []*plugins.TaskBinding,
 	repositoriesByID map[int]*plugins.Repository,
+	ownership plugins.ProvisionOwnership,
 ) (PluginInstallationView, error) {
 	var unreadableArchive string
 	if manifest == nil {
@@ -909,6 +1029,9 @@ func (h *PluginHandler) buildInstallationResponseWithBindings(
 		Runtime:            runtime,
 		UpdateFailure:      installation.UpdateFailure,
 		Signature:          installation.Signature,
+
+		ConnectionCheckSupported: plugins.SupportsConnectionCheck(manifest),
+		ProvisionOwnership:       ownership,
 	}, nil
 }
 
@@ -966,6 +1089,7 @@ func capabilitiesToJSON(descriptors []*pluginv1.CapabilityDescriptor) []PluginCa
 			Metadata:      structToMap(descriptor.GetMetadata()),
 			AuthModes:     append([]string(nil), descriptor.GetAuthModes()...),
 			RequestRouter: descriptor.GetRequestRouter(),
+			ScheduledTask: descriptor.GetScheduledTask(),
 		})
 	}
 	return response
@@ -1065,6 +1189,7 @@ func authBindingsForInstallation(installationID int, bindings []*plugins.AuthBin
 			DisplayOrder:  binding.DisplayOrder,
 			AutoProvision: binding.AutoProvision,
 			DefaultLogin:  binding.DefaultLogin,
+			CallbackMode:  binding.CallbackMode,
 			CreatedAt:     binding.CreatedAt,
 			UpdatedAt:     binding.UpdatedAt,
 		})
@@ -1097,16 +1222,7 @@ func (h *PluginHandler) loadInstallationManifest(
 		return nil, errors.New("plugin installation is required")
 	}
 	if h.service != nil {
-		manifest, err := h.service.ManifestForInstallation(ctx, installation.ID)
-		if err == nil {
-			return manifest, nil
-		}
-		if errors.Is(err, plugins.ErrArchiveNotFound) {
-			return nil, plugins.ErrArchiveNotFound
-		}
-		if !errors.Is(err, plugins.ErrArchiveNotFound) {
-			return nil, err
-		}
+		return h.service.ReadInstalledManifest(ctx, installation)
 	}
 	manifest, err := loadPluginManifest(installation)
 	if err != nil && errors.Is(err, os.ErrNotExist) {

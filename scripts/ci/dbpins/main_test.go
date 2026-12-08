@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -36,10 +37,14 @@ func TestParseList(t *testing.T) {
 }
 
 func TestGoTestArgsAnchorsEveryName(t *testing.T) {
-	got := goTestArgs([]pin{{"./internal/a", "TestOne"}, {"./internal/b", "TestOne"}, {"./internal/a", "TestTwo"}})
+	pins := []pin{{"./internal/b", "TestOne"}, {"./internal/a", "TestOne"}, {"./internal/a", "TestTwo"}}
+	got := goTestArgs(pins, false)
 	want := []string{"test", "-count=1", "-json", "-run", "^(TestOne|TestTwo)$", "./internal/a", "./internal/b"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args = %q, want %q", got, want)
+	}
+	if got := goTestArgs(pins, true); !reflect.DeepEqual(got[len(got)-2:], []string{"./internal/b", "./internal/a"}) {
+		t.Fatalf("shared database package order changed: %q", got)
 	}
 }
 
@@ -135,6 +140,24 @@ func TestCheck(t *testing.T) {
 				event("run", "internal/b", "TestTwo", ""),
 			want: []string{"UNFINISHED ./internal/b TestTwo"},
 		},
+		{
+			name: "package failed outside tests (e.g. clone or TestMain failure)",
+			stream: event("run", "internal/a", "TestOne", "") +
+				event("pass", "internal/a", "TestOne", "") +
+				event("output", "internal/b", "", "dbpins: copy database failed\n") +
+				event("fail", "internal/b", "", ""),
+			want: []string{
+				"MISSING ./internal/b TestTwo",
+				"FAIL " + testModule + "/internal/b (package failed outside tests)",
+			},
+		},
+		{
+			name:   "package failed in TestMain teardown after tests passed",
+			stream: passing + event("fail", "internal/b", "", ""),
+			want: []string{
+				"FAIL " + testModule + "/internal/b (package failed outside tests)",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var passthrough strings.Builder
@@ -153,18 +176,31 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// The wrapper repoints a database variable only when it names the template,
-// however its host, port and options are spelled, and never passes its own
-// variables on.
+func TestSummarizeRunReportsNonExitWaitErrorsAlongsideMissingPins(t *testing.T) {
+	res := &results{tests: map[testKey]*testResult{}, failedPackages: map[string]bool{}}
+	pins := []pin{{"./internal/backup", "TestA"}}
+	_, problems := summarizeRun(res, pins, testModule, errors.New("signal: killed"))
+	want := []string{
+		"MISSING ./internal/backup TestA",
+		"go test: signal: killed",
+	}
+	if !reflect.DeepEqual(problems, want) {
+		t.Fatalf("problems = %q, want %q", problems, want)
+	}
+}
+
+// cloneEnv drops the wrapper's own variables and repoints a database variable
+// only when it names the template, however its host, port and options are
+// spelled.
 func TestCloneEnv(t *testing.T) {
 	const template = "postgres://u:p@localhost:5432/silo_test?sslmode=disable"
 	const clone = "postgres://u:p@localhost:5432/dbpins_x?sslmode=disable"
 	got := cloneEnv([]string{
+		cloneTemplateEnv + "=" + template,
+		cloneRunEnv + "=0123abcd",
 		"SILO_TEST_DATABASE_URL=" + template,
 		"SILO_SUBTITLE_STORAGE_TEST_DATABASE_URL=postgresql://u:p@127.0.0.1/other?dbname=silo_test",
 		"OTHER=" + template,
-		cloneTemplateEnv + "=" + template,
-		cloneRunEnv + "=abcd",
 	}, template, clone)
 	want := []string{
 		"SILO_TEST_DATABASE_URL=" + clone,

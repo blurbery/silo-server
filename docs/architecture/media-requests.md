@@ -112,7 +112,13 @@ Sonarr/Radarr plugin's terms, with the plugin's own anime overlay off, so the
 existing plugin follows the route without knowing about routing. Each target
 records the route that sent it. A server a route sends to cannot be deleted
 until the route stops using it, so deleting a server never silently reroutes
-titles, and it cannot be switched to the type the route's media type cannot use
+titles. An enabled server with queued or downloading targets cannot be deleted
+either, since it can still finish them. A disabled server is never asked about
+its targets again, and no plugin reports on a server whose installation is gone
+(after [rebinding](#without-a-router), which a delete runs first), so deleting
+either one fails its queued and downloading targets and settles their requests
+from what is left, leaving them retryable. A server also
+cannot be switched to the type the route's media type cannot use
 (Sonarr for movies, Radarr for series) or stop taking that media type. A chosen
 server that is disabled, not set up (no installation, or no key when its plugin
 needs one; see [Without a router](#without-a-router)), of the wrong type
@@ -305,6 +311,21 @@ plugin, including every one built before the flag existed, ignores the seasons
 and takes the whole series. The host reads the flag from the capability
 metadata stored at install, so checking it never launches the plugin.
 
+Season numbers are TMDB's, and download services number some series
+differently (often anime: one 24-episode TMDB season can be two 12-episode
+seasons on Sonarr). So the request also carries each requested season's TMDB
+first air date and episode count (`RequestDescriptor.season_details`), stored
+with the request when it is made (`media_requests.season_details`). A plugin
+matches the season as the first `episode_count` regular episodes, in airing
+order, that its service lists as airing on or after `first_air_date`. When
+fewer match, it uses the ones it finds; it falls back to the season number
+when the detail has no date or count, or when no episode matches. A season
+TMDB lists without an air date yet goes with neither. A request without
+routing facts (made while TMDB was unreachable, or before the facts were
+kept) gets its details when a routed submission reads TMDB for the facts.
+Other requests made before the details were kept carry none and are matched
+by number.
+
 A series in the library can be requested for the seasons it lacks (aired and
 incomplete, or not aired yet) when no download server takes series, in which
 case the library fulfills the request, or when every enabled download server
@@ -450,6 +471,14 @@ connection that exists but cannot be used (no API key, not bound to a plugin
 installation) is a setup problem instead: the submission retries with backoff
 and records the reason in `last_error`, so fixing the connection lets the
 request through.
+A connection records the plugin it belongs to in `plugin_id`, which a database
+trigger sets from the installation the row names whenever that changes.
+Uninstalling a plugin and installing it again gives it a new installation id,
+so a retryable plugin lifecycle hook, also run at startup, moves each
+connection whose installation is gone to the current installation of its own
+plugin. It never moves a connection, or its API key, to another plugin that
+offers the same capability. A connection with no recorded plugin stays unbound
+until an admin deletes it.
 A Retry of a request that delivered one quality is handled the same way, since
 the library cannot complete it. With no router to resend the failed tier, it
 backs off with the reason and then fails again.
@@ -639,7 +668,10 @@ written for the admin who fixes the submission: it can name a server or a
 routing rule, or pass on a plugin's own error text. A requester still sees the
 request's state and `outcome_reason`, and each target's quality, status and
 `download`. An admin sees every field, on those operations and on the
-`/api/v2/admin/requests` operations.
+`/api/v2/admin/requests` operations, except that an API key with scopes (the
+`admin:monitor:read` monitoring scope) reads the admin request list without
+any `last_error`, target `instance_name` or target `route_name`, and the
+request events without their `message`.
 
 On these profile routes, "admin" means the acting admin
 (`apimw.ActingAdmin`, see [api-contract.md](api-contract.md)): an admin account
@@ -664,18 +696,27 @@ request's status or outcome only when it changes, so neither a reconcile pass
 nor a second target repeats an entry. The queue shows a request with source
 `watchlist` as "via watchlist".
 
+A request keeps `poster_path` and `backdrop_path` only as TMDB image paths
+(one file name under the root, such as `/abc.jpg`). Create drops a value in any
+other shape, and the TMDB detail read fills it. Admin request reads add
+`poster_url`, a stable path to `getAdminRequestPoster`, which serves the TMDB
+poster through the server so a monitoring tool never loads TMDB itself. It reads
+the stored row only, so it answers while requests are turned off. See
+[admin request posters](../images-api.md#admin-request-posters).
+
 ## Who can request
 
 Whether an account may request, whether its requests need approval, and how
 many it may make resolve in layers: the account's own settings, then its
 access group's (`request_group_limits`), then the server-wide request
-settings. A layer set to inherit defers to the next; admins are never capped
-by a group. An account is blocked in one of two places only: requests turned
-off server-wide, or the requests switch on the account or its access group
-(`requests_allowed`). The older `blocked` limit and approval modes on an
-account are still honored when an API client writes them, but the migration
-that added group limits moved existing ones onto the account's switch and no
-editor offers them.
+settings. A layer set to inherit defers to the next. Admin accounts skip
+their group and are never capped by a quota from any layer, so their usage is
+not counted; approval and blocking still apply to them. An account is blocked
+in one of two places only: requests turned off server-wide, or the requests
+switch on the account or its access group (`requests_allowed`). The older
+`blocked` limit and approval modes on an account are still honored when an API
+client writes them, but the migration that added group limits moved existing
+ones onto the account's switch and no editor offers them.
 
 A household manager can also block one profile from requests while the account
 and its other profiles keep them (`requests_allowed` on the v2 profile, stored

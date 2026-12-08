@@ -1,22 +1,22 @@
 import { useCallback, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { leafUserData, type FileVersion, type ItemDetail } from "@/api/types";
-import type { PlayerSubtitleTrackSignature, PrePlaySubtitleSelection } from "@/player/types";
+import { buildFieldFilterHref } from "@/pages/catalogSearchParams";
+import type { PlayerSubtitleTrackSignature } from "@/player/types";
 import { useRedetectItemMarkers, useRefreshItemMetadata } from "@/hooks/queries/items";
 import { useAdminMarkerCapabilities } from "@/hooks/queries/admin/markers";
 import { useLibraryCapabilities } from "@/hooks/queries/admin/libraries";
 import { useSimilarItems } from "@/hooks/queries/recommendations";
-import { useDeleteSubtitlePreference, useSetSubtitlePreference } from "@/hooks/queries/subtitles";
-import { usePrePlayAudioSelection } from "./usePrePlayAudioSelection";
+import { usePrePlayAudioSelection, usePrePlaySubtitleSelection } from "./usePrePlayTrackSelection";
 import { useAuth } from "@/hooks/useAuth";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { useAmbientColor } from "@/hooks/useAmbientColor";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import CastCarousel from "@/components/CastCarousel";
 import MovieBoxSetRow from "@/components/boxsets/MovieBoxSetRow";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import { buildCrewGroups } from "@/components/castCrewGroups";
 import DownloadVersionPicker from "@/components/DownloadVersionPicker";
-import EditMetadataDialog from "@/components/EditMetadataDialog";
 import MediaLocations from "@/components/MediaLocations";
 import MatchItemDialog from "@/components/MatchItemDialog";
 import SplitItemDialog from "@/components/SplitItemDialog";
@@ -51,6 +51,7 @@ import { useQualityPreferenceState } from "@/hooks/queries/qualityPreference";
 import { useDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
 import { hasMachineTranslation } from "./components/machineTranslation";
 import { useT } from "@/i18n";
+import { ItemMetadataDialogLoader } from "@/components/admin/libraries/metadata/ItemMetadataDialogLoader";
 
 export default function MovieContent({
   item,
@@ -95,8 +96,6 @@ export default function MovieContent({
   const canRedetectMovieCredits =
     markerCapabilities.data?.redetect_markers === true &&
     markerCapabilities.data?.movie_credits === true;
-  const deleteSubtitlePreference = useDeleteSubtitlePreference();
-  const setSubtitlePreference = useSetSubtitlePreference();
   const scopedItem = useMemo(
     () => (libraryId === undefined ? item : { ...item, library_id: libraryId }),
     [item, libraryId],
@@ -151,28 +150,21 @@ export default function MovieContent({
     selectedVersion,
   );
   const clearAudioSelection = audioSelection.clear;
-  const [subtitleSelectionMode, setSubtitleSelectionMode] = useState<"auto" | "off" | "explicit">(
-    "auto",
+  const subtitleSelection = usePrePlaySubtitleSelection(
+    item.content_id,
+    item.content_id,
+    selectedVersion?.file_id,
   );
-  const [explicitSubtitleSelection, setExplicitSubtitleSelection] =
-    useState<PrePlaySubtitleSelection | null>(null);
+  const clearSubtitleSelection = subtitleSelection.clear;
 
   // Reset selection when navigating to a different movie (adjust state during render).
   const [prevContentId, setPrevContentId] = useState(item.content_id);
-  const [prevSelectedFileId, setPrevSelectedFileId] = useState(selectedVersion?.file_id);
   if (prevContentId !== item.content_id) {
     setPrevContentId(item.content_id);
     setManualSelectedFileId(null);
     setSelectedEditionKey(undefined);
-    setSubtitleSelectionMode("auto");
-    setExplicitSubtitleSelection(null);
   } else if (selectedEditionKey === undefined && qualitySettled && defaultSelectedVersion) {
     setSelectedEditionKey(defaultSelectedVersion.edition_key ?? "");
-  }
-  if (prevSelectedFileId !== selectedVersion?.file_id) {
-    setPrevSelectedFileId(selectedVersion?.file_id);
-    setSubtitleSelectionMode("auto");
-    setExplicitSubtitleSelection(null);
   }
   const handleSelectVersion = useCallback(
     (version: FileVersion | null) => {
@@ -180,10 +172,9 @@ export default function MovieContent({
       if (version) setSelectedEditionKey(version.edition_key ?? "");
       // Track indexes belong to a file, so another version starts from Auto.
       clearAudioSelection();
-      setSubtitleSelectionMode("auto");
-      setExplicitSubtitleSelection(null);
+      clearSubtitleSelection();
     },
-    [clearAudioSelection],
+    [clearAudioSelection, clearSubtitleSelection],
   );
 
   const handleSelectEdition = useCallback(
@@ -201,34 +192,6 @@ export default function MovieContent({
     () => selectedStartVersion(selectedVersion, item.playback_variants, qualityPreference),
     [selectedVersion, item.playback_variants, qualityPreference],
   );
-
-  const handleSelectSubtitle = (selection: PrePlaySubtitleSelection) => {
-    setSubtitleSelectionMode("explicit");
-    setExplicitSubtitleSelection(selection);
-    // Persist as this movie's override so the choice sticks across visits,
-    // exactly like a manual in-player selection.
-    setSubtitlePreference.mutate({
-      prefId: item.content_id,
-      selection,
-    });
-  };
-
-  const handleSelectSubtitleOff = () => {
-    setSubtitleSelectionMode("off");
-    setExplicitSubtitleSelection(null);
-    setSubtitlePreference.mutate({
-      prefId: item.content_id,
-      selection: null,
-    });
-  };
-
-  const handleResetSubtitleSelection = () => {
-    setSubtitleSelectionMode("auto");
-    setExplicitSubtitleSelection(null);
-    // "Auto" also clears the persisted override saved by a manual in-player
-    // selection, so profile-level auto selection applies to this movie again.
-    deleteSubtitlePreference.mutate(item.content_id);
-  };
 
   const primaryAction = resolveLeafPrimaryAction(item, t("web.detail.actions.play"));
   const watchTogether = useDetailWatchTogether({
@@ -281,6 +244,11 @@ export default function MovieContent({
           topNav={<PageBack />}
           context={t("web.detail.hero.typeMovie")}
           studioLabel={firstStudio}
+          studioHref={
+            firstStudio
+              ? buildFieldFilterHref("studio", firstStudio, { libraryId, mediaType: "movie" })
+              : undefined
+          }
           backdropUrl={item.backdrop_url}
           backdropThumbhash={item.backdrop_thumbhash}
           posterUrl={item.poster_url}
@@ -313,6 +281,7 @@ export default function MovieContent({
             <MediaUserActionBar
               item={item}
               contentId={item.content_id}
+              reportKind="movie"
               watchTogether={watchTogether.menu}
               playHref={item.versions.length > 0 ? `/watch/${item.content_id}` : undefined}
               playLabel={primaryAction.label}
@@ -384,11 +353,11 @@ export default function MovieContent({
               explicitAudioTrackIndex={audioSelection.explicitIndex}
               onSelectAudioTrack={audioSelection.select}
               onResetAudioSelection={audioSelection.reset}
-              prePlaySubtitleMode={subtitleSelectionMode}
-              explicitSubtitleSelection={explicitSubtitleSelection}
-              onSelectSubtitle={handleSelectSubtitle}
-              onSelectSubtitleOff={handleSelectSubtitleOff}
-              onResetSubtitleSelection={handleResetSubtitleSelection}
+              prePlaySubtitleMode={subtitleSelection.mode}
+              explicitSubtitleSelection={subtitleSelection.explicitSelection}
+              onSelectSubtitle={subtitleSelection.select}
+              onSelectSubtitleOff={subtitleSelection.selectOff}
+              onResetSubtitleSelection={subtitleSelection.reset}
               preferredSubtitleLanguage={item.effective_subtitle_language}
               preferredSubtitleTrackSignature={preferredSubtitleTrackSignature}
               subtitleMode={item.effective_subtitle_mode as "off" | "auto" | "always" | undefined}
@@ -399,8 +368,8 @@ export default function MovieContent({
       }
       overlays={
         <>
-          {canCurateMetadata && (
-            <EditMetadataDialog item={item} open={editOpen} onOpenChange={setEditOpen} />
+          {canCurateMetadata && editOpen && (
+            <ItemMetadataDialogLoader item={item} onClose={() => setEditOpen(false)} />
           )}
           {canCurateMetadata && (
             <MatchItemDialog
@@ -455,6 +424,8 @@ export default function MovieContent({
       {item.videos && item.videos.length > 0 && <TrailersSection videos={item.videos} />}
 
       <MovieBoxSetRow contentId={item.content_id} libraryId={libraryId} />
+
+      <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 
       {/* More Like This */}
       {similarLoading ? (

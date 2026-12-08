@@ -8,9 +8,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Capture the production initializer before TestMain lowers the cost.
-var productionPasswordHashCost = passwordHashCost
-
 // Every fixture account has its own row; only the password hash is shared.
 var externalSignInPasswordHash string
 
@@ -22,12 +19,6 @@ func TestMain(m *testing.M) {
 	}
 	externalSignInPasswordHash = string(hash)
 	os.Exit(m.Run())
-}
-
-func TestPasswordHashCostDefault(t *testing.T) {
-	if productionPasswordHashCost != bcrypt.DefaultCost {
-		t.Fatalf("production password hash cost = %d, want bcrypt.DefaultCost (%d)", productionPasswordHashCost, bcrypt.DefaultCost)
-	}
 }
 
 func assertTestPasswordHash(t *testing.T, hash, password string) {

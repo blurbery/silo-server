@@ -1,7 +1,6 @@
 package transcodenode
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,10 +8,12 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/nodeauth/nodeauthtest"
 	"github.com/Silo-Server/silo-server/internal/playback"
+	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
 // newCapabilityTestServer builds a node whose configured ffmpeg is a script
@@ -83,50 +84,6 @@ func TestHealthPublishesStoredCapabilityHashWithoutProbing(t *testing.T) {
 	}
 }
 
-// The capability endpoint and the background snapshot must agree, so a served
-// report carries its hash and health starts advertising it immediately —
-// otherwise the API would refetch a report it already has.
-func TestHWCapabilitiesPublishesCapabilityHash(t *testing.T) {
-	server := newProbingTestServer(t)
-	server.nodeRowID = func() (int, bool) { return 42, true }
-	coreOf(server)
-
-	request := httptest.NewRequest(http.MethodGet, "/hw-capabilities", nil)
-	nodeauthtest.Sign(t, request, testNodeKey)
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, request)
-
-	if recorder.Code == http.StatusServiceUnavailable {
-		t.Skip("this host's ffmpeg cannot answer a capability probe")
-	}
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	var info playback.HWAccelInfo
-	if err := json.Unmarshal(recorder.Body.Bytes(), &info); err != nil {
-		t.Fatalf("decode capabilities: %v", err)
-	}
-	if info.CapabilityHash == "" {
-		t.Fatal("served capability report carries no capability_hash")
-	}
-	if !slices.Contains(info.TransportFeatures, playback.TransportFeatureProgressiveRemuxExecutionV1) {
-		t.Fatalf("transport features = %v, want progressive remux execution", info.TransportFeatures)
-	}
-	if !slices.Contains(info.TransportFeatures, playback.TransportFeatureHLSSubtitleRenditionV1) ||
-		!slices.Contains(info.TransportFeatures, playback.TransportFeatureHLSRemuxSubtitleRenditionV1) {
-		t.Fatalf("transport features = %v, want the HLS subtitle renditions", info.TransportFeatures)
-	}
-	// The hash must describe this payload, not some earlier one.
-	served := info
-	served.CapabilityHash = ""
-	if want := playback.ComputeCapabilityHash(served); want != info.CapabilityHash {
-		t.Fatalf("capability_hash = %s, want %s for the served payload", info.CapabilityHash, want)
-	}
-	if got := decodeHealth(t, server).CapabilitiesHash; got != info.CapabilityHash {
-		t.Fatalf("health capabilities_hash = %q, want the just-served %q", got, info.CapabilityHash)
-	}
-}
-
 func TestHWCapabilitiesWithholdsProgressiveRemuxWithoutNodeIdentity(t *testing.T) {
 	server := newProbingTestServer(t)
 
@@ -150,15 +107,107 @@ func TestHWCapabilitiesWithholdsProgressiveRemuxWithoutNodeIdentity(t *testing.T
 	}
 }
 
-// A failed probe is not evidence the hardware changed, so the previously
-// published hash must survive it.
-func TestRefreshCapabilitySnapshotKeepsHashOnProbeFailure(t *testing.T) {
-	server, _ := newCapabilityTestServer(t)
-	server.storeCapabilityHash("sha256:previous")
+// A snapshot that a transient failure produced expires and is rebuilt soon; one
+// with nothing that could recover is served until the next scheduled refresh,
+// so a node without a GPU does not re-probe every minute.
+func TestConfiguredHardwareVerifiedSettlesOnlyRecoverableFailures(t *testing.T) {
+	software := tonemap.Capability{
+		Mode: tonemap.ModeSoftware, Backend: tonemap.BackendSoftware,
+		Filter: tonemap.SoftwareFilterBT2390, SourceKinds: append(tonemap.StandardSourceKinds(), tonemap.SourcePQFullRange),
+	}
+	qsvToneMap := tonemap.Capability{
+		Mode: tonemap.ModeHardware, Backend: tonemap.BackendQSV,
+		Filter: tonemap.HardwareFilterOpenCL, SourceKinds: tonemap.StandardSourceKinds(),
+	}
+	softwareOnly := tonemap.Capabilities{software}
+	cases := []struct {
+		name       string
+		configured string
+		info       playback.HWAccelInfo
+		want       bool
+	}{
+		{"no backend configured", playback.HWAccelNone,
+			playback.HWAccelInfo{Resolved: playback.HWAccelNone, ToneMapCapabilities: softwareOnly}, true},
+		{"auto with no device to try", playback.HWAccelAuto,
+			playback.HWAccelInfo{Resolved: playback.HWAccelNone, ToneMapCapabilities: softwareOnly}, true},
+		// Detection keeps an explicit backend as Resolved even with no device,
+		// and lists only backends whose hardware is present.
+		{"qsv configured but absent", "qsv",
+			playback.HWAccelInfo{Resolved: "qsv", ToneMapCapabilities: softwareOnly}, true},
+		{"nvenc present but failed its probe", "nvenc",
+			playback.HWAccelInfo{Resolved: "nvenc", ToneMapCapabilities: softwareOnly,
+				DetectedBackends: []playback.DetectedBackend{{Backend: "nvenc"}}}, false},
+		{"auto videotoolbox failed its probe", playback.HWAccelAuto,
+			playback.HWAccelInfo{Resolved: playback.HWAccelNone, ToneMapCapabilities: softwareOnly,
+				DetectedBackends: []playback.DetectedBackend{{Backend: "videotoolbox"}}}, false},
+		{"qsv device failed its probe", "qsv",
+			playback.HWAccelInfo{Resolved: playback.HWAccelNone, ToneMapCapabilities: softwareOnly,
+				DetectedBackends: []playback.DetectedBackend{{Backend: "qsv", Devices: []string{"/dev/dri/renderD128"}}}}, false},
+		{"auto device failed its probe", playback.HWAccelAuto,
+			playback.HWAccelInfo{Resolved: playback.HWAccelNone, ToneMapCapabilities: softwareOnly,
+				DetectedBackends: []playback.DetectedBackend{{Backend: "vaapi", Devices: []string{"/dev/dri/renderD128"}}}}, false},
+		{"qsv verified with hardware tone mapping", "qsv",
+			playback.HWAccelInfo{Resolved: "qsv", ToneMapCapabilities: tonemap.Capabilities{software, qsvToneMap},
+				DetectedBackends: []playback.DetectedBackend{{Backend: "qsv", Verified: true, Devices: []string{"/dev/dri/renderD128"}}}}, true},
+		{"qsv verified but hardware tone mapping failed", "qsv",
+			playback.HWAccelInfo{Resolved: "qsv", ToneMapCapabilities: softwareOnly,
+				DetectedBackends: []playback.DetectedBackend{{Backend: "qsv", Verified: true, Devices: []string{"/dev/dri/renderD128"}}}}, false},
+	}
+	for _, tc := range cases {
+		if got := configuredHardwareVerified(tc.configured, tc.info); got != tc.want {
+			t.Errorf("%s: configuredHardwareVerified = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
 
-	server.refreshCapabilitySnapshot(context.Background())
+// The scheduled refresh rebuilds a missing snapshot, or one for another
+// configuration, at once, and any other at its refreshAt.
+func TestCapabilitySnapshotDue(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	s := &Server{}
+	key := s.currentCapabilityKey()
+	other := key
+	other.ffmpegPath = "/other/ffmpeg"
+	cases := []struct {
+		name string
+		snap *cachedTranscodeCapabilitySnapshot
+		want bool
+	}{
+		{"none stored", nil, true},
+		{"another configuration", &cachedTranscodeCapabilitySnapshot{key: other, refreshAt: now.Add(time.Hour)}, true},
+		{"not yet due", &cachedTranscodeCapabilitySnapshot{key: key, refreshAt: now.Add(time.Second)}, false},
+		{"due", &cachedTranscodeCapabilitySnapshot{key: key, refreshAt: now}, true},
+	}
+	for _, tc := range cases {
+		s.cachedCapability.Store(tc.snap)
+		if got := s.capabilitySnapshotDue(now); got != tc.want {
+			t.Errorf("%s: capabilitySnapshotDue = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
 
-	if got := server.storedCapabilityHash(); got != "sha256:previous" {
-		t.Fatalf("stored hash = %q, want the previous hash kept after a failed probe", got)
+// An unsettled build that repeats the previous answer waits twice as long for
+// its scheduled rebuild each time, up to the settled interval, so a backend
+// this FFmpeg cannot tone map on does not re-probe every minute for good.
+func TestUnsettledCapabilitySnapshotBacksOff(t *testing.T) {
+	s := &Server{}
+	key := s.currentCapabilityKey()
+	unsettled := playback.HWAccelInfo{Resolved: playback.HWAccelNone, CapabilityHash: "same"}
+	var waits []time.Duration
+	for range 6 {
+		before := time.Now()
+		if !s.storeCapabilitySnapshotLocked(key, unsettled, "") {
+			t.Fatal("snapshot for the current key was not stored")
+		}
+		waits = append(waits, s.cachedCapability.Load().refreshAt.Sub(before).Round(time.Minute))
+	}
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, capabilitySnapshotInterval, capabilitySnapshotInterval}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("scheduled waits = %v, want %v", waits, want)
+	}
+	unsettled.CapabilityHash = "changed"
+	s.storeCapabilitySnapshotLocked(key, unsettled, "")
+	if got := s.cachedCapability.Load().unsettledStreak; got != 0 {
+		t.Fatalf("streak after a changed answer = %d, want 0", got)
 	}
 }

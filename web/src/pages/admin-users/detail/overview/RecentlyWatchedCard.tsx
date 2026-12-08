@@ -1,23 +1,15 @@
 import { Link } from "react-router";
 
 import type { AdminUser } from "@/api/types";
-import type { AdminUserPlay } from "@/api/v2/adminUserActivity";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAdminUserWatchHistory } from "@/hooks/queries/admin/userActivity";
-import { useT, type Translate } from "@/i18n";
+import { useT } from "@/i18n";
 
-import { episodeCode, formatDayTime, formatPlayMethod, watchedFraction } from "../format";
+import { formatDayTime, formatPlayMethod, watchedFraction } from "../format";
 import { userDetailTabSearch } from "../userDetailTabs";
 import { DetailCard, ListRow } from "../ui";
-
-function playTitle(t: Translate, play: AdminUserPlay): string {
-  if (play.series_title) {
-    const code = episodeCode(play.season_number, play.episode_number);
-    return code ? `${play.series_title} · ${code}` : play.series_title;
-  }
-  return play.media_title || t("web.admin.users.detail.common.unknownTitle");
-}
+import { playRowTitle } from "./playRowTitle";
 
 /** The account's last four finished plays in the past 30 days. */
 export function RecentlyWatchedCard({ user }: { user: AdminUser }) {
@@ -58,13 +50,13 @@ export function RecentlyWatchedCard({ user }: { user: AdminUser }) {
             ? t("web.admin.users.detail.overview.recent.finished")
             : t("web.admin.users.detail.common.percent", {
                 percent: Math.round(
-                  watchedFraction(play.watched_seconds, play.duration_seconds, false) * 100,
+                  watchedFraction(play.end_position_seconds, play.duration_seconds, false) * 100,
                 ),
               });
           return (
             <ListRow
               key={play.session_id}
-              title={playTitle(t, play)}
+              {...playRowTitle(t, play)}
               meta={[play.profile_name, formatPlayMethod(play.play_method), progress]
                 .filter(Boolean)
                 .join(" · ")}

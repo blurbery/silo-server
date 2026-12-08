@@ -44,6 +44,7 @@ func wireBackupRestore(deps Dependencies, admin *handlers.AdminHandler, librarie
 		targets.ApplySettings = func(ctx context.Context, tx pgx.Tx, values map[string]string, check func(map[string]string) error) ([]string, func(context.Context), error) {
 			return applyRestoredSettings(ctx, tx, admin, rateLimits, values, check)
 		}
+		targets.EnvironmentValue = admin.EnvironmentSetting
 	}
 	if pluginHandler != nil {
 		targets.Plugins = pluginHandler
@@ -59,6 +60,9 @@ func wireBackupRestore(deps Dependencies, admin *handlers.AdminHandler, librarie
 	}
 	if tracker := catalog.NewArtworkRevisionTracker(deps.DB); tracker != nil {
 		targets.TrackArtwork = tracker.TrackArtworkRevision
+	}
+	if deps.DB != nil {
+		targets.ReserveArtwork = catalog.ReserveArtworkInTx
 	}
 	if collections != nil {
 		targets.CheckCollection = collections.CheckRestoredCollection

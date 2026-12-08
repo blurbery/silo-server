@@ -22,6 +22,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/downloadstorage"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
+	"github.com/Silo-Server/silo-server/internal/nodepool"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
@@ -45,6 +46,13 @@ var (
 	ErrRelayReadIdle    = errors.New("remote download artifact read stalled")
 	// ErrProgressUnsupported means the node predates the progress endpoint.
 	ErrProgressUnsupported = errors.New("remote download prepare progress unsupported")
+	// ErrNodeAtCapacity is a node that refused the preparation at its own
+	// job cap (nodepool.RefusalAtCapacity). It started nothing.
+	ErrNodeAtCapacity = errors.New("remote download prepare: node is at its job limit")
+	// ErrNodeStorageFull is a node that refused the preparation at the
+	// prepared-download budget it declares (nodepool.RefusalStorageFull). It
+	// started nothing.
+	ErrNodeStorageFull = errors.New("remote download prepare: node's prepared-download directory is at its budget")
 )
 
 func newHTTPClient(responseHeaderTimeout time.Duration) *http.Client {
@@ -83,6 +91,9 @@ type Request struct {
 	SourceVideoCodec           string                 `json:"source_video_codec,omitempty"`
 	SourceVideoProfile         string                 `json:"source_video_profile,omitempty"`
 	SourceVideoBitDepth        int                    `json:"source_video_bit_depth,omitempty"`
+	SourceVideoProgressive     bool                   `json:"source_video_progressive,omitempty"`
+	SourceVideoWidth           int                    `json:"source_video_width,omitempty"`
+	SourceVideoHeight          int                    `json:"source_video_height,omitempty"`
 	SoftwareVideoDecode        bool                   `json:"software_video_decode,omitempty"`
 	ToneMapPolicy              tonemap.Policy         `json:"tone_map_policy,omitempty"`
 	ToneMapMode                tonemap.Mode           `json:"tone_map_mode,omitempty"`
@@ -237,6 +248,20 @@ func (r Request) PreparedTracksRequested() bool {
 	return r.TrackRecipeVersion != "" || r.PreparedTracks != nil
 }
 
+// JobKind classes the preparation by the work it does, the way the node runs
+// it. An audio-only preparation maps no video, whatever its video target, and a
+// prepared track layout encodes every audio track it cannot copy, whatever the
+// top-level audio target says. The API server reserves under this kind and the
+// node counts it, so the two must agree.
+func (r Request) JobKind() nodepool.JobKind {
+	transcodeVideo := !r.AudioOnly && !strings.EqualFold(strings.TrimSpace(r.TargetCodecVideo), "copy")
+	transcodeAudio := playback.TranscodesAudio(r.TargetCodecAudio)
+	if r.PreparedTracks != nil {
+		transcodeAudio = !r.PreparedTracks.AllAudioCopied()
+	}
+	return nodepool.StreamJobKind(transcodeVideo, transcodeAudio)
+}
+
 // ValidPreparedTracks reports whether a requested layout is complete and uses
 // the stream-layout version this build executes.
 func (r Request) ValidPreparedTracks() bool {
@@ -267,6 +292,13 @@ func (r Request) ExecutionFingerprint() string {
 	r.SourceGrant = ""
 	r.LogSessionID = ""
 	r.SourceFrameRate = 0
+	// The progressive flag only lets VAAPI and QSV skip deinterlace_vaapi.
+	// Leaving it out keeps the keys of artifacts prepared before it existed.
+	r.SourceVideoProgressive = false
+	// The source size only fixes NVENC output when the decoder changes
+	// frames mid-stream, and the media file already identifies the source.
+	r.SourceVideoWidth = 0
+	r.SourceVideoHeight = 0
 	data, err := json.Marshal(r)
 	if err != nil {
 		return ""
@@ -284,6 +316,9 @@ func NewRequest(artifactID string, opts playback.TranscodeOpts) Request {
 		SourceVideoCodec:           opts.SourceVideoCodec,
 		SourceVideoProfile:         opts.SourceVideoProfile,
 		SourceVideoBitDepth:        opts.SourceVideoBitDepth,
+		SourceVideoProgressive:     opts.SourceVideoProgressive,
+		SourceVideoWidth:           opts.SourceVideoWidth,
+		SourceVideoHeight:          opts.SourceVideoHeight,
 		SoftwareVideoDecode:        opts.SoftwareVideoDecode,
 		ToneMapPolicy:              opts.ToneMapPolicy,
 		ToneMapMode:                opts.ToneMapMode,
@@ -326,6 +361,9 @@ func (r Request) TranscodeOpts(ffmpegPath, hwAccel, hwDevice string, sink playba
 		SourceVideoCodec:           r.SourceVideoCodec,
 		SourceVideoProfile:         r.SourceVideoProfile,
 		SourceVideoBitDepth:        r.SourceVideoBitDepth,
+		SourceVideoProgressive:     r.SourceVideoProgressive,
+		SourceVideoWidth:           r.SourceVideoWidth,
+		SourceVideoHeight:          r.SourceVideoHeight,
 		SoftwareVideoDecode:        r.SoftwareVideoDecode,
 		ToneMapPolicy:              r.ToneMapPolicy,
 		ToneMapMode:                r.ToneMapMode,
@@ -405,6 +443,14 @@ func (p HTTPPreparer) Prepare(ctx context.Context, nodeURL string, keys nodeauth
 	// once the node starts its small JSON result body, each read must make progress.
 	resp.Body = newIdleReadCloser(resp.Body, p.readIdleTimeout(), cancel)
 	defer func() { _ = resp.Body.Close() }()
+	if nodepool.RefusedAtCapacity(resp) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return Result{}, ErrNodeAtCapacity
+	}
+	if nodepool.RefusedStorageFull(resp) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return Result{}, ErrNodeStorageFull
+	}
 	return decodeResult(resp, "remote download prepare")
 }
 

@@ -35,7 +35,6 @@ ENV GONOSUMDB=github.com/Silo-Server/*
 RUN apt-get update && apt-get install -y --no-install-recommends libvips-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY go.mod go.sum ./
-COPY internal/compat/zishang520-webtransport-go/ internal/compat/zishang520-webtransport-go/
 RUN go mod download
 COPY internal/ internal/
 COPY migrations/ migrations/
@@ -56,6 +55,31 @@ RUN --network=none go build \
     -ldflags "-X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
     -o /silo ./cmd/silo/
 
+# The macOS transcode node (darwin/arm64), cross-compiled on the build host.
+# The silo_node tag leaves out libvips and the web app, so it needs no cgo and
+# links only system frameworks; the Go linker signs it ad hoc. A Mac copies it
+# out of the image so it matches this server (docs/architecture/transcode-nodes.md).
+FROM --platform=$BUILDPLATFORM golang:1.27 AS node_darwin
+ENV GOPROXY=https://proxy.golang.org,direct
+ENV GOPRIVATE=github.com/Silo-Server/*
+ENV GONOSUMDB=github.com/Silo-Server/*
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY internal/ internal/
+COPY migrations/ migrations/
+COPY contracts/ contracts/
+COPY cmd/ cmd/
+COPY web/embed.go web/embed_node.go web/
+RUN --network=none CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags silo_node -trimpath -o /dev/null ./cmd/silo/
+ARG BUILD_REVISION
+ARG BUILD_DIRTY=false
+ARG BUILD_NUMBER
+ARG BUILD_DATE
+RUN --network=none CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags silo_node -trimpath \
+    -ldflags "-s -w -X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
+    -o /silo-darwin-arm64 ./cmd/silo/
+
 # Stage 3: Runtime
 # CI rebuilds this stage without the layer cache (no-cache-filters: runtime in
 # trusted-linux-build.yml) so every image picks up Debian security updates; the
@@ -72,30 +96,58 @@ ARG INTEL_NEO_VERSION=26.18.38308.1
 # IGC 1.x compiler, which install alongside the current ones.
 ARG INTEL_IGC_LEGACY_VERSION=1.0.17537.24
 ARG INTEL_NEO_LEGACY_VERSION=24.35.30872.36
-ARG JELLYFIN_FFMPEG_VERSION=8.1.3-1
+ARG SILO_FFMPEG_VERSION=8.1.3-silo3
+ARG SILO_FFMPEG_SHA256_AMD64=ecc6556fb91327505f0df8ce7ec18f830d2444299c7aa7d6bfd7952fe5f86217
+ARG SILO_FFMPEG_SHA256_ARM64=2e6b8725b68cb2f7986d2765096d79aa0b7ede601ecd7323000dc2789a8029b1
 # SHA-256 of the PGDG signing key file (primary key B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8).
 # The key comes from the same host as the packages, so pin it here.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 # Backups run pg_dump and pg_restore on the API server (internal/backup), and
 # pg_dump must be at least the database server's major version, so the
 # PostgreSQL 18 client comes from the PostgreSQL apt repository, as the
-# omnibus image's server does.
-RUN apt-get update && \
+# omnibus image's server does. Debian non-free supplies intel-media-va-driver-non-free
+# on amd64 for full Intel VAAPI/QSV HuC support alongside Silo FFmpeg.
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
     apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg && \
-    curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key \
-      | gpg --dearmor -o /usr/share/keyrings/jellyfin.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/jellyfin.gpg arch=${TARGETARCH}] https://repo.jellyfin.org/debian trixie main" \
-      > /etc/apt/sources.list.d/jellyfin.list && \
+    apt-get install -y --no-install-recommends ca-certificates curl && \
     install -d /etc/apt/keyrings && \
     curl -fsSL --retry 5 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://apt.postgresql.org/pub/repos/apt/ACCC4CF8.asc && \
     echo "${PGDG_KEY_SHA256}  /etc/apt/keyrings/pgdg.asc" | sha256sum -c - && \
     echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc arch=${TARGETARCH}] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
       > /etc/apt/sources.list.d/pgdg.list && \
     apt-get update && \
-    apt-get install -y --no-install-recommends "jellyfin-ffmpeg8=${JELLYFIN_FFMPEG_VERSION}-trixie" git libvips42 fonts-noto-core fonts-noto-cjk \
-      postgresql-client-18 && \
-    apt-get purge -y gnupg && apt-get autoremove -y && \
+    apt-get install -y --no-install-recommends \
+      git libvips42 fonts-noto-core fonts-noto-cjk postgresql-client-18 \
+      libass9 libbluray2 libchromaprint1 libdav1d7 libdrm2 \
+      libfontconfig1 libfreetype6 libfribidi0 libgmp10 \
+      libgnutls30t64 libharfbuzz0b libmp3lame0 libopenmpt0t64 \
+      libopus0 libshaderc1 libsvtav1enc2 libtheora0 libva2 libva-drm2 \
+      libvorbis0a libvorbisenc2 libvpx9 libvulkan1 libwebp7 libwebpmux3 \
+      libx264-164 libx265-215 libxml2 libzimg2 libzvbi0t64 \
+      ocl-icd-libopencl1 mesa-va-drivers && \
+    if [ "${TARGETARCH}" = "amd64" ]; then \
+      apt-get install -y --no-install-recommends libvpl2 libmfx-gen1.2 intel-media-va-driver-non-free; \
+    fi && \
+    case "${TARGETARCH}" in \
+      amd64) SILO_FFMPEG_SHA256="${SILO_FFMPEG_SHA256_AMD64}" ;; \
+      arm64) SILO_FFMPEG_SHA256="${SILO_FFMPEG_SHA256_ARM64}" ;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL --retry 5 --retry-all-errors \
+      -o /tmp/silo-ffmpeg.tar.gz \
+      "https://github.com/Silo-Server/silo-ffmpeg/releases/download/v${SILO_FFMPEG_VERSION}/silo-ffmpeg-${SILO_FFMPEG_VERSION}-linux-${TARGETARCH}.tar.gz" && \
+    echo "${SILO_FFMPEG_SHA256}  /tmp/silo-ffmpeg.tar.gz" | sha256sum -c - && \
+    tar -C /opt -xzf /tmp/silo-ffmpeg.tar.gz && \
+    rm -f /tmp/silo-ffmpeg.tar.gz && \
+    if [ -d /opt/silo-ffmpeg/lib ]; then \
+      echo "/opt/silo-ffmpeg/lib" > /etc/ld.so.conf.d/silo-ffmpeg.conf && \
+      ldconfig; \
+    fi && \
+    ln -sf /opt/silo-ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg && \
+    ln -sf /opt/silo-ffmpeg/bin/ffprobe /usr/local/bin/ffprobe && \
+    ! ldd /opt/silo-ffmpeg/bin/ffmpeg | grep -q "not found" && \
+    ! ldd /opt/silo-ffmpeg/bin/ffprobe | grep -q "not found" && \
     rm -rf /var/lib/apt/lists/*
 # Explicit modern-runtime image option for isolated Intel Flex/DG2 devices.
 # The default preserves Media SDK for older supported Intel graphics.
@@ -103,10 +155,9 @@ ARG INTEL_QSV_RUNTIME=auto
 COPY scripts/configure-intel-qsv-runtime.sh /tmp/configure-intel-qsv-runtime.sh
 RUN sh /tmp/configure-intel-qsv-runtime.sh "${INTEL_QSV_RUNTIME}" "${TARGETARCH}" && \
     rm /tmp/configure-intel-qsv-runtime.sh
-# Debian's Intel OpenCL runtime lags the media hardware supported by the
-# Jellyfin FFmpeg build. Match Jellyfin's container packaging on amd64, legacy
-# runtime included, so QSV tone mapping can use the quality-preserving OpenCL
-# path on every Intel generation the media driver supports. Other architectures
+# Debian's Intel OpenCL runtime lags newer Intel media hardware. Install the
+# current NEO + legacy1 runtimes on amd64 so QSV/VAAPI OpenCL tone mapping
+# works across Gen8-Gen11 and Gen12+/Arc/Flex/Arrow Lake. Other architectures
 # retain software tone mapping unless their own hardware executor probes clean.
 RUN if [ "${TARGETARCH}" = "amd64" ]; then \
       runtime_dir="$(mktemp -d)" && \
@@ -134,7 +185,9 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 ENV NODE_OPTIONS=--use-openssl-ca
 LABEL io.silo.intel-qsv-runtime="${INTEL_QSV_RUNTIME}"
 COPY --from=build /silo /usr/local/bin/silo
-EXPOSE 8080 8096 13378
+# Not run here: a Mac copies it out to run a transcode node with VideoToolbox.
+COPY --from=node_darwin /silo-darwin-arm64 /usr/share/silo/nodes/silo-darwin-arm64
+EXPOSE 8080 8096 13378 8094/udp
 # Silo runs database migrations before its HTTP listener starts, and an
 # upgrade on a large library can migrate for many minutes. The start period
 # covers the default 20-minute migration budget (SILO_MIGRATE_TIMEOUT) so a

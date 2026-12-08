@@ -1,3 +1,4 @@
+import type { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import {
   Captions,
@@ -34,6 +35,7 @@ import {
 
 interface SubtitleMenuProps {
   tracks: PlayerSubtitleInfo[];
+  activeDynamicRange?: SubtitleDynamicRange;
   activeIndex: number | null;
   onSelect: (index: number | null) => void;
   delayMs: number;
@@ -68,6 +70,7 @@ function formatDelay(ms: number): string {
 
 export function SubtitleMenu({
   tracks,
+  activeDynamicRange,
   activeIndex,
   onSelect,
   delayMs,
@@ -201,12 +204,6 @@ export function SubtitleMenu({
     [onSelect],
   );
 
-  const handleBlur = useCallback((e: React.FocusEvent) => {
-    if (!menuRef.current?.contains(e.relatedTarget as Node)) {
-      setOpen(false);
-    }
-  }, []);
-
   // A modal dialog hands focus back to whatever held it when it opened. A
   // pointer press leaves focus on the menu item, which closing the menu removes,
   // so focus moves to the subtitles button first.
@@ -225,13 +222,14 @@ export function SubtitleMenu({
   const valueLabel = activeTrack
     ? getLanguageName(activeTrack.language)
     : t("web.subtitles.menu.off");
-  const canTranslate =
-    canAddSubtitles &&
-    ((aiEnabled && tracks.some(isTranslatableSource)) ||
-      (aiTranscribeEnabled && (audioTracks?.length ?? 0) > 0));
+  // The AI dialog translates a subtitle track when it can, and otherwise only
+  // generates subtitles from the audio; the menu item names which it will do.
+  const canTranslateTrack = aiEnabled && tracks.some(isTranslatableSource);
+  const canTranscribe = aiTranscribeEnabled && (audioTracks?.length ?? 0) > 0;
+  const canUseAi = canAddSubtitles && (canTranslateTrack || canTranscribe);
 
   return (
-    <div ref={menuRef} className="relative" onBlur={handleBlur}>
+    <div ref={menuRef} className="relative">
       <button
         ref={triggerRef}
         type="button"
@@ -392,7 +390,7 @@ export function SubtitleMenu({
                 {t("web.subtitles.menu.addSubtitles")}
               </button>
             )}
-            {canTranslate && (
+            {canUseAi && (
               <button
                 role="menuitem"
                 type="button"
@@ -402,7 +400,9 @@ export function SubtitleMenu({
                 <span aria-hidden="true" className="hud-item-icon">
                   <Languages />
                 </span>
-                {t("web.subtitles.menu.translateWithAi")}
+                {canTranslateTrack
+                  ? t("web.subtitles.menu.translateWithAi")
+                  : t("web.subtitles.menu.generateWithAi")}
               </button>
             )}
             <button
@@ -426,7 +426,11 @@ export function SubtitleMenu({
         </PlayerMenuSurface>
       )}
 
-      <SubtitleAppearancePanel open={appearanceOpen} onClose={() => setAppearanceOpen(false)} />
+      <SubtitleAppearancePanel
+        open={appearanceOpen}
+        activeDynamicRange={activeDynamicRange}
+        onClose={() => setAppearanceOpen(false)}
+      />
 
       {searchOpen && mediaFileId && playerConfig && (
         <SubtitleSearchModal

@@ -9,7 +9,7 @@ with its own PostgreSQL, and proxy and transcode nodes that use it (see
 [Nodes](#nodes)). Its source is `omnibus/`; `docker-compose.yml` runs a
 main server, a transcode node when `.env` sets `MODE`, `SILO_CORE_URL` and
 `SILO_NODE_KEY`, or a proxy node when it sets `MODE`, `DATABASE_URL`,
-`REDIS_URL`, and `NODE_URL`. Hardware transcoding and node access are commented
+`REDIS_URL`, and `SILO_NODE_URL` (or `NODE_URL`). Hardware transcoding and node access are commented
 out in it.
 `docker-compose.advanced.yml` is the earlier multi-container file, kept for
 installs that stay on that layout; it runs the same image, whose bundled
@@ -78,11 +78,19 @@ order:
 3. `init-config` lays out `/config`, decides which bundled services run, and
    exports the connection settings Silo reads for them: `DATABASE_URL`,
    `REDIS_URL`, and the search variables below. An explicit `DATABASE_URL` or
-   `REDIS_URL` turns the matching bundled service off. With the bundled
-   PostgreSQL it defaults `POSTGRES_TUNE` to `auto` with a 50% memory budget;
+   `REDIS_URL`, or its `_FILE` variant, turns the matching bundled service
+   off. A `SILO_MEILISEARCH_API_KEY_FILE`, like `SILO_MEILISEARCH_API_KEY`,
+   replaces the key Silo uses to reach Meilisearch, so the init exports none;
+   the bundled Meilisearch keeps its own master key. Silo reads a `_FILE`
+   variant itself, as the `silo` account at `PUID`, so unlike a `FILE__` path
+   the file must be readable by that account; it removes one trailing line
+   ending, where `FILE__` removes every trailing newline. Only the container's
+   environment counts here: the `.env` in `/config/silo` is read by Silo after
+   the init has chosen its services. With the bundled
+   PostgreSQL it defaults `POSTGRES_TUNE` to `auto` with a 25% memory budget;
    a deployment's own database keeps Silo's default, tuning off. A proxy or
    transcode `MODE` turns them all off; a proxy `MODE` also requires both
-   URLs.
+   URLs, directly or as `_FILE` variants.
 4. `init-postgres` creates the cluster on first start and writes the image's
    settings and `pg_hba.conf` on every start; `svc-postgres` runs it;
    `init-postgres-db` creates the `silo` database and rebuilds
@@ -130,6 +138,8 @@ none of the init, so code in the binary must not rely on what the init does:
   storage refuses a root reached through the dangling `/var/lib/silo` link
   rather than writing somewhere else.
 - No bundled services, `FILE__` loading, GPU group discovery, or supervisor.
+  Silo's own `_FILE` variables (`DATABASE_URL_FILE`, `SECRET_KEY_FILE`, and
+  the rest) still work, since the binary reads them.
 - The working directory is `/`, and Docker sets `HOME` to `/` for a uid with no
   passwd entry. That is why the Jellyfin Web installer keeps npm's cache in its
   own workspace.
@@ -207,9 +217,12 @@ Silo's later `ALTER SYSTEM` writes the same values, so no restart is pending.
 An existing cluster whose `postgresql.auto.conf` holds an older value runs
 with that value until the restart after Silo rewrites it. Of the settings in
 this file, `shared_buffers` is a quarter of the memory budget, up to a fixed
-2GB when the budget is detected, and `max_worker_processes` follows a
-detected CPU count of at most 16. `POSTGRES_TUNE_MEMORY` and
-`POSTGRES_TUNE_CPUS` are used as given, so an explicit
+512MB when the budget is detected, and `max_worker_processes` follows a
+detected CPU count of at most 8. The tuner caps `autovacuum_work_mem` at 64MB,
+and under a detected budget also caps `work_mem` at 16MB,
+`maintenance_work_mem` at 256MB, and WAL size at 256MB–2GB.
+`POSTGRES_TUNE_MEMORY` and `POSTGRES_TUNE_CPUS` are used as given (explicit
+budgets above 2GB also use the 2GB–8GB WAL tier), so an explicit
 `POSTGRES_TUNE_MEMORY` is the way to a larger `shared_buffers`: the tuner's
 `postgresql.auto.conf` loads after `conf.d`, so a local file cannot raise it.
 The ceiling is fixed, not sized from the database, because this file is
@@ -257,6 +270,24 @@ provider again. Without a marker the stored provider
 is left alone, so an external Meilisearch configured in the admin UI keeps
 working.
 
+Meilisearch's own default lets indexing take two thirds of the memory it
+sees, which in this image it shares with PostgreSQL, Redis, Silo, and ffmpeg;
+a full rebuild of a large catalog holds that much for hours. So
+`svc-meilisearch` sets `MEILI_MAX_INDEXING_MEMORY` to an eighth of the
+container's memory, clamped between 256 MiB and 512 MiB, in bytes. It reads
+the memory from `silo memory-limit`, which detects it as
+`POSTGRES_TUNE_MEMORY=auto` does: a finite cgroup limit, else
+`/host/proc/meminfo`, else `/proc/meminfo`. When that fails, the script logs a
+warning and falls back to 512 MiB. `MEILI_MAX_INDEXING_THREADS`
+defaults to 2 (1 on a single-CPU host), and `MIMALLOC_ARENA_EAGER_COMMIT=0`
+with `MIMALLOC_PURGE_DELAY=10` returns freed indexing memory promptly. When
+the container sees more than 4 CPUs and `MEILI_MAX_INDEXING_THREADS` is at most
+4 (including the default), the script also caps Meilisearch's affinity to 4 of
+the container's online allowed CPUs so its HTTP and scheduler pools do not spawn
+dozens of idle threads on many-core hosts. Setting `MEILI_MAX_INDEXING_MEMORY`,
+`MEILI_MAX_INDEXING_THREADS`, or `MIMALLOC_*` on the container overrides these
+defaults.
+
 ## Nodes
 
 The same image runs a proxy or transcode node. With either `MODE`,
@@ -266,7 +297,9 @@ the node's own state.
 
 With `MODE=transcode`, Silo branches before it loads the bootstrap: the node
 needs only `SILO_CORE_URL`, the main server's URL, and `SILO_NODE_KEY`, the key
-an administrator issued it, and Silo refuses to start without a well-formed
+an administrator issued it or the main server's `SILO_TRANSCODE_NODES` declares
+for it ([declared nodes](transcode-nodes.md#declared-nodes)), and Silo refuses
+to start without a well-formed
 key. It opens no database or Redis and holds no `SECRET_KEY`: it reads its
 configuration from the main server and ignores `DATABASE_URL`, `REDIS_URL`,
 `SECRET_KEY`, `NODE_URL` and `NODE_NAME` with one warning, so a `.env` copied
@@ -277,9 +310,11 @@ main server and what it needs from the network.
 With `MODE=proxy`, `init-config` requires `DATABASE_URL` and `REDIS_URL`. Silo
 already keeps migrations and `POSTGRES_TUNE` to the primary modes
 (`integrated`, `api`), so a proxy never changes the shared database's schema or
-settings. Silo itself refuses to start a proxy without `NODE_URL`, its
-identity. An administrator registers the proxy's URL on the main server, which
-checks its health at that registered URL; it can differ from `NODE_URL` (see
+settings. Silo itself refuses to start a proxy without `SILO_NODE_URL` (or
+`NODE_URL`), its identity. With `SILO_NODE_REGISTER=true`, a proxy that
+matches no row on the main server registers itself at that URL; an
+administrator can instead register it at another URL, which the main server checks its health at and which can differ
+from `SILO_NODE_URL` (see
 [Proxy origins by access path](../admin-api.md#proxy-origins-by-access-path)).
 
 A main server shares its bundled services with proxies when `.env` sets
@@ -381,6 +416,13 @@ here. It refuses, before anything is moved into place, when:
   earlier install behind unannounced. The message says to move
   `config/postgres/data` aside and start again if it holds nothing needed, or
   to delete the earlier stack's directories to keep it.
+- An earlier install is here and `.env` sets `DATABASE_URL_FILE` or
+  `REDIS_URL_FILE`, which hides the URL this step has to check. The variable
+  comes out of `.env` while the install moves. When the earlier stack's own
+  PostgreSQL or Redis held the data, nothing goes in its place, since the image
+  runs PostgreSQL itself, and Redis unless `ENABLE_REDIS=false`; when an
+  external service did, its URL goes in
+  `DATABASE_URL` or `REDIS_URL`, where this step checks it.
 - An earlier install is here and `.env` holds a `DATABASE_URL` or `REDIS_URL`
   naming the old services or `localhost` (the old file overrode them for Silo,
   and this one passes `.env` through), or a `SILO_MEILISEARCH_URL` naming the

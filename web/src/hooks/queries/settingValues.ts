@@ -13,8 +13,10 @@ import {
 import { useEventChannel } from "@/components/realtimeEventsContext";
 import type { ShortcutTarget } from "@/lib/uiCustomization";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
+import { invalidateAdminDeviceOverrideCounts } from "./admin/userKeys";
 import { deviceKeys, libraryKeys, sectionKeys, settingsKeys } from "./keys";
 import { refreshLocalizedMediaQueries } from "./mediaSurfaceRefresh";
+import { refusedOffline, settingWriteOptions } from "./settingWriteOffline";
 
 /**
  * Typed access to the canonical settings API.
@@ -410,9 +412,10 @@ export function settingMutationStatus(error: unknown): number | null {
 }
 
 export function isDefinitiveSettingMutationRejection(error: unknown): boolean {
-  // Ordinary 4xx responses reject the request before applying it. A 408 or
-  // 5xx can be emitted by the server or a gateway after the mutation reached
-  // the handler, so those remain ambiguous and require reconciliation.
+  // A write refused offline was never sent. Ordinary 4xx responses reject the
+  // request before applying it. A 408 or 5xx can be emitted by the server or a
+  // gateway after the mutation reached the handler, so those remain ambiguous.
+  if (refusedOffline(error)) return true;
   const status = settingMutationStatus(error);
   return status !== null && status >= 400 && status < 500 && status !== 408;
 }
@@ -521,20 +524,42 @@ function refreshForSettingChange(queryClient: ReturnType<typeof useQueryClient>,
  */
 const ADMIN_DEFAULT_SETTLE_MS = 11_000;
 
+/**
+ * How long to gather device-level change events before refreshing the device
+ * lists once. A device reset sends one event per cleared key, all at once, and
+ * each Admin › Devices read walks every account's store; refreshing per event
+ * would start one such read per key.
+ */
+const DEVICE_COUNT_SETTLE_MS = 250;
+
 /** Refreshes the reads a setting write changes, as useSetSettingValue does. */
 export function invalidateSettingValueQueries(
   queryClient: ReturnType<typeof useQueryClient>,
   identity: SettingIdentity,
   key: SettingKey,
 ) {
-  const invalidations: Promise<unknown>[] = [refreshForSettingChange(queryClient, key)];
-  // A device-scoped write changes that device's "how many things differ"
-  // count, which the device list shows. Without this the badge stays stale
-  // until the list's own staleTime expires.
-  if (identity.scope === "profile_device") {
-    invalidations.push(queryClient.invalidateQueries({ queryKey: deviceKeys.all }));
-  }
-  return Promise.all(invalidations).then(() => undefined);
+  return Promise.all([
+    refreshForSettingChange(queryClient, key),
+    refreshDeviceCountsForScope(queryClient, identity.scope),
+  ]).then(() => undefined);
+}
+
+/**
+ * A device-scoped change alters that device's "how many things differ" count,
+ * which the device list shows, and its override count, which an admin's device
+ * lists show. Without this the badges stay stale until the lists' own
+ * staleTime expires. Used for this tab's writes and for the change events other
+ * tabs and devices cause.
+ */
+function refreshDeviceCountsForScope(
+  queryClient: ReturnType<typeof useQueryClient>,
+  scope: SettingScope | "default" | undefined,
+) {
+  if (scope !== "profile_device") return Promise.resolve();
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: deviceKeys.all }),
+    invalidateAdminDeviceOverrideCounts(queryClient),
+  ]).then(() => undefined);
 }
 
 /** Write one value at one scope. */
@@ -542,6 +567,7 @@ export function useSetSettingValue() {
   const qc = useQueryClient();
 
   return useMutation({
+    ...settingWriteOptions,
     mutationFn: ({
       key,
       value,
@@ -557,6 +583,12 @@ export function useSetSettingValue() {
        * value. Ordinary callers should leave this enabled.
        */
       invalidateOnSettled?: boolean;
+      /**
+       * Refresh the reads without making the write wait for them. For an
+       * editor that shows its own draft and queues its next write behind this
+       * one, where a slow read would otherwise hold that write back.
+       */
+      refreshInBackground?: boolean;
     }) =>
       v2("PUT /api/v2/settings/values/{key}", {
         path: { key },
@@ -568,12 +600,14 @@ export function useSetSettingValue() {
       // Keep ordinary controls pending until their active effective-value
       // reads reconcile. Otherwise a rapid follow-up edit can spread a stale
       // object and silently undo the first field that was just saved.
-      return invalidateSettingValueQueries(qc, variables.identity, variables.key);
+      const refresh = invalidateSettingValueQueries(qc, variables.identity, variables.key);
+      return variables.refreshInBackground ? undefined : refresh;
     },
     onError: (error, variables) => {
       if (variables.invalidateOnSettled === false) return;
       if (shouldReconcileAfterMutationError(error)) {
-        return invalidateSettingValueQueries(qc, variables.identity, variables.key);
+        const refresh = invalidateSettingValueQueries(qc, variables.identity, variables.key);
+        return variables.refreshInBackground ? undefined : refresh;
       }
     },
   });
@@ -630,6 +664,7 @@ export function useClearSettingValue() {
   const qc = useQueryClient();
 
   return useMutation({
+    ...settingWriteOptions,
     mutationFn: ({ key, identity }: { key: SettingKey; identity: SettingIdentity }) =>
       v2("DELETE /api/v2/settings/values/{key}", { path: { key }, query: identityQuery(identity) }),
     onSuccess: (_data, variables) => {
@@ -745,18 +780,21 @@ interface UserSettingsChangedPayload {
  * queries stale and let react-query refetch the ones a mounted screen is
  * actually reading. Nothing is written into the cache from the socket.
  *
- * A burst (a settings screen saving several keys, or a profile sync writing a
- * batch) costs one refetch, not one per event: invalidateQueries only marks
- * the entries stale and react-query coalesces the resulting fetches per key.
+ * In a burst (a settings screen saving several keys, a profile sync writing a
+ * batch, a device reset) each event restarts the mounted value reads, which
+ * read one profile and are cheap. The device lists, which can read every
+ * account, refresh once per burst instead (DEVICE_COUNT_SETTLE_MS).
  */
 export function useSettingValuesRealtime() {
   const qc = useQueryClient();
   const settleTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const deviceRefreshPending = useRef(false);
   useEffect(() => {
     const timers = settleTimers.current;
     return () => {
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      deviceRefreshPending.current = false;
     };
   }, []);
 
@@ -775,6 +813,15 @@ export function useSettingValuesRealtime() {
 
         const key = event.data?.key;
         void refreshForSettingChange(qc, key);
+        if (event.data?.scope === "profile_device" && !deviceRefreshPending.current) {
+          deviceRefreshPending.current = true;
+          const timer = setTimeout(() => {
+            settleTimers.current.delete(timer);
+            deviceRefreshPending.current = false;
+            void refreshDeviceCountsForScope(qc, "profile_device");
+          }, DEVICE_COUNT_SETTLE_MS);
+          settleTimers.current.add(timer);
+        }
         if (event.data?.scope === "default") {
           const timer = setTimeout(() => {
             settleTimers.current.delete(timer);

@@ -44,12 +44,18 @@ func (h *ItemsHandler) WatchDetail(ctx context.Context, userID int, profileID, c
 	if !h.CanViewFilePaths(ctx) {
 		detail.HideFileIdentity()
 	}
-	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode {
-		h.populateWatchMarkers(ctx, detail, filter.SelectedFileID)
-	}
 	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode || detail.Type == itemTypeEbook || detail.Type == itemTypeAudiobook {
 		detail.UserData = h.leafUserData(ctx, userID, profileID, detail.ContentID, detail.Type)
 		applyEffectiveEditionPreference(detail.UserData, &detail.EffectiveVersionEditionKey)
+		projectEditionPreference(detail.EditionAliases, detail.UserData, &detail.EffectiveVersionEditionKey)
+		catalog.OrderPlaybackVariants(detail.PlaybackVariants, filter.SelectedFileID, detail.EffectiveVersionEditionKey, detail.UserData)
+		detail.Intro, detail.Credits, detail.Recap, detail.Preview = catalog.SelectPlaybackMarkers(
+			detail.Versions, detail.PlaybackVariants, filter.SelectedFileID,
+			detail.Intro, detail.Credits, detail.Recap, detail.Preview,
+		)
+	}
+	if detail.Type == itemTypeMovie || detail.Type == itemTypeEpisode {
+		h.populateWatchMarkers(ctx, detail, filter.SelectedFileID)
 	}
 	return detail, nil
 }
@@ -196,7 +202,7 @@ func (h *ItemsHandler) ClearResumePosition(ctx context.Context, userID int, prof
 		return nil
 	}
 	notifySignalsChanged(ctx, h.signalsNotifier, userID, profileID)
-	publishUserStateEvent(ctx, h.EventsHub, userID, profileID, contentID, target.seriesID(), "progress", userStateEventState{})
+	publishUserStateEvent(ctx, h.EventsHub, userID, profileID, contentID, target.seriesID(), userStateChangeProgress, userStateEventState{})
 	return nil
 }
 

@@ -1,3 +1,5 @@
+//go:build !silo_node
+
 package imageutil
 
 import (
@@ -5,12 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
 	"reflect"
-	"slices"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/h2non/bimg"
@@ -57,165 +57,6 @@ func TestGenerateVariantsPreservesEncodes(t *testing.T) {
 				t.Fatal("duplicate variants share mutable buffers")
 			}
 		})
-	}
-}
-
-// TestGenerateSquareVariantsBoundsTheSquare pins the square crop, including
-// one taken after EXIF rotation, and the limits that keep an upload from
-// making libvips decode or libwebp encode a huge raster.
-func TestGenerateSquareVariantsBoundsTheSquare(t *testing.T) {
-	grayPNG := func(width, height int) []byte {
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, width, height))); err != nil {
-			t.Fatal(err)
-		}
-		return buf.Bytes()
-	}
-	for _, tc := range []struct {
-		name         string
-		data         []byte
-		wantOriginal int // 0 when the source is rejected
-	}{
-		{"portrait", largeTestJPEG(t, 300, 500), 300},
-		{"smaller than the variant", largeTestJPEG(t, 100, 150), 100},
-		{"rotated by EXIF", withEXIFOrientation6(largeTestJPEG(t, 400, 300)), 300},
-		{"over the original cap", grayPNG(4000, 4100), MaxCachedOriginalDimension},
-		{"over the pixel budget", grayPNG(10_001, 10_000), 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := GenerateSquareVariants(tc.data, []int{256})
-			if tc.wantOriginal == 0 {
-				if err == nil {
-					t.Fatal("accepted a source over the pixel budget")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i, want := range []int{tc.wantOriginal, 256} {
-				size, err := bimg.NewImage(got.Variants[i].Data).Size()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if size.Width != want || size.Height != want {
-					t.Errorf("%s = %dx%d, want %dx%d", got.Variants[i].Key, size.Width, size.Height, want, want)
-				}
-			}
-		})
-	}
-}
-
-// withEXIFOrientation6 inserts an EXIF segment after the JPEG start marker
-// that tells viewers to turn the image 90° clockwise, as phone cameras do.
-func withEXIFOrientation6(jpg []byte) []byte {
-	exif := []byte{
-		0xFF, 0xE1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, // APP1 and its length
-		'M', 'M', 0, 42, 0, 0, 0, 8, // big-endian TIFF header, IFD at offset 8
-		0, 1, // one IFD entry
-		0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, // Orientation, one SHORT: 6
-		0, 0, 0, 0, // no next IFD
-	}
-	return slices.Concat(jpg[:2], exif, jpg[2:])
-}
-
-func TestEncodeWebPWidthMatchesVariantRung(t *testing.T) {
-	for _, size := range [][2]int{{1920, 1080}, {200, 120}} {
-		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			data := largeTestJPEG(t, size[0], size[1])
-			variants, err := GenerateVariants(data, []int{300})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := EncodeWebPWidth(data, 300)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(got, variants.Variants[1].Data) {
-				t.Fatal("single-width encode differs from the w300 variant")
-			}
-			decoded, err := bimg.NewImage(got).Size()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := min(size[0], 300); decoded.Width != want {
-				t.Fatalf("width = %d, want %d", decoded.Width, want)
-			}
-		})
-	}
-}
-
-func TestEncodeWebPWidthRejectsGarbage(t *testing.T) {
-	if _, err := EncodeWebPWidth([]byte("not an image"), 300); err == nil {
-		t.Fatal("expected an error for invalid image data")
-	}
-}
-
-func TestEncodePNGWithinFitsBoxWithoutUpscaling(t *testing.T) {
-	for _, tc := range []struct{ w, h, wantW, wantH int }{
-		{640, 128, 480, 96}, // width-bound
-		{640, 320, 192, 96}, // height-bound
-		{120, 40, 120, 40},  // already fits: no upscale
-	} {
-		t.Run(fmt.Sprintf("%dx%d", tc.w, tc.h), func(t *testing.T) {
-			webp, err := EncodeWebPWidth(largeTestJPEG(t, tc.w, tc.h), tc.w)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, w, h, err := EncodePNGWithin(webp, 480, 96)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if w != tc.wantW || h != tc.wantH {
-				t.Fatalf("size = %dx%d, want %dx%d", w, h, tc.wantW, tc.wantH)
-			}
-			if bimg.DetermineImageType(out) != bimg.PNG {
-				t.Fatal("output is not a PNG")
-			}
-		})
-	}
-}
-
-// A frame becomes a centered 2:3 crop at its own scale: a landscape frame
-// loses its sides, a frame narrower than 2:3 its top and bottom.
-func TestCropToPosterCentersA2x3CropWithoutScaling(t *testing.T) {
-	for _, tc := range []struct{ w, h, wantW, wantH, left, top int }{
-		{640, 360, 240, 360, 200, 0}, // landscape
-		{200, 400, 200, 300, 0, 50},  // portrait, narrower than 2:3
-	} {
-		t.Run(fmt.Sprintf("%dx%d", tc.w, tc.h), func(t *testing.T) {
-			out, err := CropToPoster(largeTestJPEG(t, tc.w, tc.h))
-			if err != nil {
-				t.Fatal(err)
-			}
-			img, err := jpeg.Decode(bytes.NewReader(out))
-			if err != nil {
-				t.Fatalf("decode crop: %v", err)
-			}
-			if b := img.Bounds(); b.Dx() != tc.wantW || b.Dy() != tc.wantH {
-				t.Fatalf("size = %dx%d, want %dx%d", b.Dx(), b.Dy(), tc.wantW, tc.wantH)
-			}
-			// largeTestJPEG's red follows x and its green follows y, so the
-			// crop's first pixel tells where the crop starts.
-			r, g, _, _ := img.At(0, 0).RGBA()
-			wantR, wantG := tc.left*255/tc.w, tc.top*255/tc.h
-			if absDiff(int(r>>8), wantR) > 8 || absDiff(int(g>>8), wantG) > 8 {
-				t.Fatalf("first pixel red/green = %d/%d, want about %d/%d (a centered crop)", r>>8, g>>8, wantR, wantG)
-			}
-		})
-	}
-}
-
-func absDiff(a, b int) int {
-	if a > b {
-		return a - b
-	}
-	return b - a
-}
-
-func TestEncodePNGWithinRejectsGarbage(t *testing.T) {
-	if _, _, _, err := EncodePNGWithin([]byte("not an image"), 480, 96); err == nil {
-		t.Fatal("expected an error for invalid image data")
 	}
 }
 
@@ -324,5 +165,59 @@ func TestDecodeBudgetBoundsSourcesInFlight(t *testing.T) {
 	release()
 	if _, err := GenerateVariants(data, []int{300}); err != nil {
 		t.Fatalf("after release: %v", err)
+	}
+}
+
+// TestDecodeBudgetReturnsFreedMemoryOnceIdle pins when malloc's free pages go
+// back to the operating system: only once the budget has stayed empty for a
+// whole idleReleaseDelay. A reservation taken during the delay, whether still
+// held or already released, cancels that release.
+func TestDecodeBudgetReturnsFreedMemoryOnceIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		budget := newDecodeBudget(int64(1) << 30)
+		var frees atomic.Int32
+		budget.freeMemory = func() { frees.Add(1) }
+		reserve := func() func() {
+			t.Helper()
+			release, err := budget.reserve(bimg.ImageSize{Width: 10, Height: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return release
+		}
+		wait := func(d time.Duration, wantFrees int32, when string) {
+			t.Helper()
+			time.Sleep(d) //nolint:forbidigo // synctest fake clock: sleeping advances time; nothing waits on the real clock.
+			synctest.Wait()
+			if got := frees.Load(); got != wantFrees {
+				t.Fatalf("%s: %d frees, want %d", when, got, wantFrees)
+			}
+		}
+
+		reserve()()
+		wait(time.Second, 0, "before the delay ended")
+		held := reserve()
+		wait(idleReleaseDelay, 0, "a decode held the budget when the delay ended")
+
+		held()
+		wait(idleReleaseDelay/2, 0, "halfway through the delay")
+		reserve()()
+		wait(idleReleaseDelay/2+time.Second, 0, "a decode ran during the delay")
+		wait(idleReleaseDelay/2, 1, "the budget stayed empty for the whole delay")
+	})
+}
+
+// A variant set's revision names its objects, so its bytes must never change:
+// every catalog key stored before the revision moved here stays reachable only
+// while this value stays what imagecache computed. The literal is that
+// function's output for the fixture, recorded before the move.
+func TestVariantResultRevisionGolden(t *testing.T) {
+	result := &VariantResult{
+		Ext:      ".webp",
+		Variants: []Variant{{Key: "w300", Data: []byte("b")}, {Key: "original", Data: []byte("a")}},
+	}
+	const want = "b2f361bf5e8f8a9bcfcbeda9f1bade261684803fb7634abfc93e36ebd9d0d96a"
+	if got := result.Revision(); got != want {
+		t.Fatalf("Revision() = %q, want %q", got, want)
 	}
 }

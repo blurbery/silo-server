@@ -16,11 +16,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/plugins"
@@ -101,7 +103,7 @@ func (s *Service) ExecuteRestore(ctx context.Context, run RestoreRun) (any, erro
 	if req.BackupID != "" {
 		pinned[req.BackupID] = true
 	}
-	result, err := s.backupWith(work, held, KindBeforeRestore, "", nil, pinned, nil)
+	result, err := s.backupWith(work, held, KindBeforeRestore, "", time.Time{}, nil, pinned, nil)
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", errBeforeRestoreBackup, err))
 	}
@@ -556,43 +558,56 @@ func (a *applier) writeBlob(ctx context.Context, from, to string) error {
 
 // writeBlobTo is writeBlob into the named store.
 func (a *applier) writeBlobTo(ctx context.Context, storeName, from, to string) error {
+	_, err := a.writeBlobNamed(ctx, storeName, from, to, nil)
+	return err
+}
+
+// writeBlobNamed is writeBlobTo for a destination that depends on the bytes.
+// to names the destination in messages until the bytes are read; when name is
+// not nil, the object is written under name(data) instead, computed from the
+// bytes the checks below cover and the write stores. It returns the key
+// written.
+func (a *applier) writeBlobNamed(ctx context.Context, storeName, from, to string, name func(data []byte) string) (string, error) {
 	store := a.s.stores[storeName]
 	if store == nil {
-		return fmt.Errorf("this server has no %s storage", storeName)
+		return "", fmt.Errorf("this server has no %s storage", storeName)
 	}
 	f, size, err := a.rs.openBlob(from)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = f.Close() }()
 	// A restored file meets the checks an upload of it would.
 	if size > maxRestoredFile {
-		return fmt.Errorf("%w: %s is %s, over the %s any upload may be", ErrRestoredFileRefused, to, formatBytes(uint64(size)), formatBytes(maxRestoredFile))
+		return "", fmt.Errorf("%w: %s is %s, over the %s any upload may be", ErrRestoredFileRefused, to, formatBytes(uint64(size)), formatBytes(maxRestoredFile))
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", from, err)
+		return "", fmt.Errorf("reading %s: %w", from, err)
+	}
+	if name != nil {
+		to = name(data)
 	}
 	if err := checkRestoredBlob(to, data); err != nil {
-		return err
+		return "", err
 	}
 	err = blobstore.CreateExclusive(ctx, store, to, bytes.NewReader(data), blobstore.MediaType(to))
 	switch {
 	case err == nil:
-		return nil
+		return to, nil
 	case errors.Is(err, blobstore.ErrExclusiveUnsupported):
-		return ErrBlobNotExclusive
+		return "", ErrBlobNotExclusive
 	case !errors.Is(err, blobstore.ErrExists):
-		return fmt.Errorf("writing %s: %w", to, err)
+		return "", fmt.Errorf("writing %s: %w", to, err)
 	}
 	same, err := sameObject(ctx, store, to, f, size)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !same {
-		return fmt.Errorf("%s: %w", to, ErrBlobConflict)
+		return "", fmt.Errorf("%s: %w", to, ErrBlobConflict)
 	}
-	return nil
+	return to, nil
 }
 
 // sameObject compares a stored object with an extracted file by size and
@@ -692,12 +707,22 @@ func libraryInput(e LibraryEntry) catalog.CreateFolderInput {
 		TrickplayEnabled: e.TrickplayEnabled, TrailerKinds: e.TrailerKinds, Disabled: !e.Enabled,
 		AutoTranslateMetadata: e.AutoTranslateMetadata,
 		BoxSetsEnabled:        e.BoxSetsEnabled, BoxSetMinMovies: e.BoxSetMinMovies, BoxSetsInSearch: e.BoxSetsInSearch,
+		EpisodeOrderProvider: e.EpisodeOrderProvider,
 	}
 }
 
 // restoreLibraryPoster writes the poster under the new library's key before
-// the row that references it; a rollback leaves an orphan for the orphan
-// sweeps. It returns the key to store, or "" when there is none.
+// the row that references it. A failure between the write and the row leaves
+// the object with no row and no collector reservation, and nothing deletes it:
+// the storage sweep skips library-posters/. A restore attempt takes a new key,
+// so each failed attempt leaves one object of at most the poster size limit. It
+// returns the key to store, or "" when there is none.
+//
+// A versioned poster (artworkkey.IsLibraryPosterKey) keeps its versioned shape
+// under the new library's directory. Its name carries the SHA-256 of its bytes,
+// and any cache may keep that name for a month, so the sum comes from the bytes
+// the restore checks and writes, never from the archive's file name: an archive
+// whose name and bytes disagree cannot put other bytes under a cached name.
 func (a *applier) restoreLibraryPoster(ctx context.Context, key string, libraryID int, item *ReportItem) (string, error) {
 	if key == "" {
 		return "", nil
@@ -707,8 +732,16 @@ func (a *applier) restoreLibraryPoster(ctx context.Context, key string, libraryI
 		item.Notes = append(item.Notes, "Its poster was missing from the backup.")
 		return "", nil
 	}
-	poster := fmt.Sprintf("library-posters/%d%s", libraryID, path.Ext(key))
-	if err := a.writeBlob(ctx, key, poster); err != nil {
+	ext := path.Ext(key)
+	legacy := artworkkey.LegacyLibraryPosterKey(libraryID, ext)
+	var name func(data []byte) string
+	if artworkkey.IsLibraryPosterKey(key) {
+		name = func(data []byte) string {
+			return artworkkey.LibraryPosterKeyFor(libraryID, data, ext)
+		}
+	}
+	poster, err := a.writeBlobNamed(ctx, storeAssets, key, legacy, name)
+	if err != nil {
 		return "", err
 	}
 	return poster, nil
@@ -754,7 +787,9 @@ func (a *applier) applyPlugin(ctx context.Context, tx pgx.Tx, id string) (applie
 	if err != nil {
 		return applied{}, err
 	}
+	onlyManaged := len(res.Rejected) > 0
 	for _, r := range res.Rejected {
+		onlyManaged = onlyManaged && r.Managed
 		item.Notes = append(item.Notes, fmt.Sprintf("Configuration %q was not restored: %s.", r.Key, r.Reason))
 	}
 	switch {
@@ -763,6 +798,8 @@ func (a *applier) applyPlugin(ctx context.Context, tx pgx.Tx, id string) (applie
 		item.Message = fmt.Sprintf("Settings only: version %s is installed here.", res.InstalledHere)
 	case len(res.Written) > 0:
 		item.Outcome, item.Message = OutcomeRestored, "Configuration restored."
+	case onlyManaged:
+		return unchanged(item), nil
 	case len(res.Rejected) > 0:
 		return leftOut(item, ReasonNeedsAnotherKey, "None of its configuration could be restored."), nil
 	default:

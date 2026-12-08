@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -28,7 +29,9 @@ type QueryBuilder struct {
 	libraryIDs  []int
 	mediaScope  string
 	// titleNotNull records that the relation behind alias is media_items,
-	// whose title and sort_title are NOT NULL, so its title key never is.
+	// whose title and sort_title are NOT NULL, so its title key never is;
+	// nor is its created_at, so an added_at continuation without a join reads
+	// (type, created_at) from its cursor onward.
 	titleNotNull bool
 	// requireUserHistoryCTE is set when an emitted clause references the
 	// per-user history aggregate (audit 2026-05-01 §3.1 Pattern B). The
@@ -285,10 +288,13 @@ func (qb *QueryBuilder) BuildSortPlan(sortConfig QuerySort) (result QuerySortPla
 		plan.OrderBy = qb.orderByExpr(qb.releaseDateSortExpr(), dir, true, titleExpr)
 		return plan, nil
 	case "added_at":
-		expr, joins, args, nullsLast := qb.addedAtSortPlan()
+		expr, joins, args, nullsLast, notNull := qb.addedAtSortPlan()
 		plan.Joins = joins
 		plan.Args = args
 		plan.OrderBy = qb.orderByExpr(expr, dir, nullsLast, titleExpr)
+		// Without a join the key is media_items.created_at, which is never
+		// NULL either.
+		qb.cursorTerms[0].notNull = notNull || (qb.titleNotNull && len(joins) == 0)
 		return plan, nil
 	case "content_rating":
 		rankExpr := qb.contentRatingRankExpr()
@@ -468,11 +474,9 @@ func (qb *QueryBuilder) buildRule(rule QueryRule) (string, error) {
 		if !isEpisodeCatalogScope(qb.mediaScope) {
 			return "FALSE", nil //nolint:goconst // Keep the SQL predicate literal beside the scope guard.
 		}
-		match, err := qb.buildTextRuleClause("show_title.title", rule)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM media_items show_title WHERE show_title.content_id = %s.episode_series_id AND %s)", qb.alias, match), nil
+		// The episode relation joins the parent series, so its title is a
+		// projected column.
+		return qb.buildTextRuleClause(qb.alias+".episode_series_title", rule)
 	case ruleFieldDecade:
 		return qb.buildDecadeClause(rule)
 	case querySortRuntime, querySortRatingTMDb, querySortRatingRTCritic, querySortRatingRTAudience:
@@ -1212,37 +1216,51 @@ func (qb *QueryBuilder) buildNumericRuleClause(column string, rule QueryRule) (s
 	}
 }
 
-// buildTextRuleClause matches text case-insensitively, whole or in part.
-// The partial operators escape LIKE wildcards, so "100%" matches literally.
+// buildTextRuleClause renders a text rule on column and binds its argument.
 func (qb *QueryBuilder) buildTextRuleClause(column string, rule QueryRule) (string, error) {
+	clause, arg, err := textRuleClause(column, rule, qb.argIdx)
+	if err != nil {
+		return "", err
+	}
+	qb.args = append(qb.args, arg)
+	qb.argIdx++
+	return clause, nil
+}
+
+// textRuleClause matches text case-insensitively, whole or in part, binding
+// the rule's one argument at $argIdx; the caller appends the returned argument
+// at that position. The partial operators escape LIKE wildcards, so "100%"
+// matches literally. Every path that renders a title rule uses it, so the
+// paths cannot disagree on trimming, case or escaping.
+func textRuleClause(column string, rule QueryRule, argIdx int) (string, any, error) {
 	value, ok := rule.Value.(string)
 	if !ok {
-		return "", fmt.Errorf("%s requires a string value", rule.Field)
+		return "", nil, fmt.Errorf("%s requires a string value", rule.Field)
 	}
 	value = strings.TrimSpace(value)
 	escaped := pathscope.EscapeLike(value)
 	var clause string
+	var arg any
 	switch rule.Op {
 	case "is", "is_not":
-		qb.args = append(qb.args, value)
-		clause = fmt.Sprintf("LOWER(BTRIM(%s)) = LOWER($%d)", column, qb.argIdx)
+		arg = value
+		clause = fmt.Sprintf("LOWER(BTRIM(%s)) = LOWER($%d)", column, argIdx)
 	case "contains", ruleOpNotContains:
-		qb.args = append(qb.args, "%"+escaped+"%")
-		clause = fmt.Sprintf(`%s ILIKE $%d ESCAPE '\'`, column, qb.argIdx)
+		arg = "%" + escaped + "%"
+		clause = fmt.Sprintf(`%s ILIKE $%d ESCAPE '\'`, column, argIdx)
 	case ruleOpBeginsWith:
-		qb.args = append(qb.args, escaped+"%")
-		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, qb.argIdx)
+		arg = escaped + "%"
+		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, argIdx)
 	case ruleOpEndsWith:
-		qb.args = append(qb.args, "%"+escaped)
-		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, qb.argIdx)
+		arg = "%" + escaped
+		clause = fmt.Sprintf(`BTRIM(%s) ILIKE $%d ESCAPE '\'`, column, argIdx)
 	default:
-		return "", fmt.Errorf("unsupported operator %q for %s", rule.Op, rule.Field)
+		return "", nil, fmt.Errorf("unsupported operator %q for %s", rule.Op, rule.Field)
 	}
-	qb.argIdx++
 	if rule.Op == "is_not" || rule.Op == ruleOpNotContains {
-		return "NOT (" + clause + ")", nil
+		return "NOT (" + clause + ")", arg, nil
 	}
-	return clause, nil
+	return clause, arg, nil
 }
 
 // buildDecadeClause matches a year within the decade the value starts
@@ -1506,7 +1524,7 @@ func (qb *QueryBuilder) releaseDateSortExpr() string {
 	if isEpisodeCatalogScope(qb.mediaScope) {
 		return fmt.Sprintf("%s.episode_air_date", qb.alias)
 	}
-	return queryColumnSQL(qb.alias, querySortDefs["release_date"].columnSQL)
+	return ReleaseDateSortSQL(qb.alias)
 }
 
 func (qb *QueryBuilder) addedAtFilterExpr() string {
@@ -1526,9 +1544,17 @@ func (qb *QueryBuilder) orderByExpr(expr, dir string, nullsLast bool, titleExpr 
 	return clause
 }
 
-func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
+// addedAtSortPlan returns the date-added sort expression, its joins and
+// arguments, whether NULLs sort last, and notNull: whether the expression can
+// never be NULL. Only the two single-library branches are notNull: they inner
+// join the library's membership row, and first_seen_at is NOT NULL on both
+// episode_libraries (migrations/sql/092_episode_libraries.sql) and
+// media_item_libraries (migrations/sql/001_schema.sql). The no-library branch
+// keeps today's seek; the multi-library branches read a LEFT JOINed MIN, which
+// can be NULL. The cursor seek bounds a leading notNull term.
+func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool, bool) {
 	if len(qb.libraryIDs) == 0 {
-		return fmt.Sprintf("%s.created_at", qb.alias), nil, nil, false
+		return qb.alias + ".created_at", nil, nil, false, false
 	}
 
 	placeholders, args := qb.consumeIntArgs(qb.libraryIDs)
@@ -1539,7 +1565,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 				qb.alias,
 				placeholders[0],
 			)
-			return "sort_added.first_seen_at", []string{joinSQL}, args, false
+			return "sort_added.first_seen_at", []string{joinSQL}, args, false, true
 		}
 
 		joinSQL := fmt.Sprintf(
@@ -1552,7 +1578,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 			strings.Join(placeholders, ", "),
 			qb.alias,
 		)
-		return "sort_added.added_at", []string{joinSQL}, args, true
+		return "sort_added.added_at", []string{joinSQL}, args, true, false
 	}
 
 	if len(qb.libraryIDs) == 1 {
@@ -1567,7 +1593,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 			qb.libraryContentExpr(),
 			placeholders[0],
 		)
-		return "sort_added.first_seen_at", []string{joinSQL}, args, false
+		return "sort_added.first_seen_at", []string{joinSQL}, args, false, true
 	}
 
 	joinSQL := fmt.Sprintf(
@@ -1580,7 +1606,7 @@ func (qb *QueryBuilder) addedAtSortPlan() (string, []string, []any, bool) {
 		strings.Join(placeholders, ", "),
 		qb.libraryContentExpr(),
 	)
-	return "sort_added.added_at", []string{joinSQL}, args, true
+	return "sort_added.added_at", []string{joinSQL}, args, true, false
 }
 
 // contentRatingRankExpr sorts by the stored minimum age, so ratings from
@@ -1713,6 +1739,10 @@ func (qb *QueryBuilder) ebookProgressSortPlan() (string, []string, []any) {
 	return "sort_progress.progress_ratio", []string{joinSQL}, []any{qb.userID, qb.profileID}
 }
 
+// dateViewedSortPlan dates each title by its most recent finished play.
+// Watch history is recorded against episodes, so an episode's plays also date
+// its series, as user_last_watched does for the last_watched rule (#4638). The
+// hidden-item check runs on the episode, the item a history removal names.
 func (qb *QueryBuilder) dateViewedSortPlan() (string, []string, []any) {
 	if qb.mediaScope == "ebook" {
 		return qb.ebookDateViewedSortPlan()
@@ -1760,10 +1790,57 @@ func (qb *QueryBuilder) dateViewedSortPlan() (string, []string, []any) {
 		qb.argIdx+1,
 		qb.alias,
 	)
+	joins := []string{historyJoin, progressJoin}
 	// GREATEST skips NULLs, so a never-watched title stays NULL and the
 	// sort's NULLS LAST puts it after the watched ones in both directions.
 	expr := `GREATEST(sort_history_viewed.viewed_at, sort_progress_viewed.viewed_at)`
-	return expr, []string{historyJoin, progressJoin}, []any{qb.userID, qb.profileID}
+	// Crediting series looks up every watched item in episodes, so a scope
+	// that can't hold a series (a movie library) leaves it out.
+	if MediaScopeMatchesItemType(qb.mediaScope, "series") {
+		joins = append(joins, qb.seriesDateViewedJoin())
+		expr = `GREATEST(sort_history_viewed.viewed_at, sort_progress_viewed.viewed_at, sort_series_viewed.viewed_at)`
+	}
+	return expr, joins, []any{qb.userID, qb.profileID}
+}
+
+// seriesDateViewedJoin dates each series by its episodes' latest visible
+// finished play, from history or a completed progress row, for
+// dateViewedSortPlan. It groups on episodes.series_id, whose statistics give
+// the planner a fair row count; grouping on a key built from item and series
+// IDs together left it expecting a few rows and joining the page by nested
+// loop, seconds for a profile with a long history.
+func (qb *QueryBuilder) seriesDateViewedJoin() string {
+	return fmt.Sprintf(
+		`LEFT JOIN (
+			SELECT ep.series_id AS content_id, MAX(played.viewed_at) AS viewed_at
+			FROM (
+				SELECT uwh.media_item_id, uwh.watched_at AS viewed_at
+				FROM user_watch_history uwh
+				LEFT JOIN user_history_hidden_items hhi
+					ON hhi.user_id = $%[1]d
+				   AND hhi.profile_id = $%[2]d
+				   AND hhi.media_item_id = uwh.media_item_id
+				WHERE uwh.user_id = $%[1]d
+				  AND uwh.profile_id = $%[2]d
+				  AND uwh.completed = TRUE
+				  AND (hhi.media_item_id IS NULL OR uwh.watched_at > hhi.hidden_before)
+				UNION ALL
+				SELECT uwp.media_item_id, uwp.updated_at
+				FROM user_watch_progress uwp
+				LEFT JOIN user_history_hidden_items hhi
+					ON hhi.user_id = $%[1]d
+				   AND hhi.profile_id = $%[2]d
+				   AND hhi.media_item_id = uwp.media_item_id
+				WHERE uwp.user_id = $%[1]d
+				  AND uwp.profile_id = $%[2]d
+				  AND uwp.completed = TRUE
+				  AND (hhi.media_item_id IS NULL OR uwp.updated_at > hhi.hidden_before)
+			) played
+			JOIN episodes ep ON ep.content_id = played.media_item_id
+			GROUP BY ep.series_id
+		) sort_series_viewed ON sort_series_viewed.content_id = %[3]s.content_id`,
+		qb.argIdx, qb.argIdx+1, qb.alias,
+	)
 }
 
 func (qb *QueryBuilder) ebookDateViewedSortPlan() (string, []string, []any) {
@@ -1953,27 +2030,31 @@ var postgresMinTimestamp = time.Date(-4713, time.November, 24, 0, 0, 0, 0, time.
 // check; in every unit it reaches far past 4714 BC.
 const maxSpanAmount = 100_000_000
 
+// errInvalidDuration names the accepted form without repeating the rejected
+// value, since validation errors reach API responses.
+var errInvalidDuration = errors.New("duration must be a positive whole number followed by h, d, w, m, or y, such as 30d")
+
 func parseDurationSpec(s string) (relativeDuration, error) {
 	normalized := strings.ToLower(strings.TrimSpace(s))
 	if len(normalized) < 2 {
-		return relativeDuration{}, fmt.Errorf("invalid duration: %q", s)
+		return relativeDuration{}, errInvalidDuration
 	}
 
 	value := strings.TrimSpace(normalized[:len(normalized)-1])
 	unit := normalized[len(normalized)-1]
 	amount, err := strconv.Atoi(value)
 	if err != nil || amount <= 0 {
-		return relativeDuration{}, fmt.Errorf("invalid duration: %q", s)
+		return relativeDuration{}, errInvalidDuration
 	}
 
 	switch unit {
 	case 'h', 'd', 'w', 'm', 'y':
 	default:
-		return relativeDuration{}, fmt.Errorf("unsupported duration unit %q", unit)
+		return relativeDuration{}, errInvalidDuration
 	}
 	spec := relativeDuration{amount: amount, unit: unit}
 	if amount > maxSpanAmount || spec.cutoffTime(time.Now().UTC()).Before(postgresMinTimestamp) {
-		return relativeDuration{}, fmt.Errorf("invalid duration: %q", s)
+		return relativeDuration{}, errInvalidDuration
 	}
 	return spec, nil
 }

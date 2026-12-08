@@ -37,8 +37,8 @@ type WatchDetail struct {
 	Title                           string                  `json:"title" example:"Heat"`
 	Year                            int                     `json:"year,omitempty" example:"1995"`
 	Overview                        string                  `json:"overview,omitempty"`
-	Versions                        []WatchFileVersion      `json:"versions" doc:"Every playable file of the item; empty, never null"`
-	PlaybackVariants                []WatchPlaybackVariant  `json:"playback_variants,omitempty" doc:"Logical watch choices, each spanning one or more ordered parts"`
+	Versions                        []WatchFileVersion      `json:"versions" doc:"Every playable file of the item; video versions are ordered in server preference order (highest resolution, then HDR, then file size, with first presentation parts before later parts), while audiobook and ebook versions keep part and file order; empty, never null"`
+	PlaybackVariants                []WatchPlaybackVariant  `json:"playback_variants,omitempty" doc:"Logical watch choices in server recommendation order: explicitly scoped file first, then the viewer's remembered edition, then standard before theatrical before other cuts, then first-part quality. playback_variants[0] is the recommended edition"`
 	Subtitles                       []WatchSubtitle         `json:"subtitles" doc:"Empty, never null"`
 	Intro                           *WatchMarker            `json:"intro,omitempty"`
 	Credits                         *WatchMarker            `json:"credits,omitempty"`
@@ -47,6 +47,8 @@ type WatchDetail struct {
 	UserData                        *WatchUserData          `json:"user_data,omitempty" doc:"The acting profile's progress; absent without a profile or progress"`
 	SeriesID                        string                  `json:"series_id,omitempty" doc:"Owning series of an episode"`
 	SeriesTitle                     string                  `json:"series_title,omitempty"`
+	EpisodeLabels                   string                  `json:"episode_labels,omitempty" enum:"air_date" doc:"The series' episode labels, as on CatalogItem: air_date means show air_date where the season and episode numbers would go; absent or unknown means show the numbers" example:"air_date"`
+	AirDate                         *string                 `json:"air_date,omitempty" format:"date" doc:"An episode's air date, YYYY-MM-DD; sent when episode_labels is air_date"`
 	SeasonNumber                    int                     `json:"season_number,omitempty"`
 	EpisodeNumber                   int                     `json:"episode_number,omitempty"`
 	EffectiveSubtitleLanguage       *string                 `json:"effective_subtitle_language,omitempty" pattern:"^(?:[a-z]{2,3}(?:-[0-9A-Za-z]{1,8})*|x(?:-[0-9A-Za-z]{1,8})+)?$" doc:"The subtitle language the profile's preferences resolve to: BCP 47 tag; empty when the preference is None"`
@@ -203,16 +205,16 @@ type WatchPlaybackVariant struct {
 	PresentationGroupKey string                     `json:"presentation_group_key,omitempty"`
 	PartCount            int                        `json:"part_count"`
 	TotalDurationSeconds int                        `json:"total_duration_seconds,omitempty"`
-	DefaultFileID        ID                         `json:"default_file_id,omitempty"`
-	Parts                []WatchPlaybackVariantPart `json:"parts" doc:"Ordered; empty, never null"`
+	DefaultFileID        ID                         `json:"default_file_id,omitempty" doc:"Recommended file_id for this variant (its first part's default_file_id)"`
+	Parts                []WatchPlaybackVariantPart `json:"parts" doc:"Ordered by part_index; empty, never null"`
 }
 
 // WatchPlaybackVariantPart holds the interchangeable versions of one part.
 type WatchPlaybackVariantPart struct {
 	PartIndex            int                `json:"part_index"`
-	DefaultFileID        ID                 `json:"default_file_id,omitempty"`
+	DefaultFileID        ID                 `json:"default_file_id,omitempty" doc:"Recommended file_id for this part (the explicitly scoped file_id when present, else versions[0])"`
 	TotalDurationSeconds int                `json:"total_duration_seconds,omitempty"`
-	Versions             []WatchFileVersion `json:"versions" doc:"Empty, never null"`
+	Versions             []WatchFileVersion `json:"versions" doc:"Video versions ordered in server preference order (highest resolution, then HDR, then file size); audiobook and ebook versions keep part and file order; empty, never null"`
 }
 
 // WatchSubtitle is a subtitle available for the item.
@@ -328,7 +330,9 @@ func (reg *Registry) getWatchState(ctx context.Context, in *WatchDetailInput) (*
 	if err != nil {
 		return nil, NewProblem(TypeInternalError, "An unexpected error occurred.")
 	}
-	detail, err := reg.deps.Watch.WatchDetail(ctx, claims.UserID, profileFrom(ctx), string(in.ID), filter)
+	detail, err := readWithLibraryFallback(filter, func(f catalogpkg.AccessFilter) (*catalogpkg.WatchDetail, error) {
+		return reg.deps.Watch.WatchDetail(ctx, claims.UserID, profileFrom(ctx), string(in.ID), f)
+	})
 	if err != nil {
 		return nil, watchDetailProblem(err)
 	}
@@ -389,6 +393,8 @@ func watchDetailOf(d *catalogpkg.WatchDetail) WatchDetail {
 		UserData:                   watchUserDataOf(d.UserData),
 		SeriesID:                   d.SeriesID,
 		SeriesTitle:                d.SeriesTitle,
+		EpisodeLabels:              d.EpisodeLabels,
+		AirDate:                    watchAirDate(d),
 		SeasonNumber:               d.SeasonNumber,
 		EpisodeNumber:              d.EpisodeNumber,
 		EffectiveVersionResolution: d.EffectiveVersionResolution,
@@ -556,4 +562,13 @@ type WatchService interface {
 	WatchDetail(ctx context.Context, userID int, profileID, contentID string, filter catalogpkg.AccessFilter) (*catalogpkg.WatchDetail, error)
 	SetWatchedState(ctx context.Context, userID int, profileID, contentID string, played, recordRewatch bool, filter catalogpkg.AccessFilter) (handlers.WatchedStateView, error)
 	ClearResumePosition(ctx context.Context, userID int, profileID, contentID string, filter catalogpkg.AccessFilter) error
+}
+
+// watchAirDate is the episode's air date, sent only for a date-labeled series:
+// a numbered episode's player shows its numbers.
+func watchAirDate(d *catalogpkg.WatchDetail) *string {
+	if d.EpisodeLabels == "" {
+		return nil
+	}
+	return datePtr(d.AirDate)
 }

@@ -13,6 +13,8 @@ import {
 import { detectFormFactor } from "./form-factor";
 import { networkInformation, type NetworkInformationLike } from "./network-information";
 import type { ProbeMode, ProbeResult } from "./probe-meter";
+import { seedPlaybackCapabilitiesV2 } from "./start-v2";
+import { preconnectToStreamOrigin } from "./stream-url";
 
 /**
  * The connection speed test (docs/design/2026-10-17-buffering-quality.md,
@@ -73,6 +75,10 @@ interface ProbeSchedule {
 
 async function probeSchedule(): Promise<ProbeSchedule> {
   const cap = await v2("GET /api/v2/playback/capabilities");
+  seedPlaybackCapabilitiesV2({ apiBaseUrl: "/api/v2" }, cap);
+  if (cap.bandwidth_probe_url) {
+    preconnectToStreamOrigin(cap.bandwidth_probe_url);
+  }
   const reporting = cap.features.includes("connection_speed_v1") && !!cap.bandwidth_probe_url;
   if (!reporting) {
     return {
@@ -329,6 +335,21 @@ function tabHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
+export type PlaybackNetworkTier = "unmetered" | "metered" | "low_data";
+
+/**
+ * The network tier playback uses for quality selection:
+ * - `low_data` when the browser reports Data Saver (`saveData: true`);
+ * - `metered` on a cellular link without Data Saver;
+ * - `unmetered` otherwise (including browsers that expose no link type).
+ */
+export function playbackNetworkTier(): PlaybackNetworkTier {
+  const connection = networkInformation();
+  if (connection?.saveData === true) return "low_data";
+  if (connection?.type === "cellular") return "metered";
+  return "unmetered";
+}
+
 /**
  * Whether the viewer pays for this link by the byte: Data Saver is on or the
  * browser reports cellular. Such a link is not tested, and a reading taken on
@@ -336,8 +357,7 @@ function tabHidden(): boolean {
  * type counts as unmetered.
  */
 export function onMeteredConnection(): boolean {
-  const connection = networkInformation();
-  return connection?.saveData === true || connection?.type === "cellular";
+  return playbackNetworkTier() !== "unmetered";
 }
 
 /**

@@ -53,6 +53,7 @@ import { FieldGroup } from "./FieldGroup";
 import { MarkerProviderTiles } from "./MarkerProviderTiles";
 import { SettingField } from "./SettingField";
 import { WatchProviderTiles } from "./WatchProviderTiles";
+import { leadingGraphemes } from "@/lib/text";
 
 /**
  * MDBList is the only provider on this page whose credential is a server
@@ -104,7 +105,7 @@ function DisconnectButton({
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              variant="destructive"
               onClick={() => {
                 onConfirm();
                 setOpen(false);
@@ -156,7 +157,7 @@ function presentationFor(providerName: string): SubtitleProviderPresentation {
     SUBTITLE_PROVIDERS[providerName] ?? {
       name: providerName,
       tagline: "web.admin.settings.providers.subtitles.taglineGeneric",
-      monogram: providerName.slice(0, 2),
+      monogram: leadingGraphemes(providerName, 2),
       monogramClass: "bg-muted text-muted-foreground",
     }
   );
@@ -191,6 +192,7 @@ function SubtitleProviderTile({
   const [loadingEditor, setLoadingEditor] = useState(false);
   const [saveAttempted, setSaveAttempted] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const loadGeneration = useRef(0);
   const updateProvider = useUpdateSubtitleProvider();
   const testProvider = useTestSubtitleProvider();
@@ -244,10 +246,12 @@ function SubtitleProviderTile({
     setApiKey(next);
   }
 
-  async function loadEditor() {
+  /** `status` stays up while the editor loads, e.g. the result of a save. */
+  async function loadEditor(status = "") {
     const generation = ++loadGeneration.current;
     setLoadingEditor(true);
-    setFeedback("");
+    setFeedback(status);
+    setLoadFailed(false);
     try {
       const intent = captureProviderEditIntent(providerName, scope);
       const loaded = await getProviderEditor(intent);
@@ -258,7 +262,9 @@ function SubtitleProviderTile({
     } catch {
       if (generation === loadGeneration.current) {
         setEditor(null);
-        setFeedback(t("web.admin.settings.providers.subtitles.loadFailed"));
+        // A save that landed stays reported on its own line: losing the
+        // reload after it must not read as the save itself failing.
+        setLoadFailed(true);
       }
     } finally {
       if (generation === loadGeneration.current) setLoadingEditor(false);
@@ -268,6 +274,11 @@ function SubtitleProviderTile({
   function save(clear: boolean) {
     if (!editor || saveAttempted || loadingEditor || updateProvider.isPending) return;
     setSaveAttempted(true);
+    const savedBody = clear
+      ? { ...editor.body, enabled: false, has_api_key: false, has_credentials: false }
+      : usesAccount
+        ? { ...editor.body, enabled, has_credentials: configured || credentialTyped }
+        : { ...editor.body, enabled, has_api_key: configured || credentialTyped };
     updateProvider.mutate(
       {
         editor,
@@ -278,7 +289,14 @@ function SubtitleProviderTile({
           if (!providerIntentActive(editor.intent)) return;
           resetDrafts();
           onTested(undefined);
-          setFeedback(providerSaveMessage(saved));
+          // The editor still holds the state and validator from before the
+          // save; reload them so the tile shows the stored account, the
+          // switch follows the saved value, and the next save is accepted.
+          // Until the reload lands, the locked tile shows what this save
+          // stored; its stale validator can't be sent, since the tile stays
+          // locked until the reload replaces it.
+          setEditor({ ...editor, body: savedBody });
+          void loadEditor(providerSaveMessage(saved));
         },
         onError: () => {
           if (!providerIntentActive(editor.intent)) return;
@@ -369,6 +387,7 @@ function SubtitleProviderTile({
       }
     >
       {feedback && <p role="status">{feedback}</p>}
+      {loadFailed && <p role="status">{t("web.admin.settings.providers.subtitles.loadFailed")}</p>}
       {loadingEditor && (
         <p role="status">{t("web.admin.settings.providers.subtitles.loadingEditor")}</p>
       )}
@@ -379,6 +398,7 @@ function SubtitleProviderTile({
               label={t("web.admin.settings.providers.subtitles.username")}
               value={username}
               onChange={handleUsernameChange}
+              autoComplete="off"
               description={
                 canonical.has_credentials
                   ? t("web.admin.settings.providers.subtitles.usernameKeep")
@@ -452,6 +472,7 @@ function SubtitleProviderTile({
 
 function MDBListTile({
   sensitiveConfigured,
+  managedByEnv,
   restartKeys,
   expanded,
   onExpand,
@@ -460,6 +481,8 @@ function MDBListTile({
   onTested,
 }: {
   sensitiveConfigured: string[];
+  /** The variable that sets the key from the server's environment, if any. */
+  managedByEnv?: string;
   restartKeys: RestartKeyMatcher;
   expanded: boolean;
   onExpand: () => void;
@@ -474,7 +497,11 @@ function MDBListTile({
   const [testing, setTesting] = useState(false);
 
   const configured = sensitiveConfigured.includes("mdblist.api_key");
-  const hasDraft = apiKey.trim() !== "";
+  const managed = managedByEnv != null;
+  // A key typed before the environment took it over is ignored where it is
+  // read, so the field, Test and the unsaved guard all use the environment's.
+  const draft = managed ? "" : apiKey;
+  const hasDraft = draft.trim() !== "";
   useReportUnsavedChanges(hasDraft);
 
   async function save() {
@@ -483,7 +510,7 @@ function MDBListTile({
       return;
     }
     try {
-      await updateSettings.mutateAsync({ "mdblist.api_key": apiKey });
+      await updateSettings.mutateAsync({ "mdblist.api_key": draft });
       setApiKey("");
       onTested(undefined);
       toast.success(t("web.admin.settings.providers.mdblist.saved"));
@@ -510,7 +537,7 @@ function MDBListTile({
         checkConnection.mutateAsync({
           kind: "mdblist",
           body: {
-            values: { "mdblist.api_key": apiKey },
+            values: { "mdblist.api_key": draft },
             dirty_keys: hasDraft ? ["mdblist.api_key"] : [],
           },
         }),
@@ -572,7 +599,7 @@ function MDBListTile({
       </p>
       <SecretField
         label={t("web.admin.settings.providers.mdblist.apiKey")}
-        value={apiKey}
+        value={draft}
         configured={configured}
         onChange={(next) => {
           // The failure describes the key that was tested, not the new one.
@@ -580,18 +607,21 @@ function MDBListTile({
           setApiKey(next);
         }}
         restartRequired={restartKeys.has("mdblist.api_key")}
+        managedByEnv={managedByEnv}
       />
       <ProviderPanelActions test={test}>
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => void save()}
-          disabled={updateSettings.isPending}
-        >
-          {updateSettings.isPending
-            ? t("web.admin.settings.providers.mdblist.saving")
-            : t("common.save")}
-        </Button>
+        {managed ? null : (
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void save()}
+            disabled={updateSettings.isPending}
+          >
+            {updateSettings.isPending
+              ? t("web.admin.settings.providers.mdblist.saving")
+              : t("common.save")}
+          </Button>
+        )}
         <Button
           type="button"
           size="sm"
@@ -603,7 +633,7 @@ function MDBListTile({
             ? t("web.admin.settings.providers.mdblist.testing")
             : t("web.admin.settings.providers.mdblist.testConnection")}
         </Button>
-        {configured ? (
+        {configured && !managed ? (
           <DisconnectButton
             title={t("web.admin.settings.providers.mdblist.clearTitle")}
             description={t("web.admin.settings.providers.mdblist.clearDescription")}
@@ -683,6 +713,7 @@ export default function ProvidersSettings() {
           <ProviderTileGrid>
             <MDBListTile
               sensitiveConfigured={form.sensitiveConfigured}
+              managedByEnv={form.envVar("mdblist.api_key")}
               restartKeys={restartKeys}
               expanded={expandedTile === "mdblist"}
               onExpand={() => setExpandedTile("mdblist")}

@@ -16,6 +16,12 @@ import (
 type secretHandling int
 
 const (
+	tablePluginProvisionOwnership = "plugin_provision_ownership"
+	tablePluginAuthBindings       = "plugin_auth_bindings"
+	tablePluginAuthIdentities     = "plugin_auth_identities"
+)
+
+const (
 	// secretLeftOut tables hold short-lived secrets (sessions, sign-in flows,
 	// reset and verification tokens): the dump leaves their rows out, so a
 	// restore brings none back and every client signs in again.
@@ -61,6 +67,13 @@ type scrubSpec struct {
 	// fromLive are the columns that say where the service is and how this
 	// server signs in to it, taken from the live row with the same key.
 	fromLive []string
+	// fromLiveRefs are fromLive columns that name a row of another table
+	// (column -> "table.key"). One takes the live value when it is NULL or
+	// names a row the restored table has. Otherwise the live choice can't be
+	// kept and the backup's was replaced, so the row gets neither: the
+	// column is cleared, the row turned off, and it is reported in
+	// result.Limited.
+	fromLiveRefs map[string]string
 	// cleared is the value, as SQL, each credential column gets where the
 	// live server has no such row.
 	cleared map[string]string
@@ -86,6 +99,10 @@ type carrySpec struct {
 	// exists in the restored data and its accounts keep their credentials
 	// (ownerCarried).
 	owned string
+	// ownedForColumns, when set, builds the owned predicate from the restored
+	// table's actual columns so backups taken before a schema expansion do not
+	// fail SQL analysis on absent columns.
+	ownedForColumns func(columns []string) string
 	// owners are the columns naming the accounts a row belongs to, which
 	// ownerCarried checks.
 	owners []string
@@ -94,6 +111,12 @@ type carrySpec struct {
 	// limit, when set, turns a switch off on a carried row instead of
 	// dropping it.
 	limit *carryLimit
+	// staged, when set, is a text column under a unique constraint besides
+	// the key, such as a destination's per-profile name. Before the upsert
+	// the restored rows it will update move to a value no live row can
+	// hold, so values swapped since the backup don't collide part way
+	// through the upsert on any schema the backup has (stageCarried).
+	staged string
 	// binding, when set, is a nullable column that narrows what a row's
 	// credential may do. A live row holding a value there is carried only
 	// when the restored schema has the column and what the value names is in
@@ -125,8 +148,10 @@ const (
 	columnInstallation  = "plugin_installation_id"
 	columnProfileID     = "profile_id"
 	columnBaseURL       = "base_url"
+	columnPluginConfig  = "plugin_config"
 	columnAPIKeyRef     = "api_key_ref" //nolint:gosec // G101: a column name, not a credential
 	columnURL           = "url"
+	columnBorrowedFrom  = "request_integration_id"
 )
 
 // ownerCarried is the SQL condition, over the live row r, that the account
@@ -149,7 +174,7 @@ func grantCarried(table string) string {
 
 // pluginInstalled is the SQL condition, over the live row r, that its
 // plugin installation is in the restored data.
-const pluginInstalled = `EXISTS (SELECT 1 FROM plugin_installations i WHERE i.id = r.plugin_installation_id)`
+const pluginInstalled = `EXISTS (SELECT 1 FROM carried_plugins i WHERE i.id = r.plugin_installation_id)`
 
 // profileOf is the SQL condition that the account in the account column has
 // the profile in the profile column in the restored data. A profile id is
@@ -185,6 +210,8 @@ var secretTables = []secretTable{
 	{name: "jellycompat_playback_sessions", handling: secretLeftOut, why: "Jellyfin-protocol playback sessions"},
 	{name: "abs_sessions", handling: secretLeftOut, why: "Audiobookshelf-protocol sessions"},
 	{name: "abs_playback_sessions", handling: secretLeftOut, why: "Audiobookshelf playback sessions, whose id alone opens the public track route"},
+	{name: "abs_media_item_shares", handling: secretLeftOut, why: "Audiobookshelf share links, whose slug alone opens the shared book"},
+	{name: "abs_media_item_share_sessions", handling: secretLeftOut, why: "listener sessions of Audiobookshelf share links"},
 	{name: "oauth_sessions", handling: secretLeftOut, why: "OIDC sign-ins in progress"},
 	{name: "oauth_completions", handling: secretLeftOut, why: "OIDC sign-ins waiting to be redeemed"},
 	{name: "oauth_native_starts", handling: secretLeftOut, why: "native-app OIDC sign-ins in progress"},
@@ -231,11 +258,9 @@ var secretTables = []secretTable{
 	}},
 	{name: "abs_rss_feeds", handling: secretCarried, why: "audiobook RSS feed links", carry: &carrySpec{
 		key: "id", same: []string{"id", columnUserID, "slug"}, credential: everyRow,
-		owners: []string{columnUserID},
-		owned: ownerCarried(columnUserID) + `
-			AND EXISTS (SELECT 1 FROM media_items m WHERE m.content_id = r.library_item_id)
-			AND (r.profile_id IS NULL OR ` + profileOf("r.user_id", "r.profile_id::text") + `)`,
-		describe: `format('RSS feed %s (account %s)', r.id, r.user_id)`,
+		owners:          []string{columnUserID},
+		ownedForColumns: absRSSFeedOwnedCondition,
+		describe:        `format('RSS feed %s (account %s)', r.id, r.user_id)`,
 	}},
 	{name: "webhook_sync_connections", handling: secretCarried, why: "Plex and Jellyfin webhook sync secrets", carry: &carrySpec{
 		key: "id", same: []string{"id", columnUserID, "webhook_secret"}, credential: everyRow,
@@ -253,7 +278,7 @@ var secretTables = []secretTable{
 
 	// Links and providers that sign people in: one removed since the backup
 	// would let its external account sign in again.
-	{name: "plugin_auth_identities", handling: secretCarried, why: "external sign-in links (OIDC, LDAP) of accounts", carry: &carrySpec{
+	{name: tablePluginAuthIdentities, handling: secretCarried, why: "external sign-in links (OIDC, LDAP) of accounts", carry: &carrySpec{
 		key: "id", same: []string{"id", columnInstallation, "external_subject", columnUserID}, credential: everyRow,
 		owners: []string{columnUserID}, owned: ownerCarried(columnUserID) + ` AND ` + pluginInstalled,
 		describe: `format('sign-in link %s %L (account %s)', r.id, r.username, r.user_id)`,
@@ -263,10 +288,10 @@ var secretTables = []secretTable{
 	// would create gets no wider a policy under the restored data than live
 	// (carried_grants). Otherwise it is carried with account creation off,
 	// so the people already linked still sign in.
-	{name: "plugin_auth_bindings", handling: secretCarried, why: "sign-in providers", carry: &carrySpec{
+	{name: tablePluginAuthBindings, handling: secretCarried, why: "sign-in providers", carry: &carrySpec{
 		key: "id", same: []string{"id", columnInstallation, "capability_id"}, credential: everyRow, owned: pluginInstalled,
 		describe: `format('sign-in provider %s (%s)', r.id, r.capability_id)`,
-		limit: &carryLimit{column: columnAutoProvision, keep: grantCarried("plugin_auth_bindings"),
+		limit: &carryLimit{column: columnAutoProvision, keep: grantCarried(tablePluginAuthBindings),
 			why: "account creation turned off: a new account would get more access under the backup's access groups than here"},
 	}},
 
@@ -298,6 +323,13 @@ var secretTables = []secretTable{
 		key: "id", same: []string{"id", columnUserID}, credential: everyRow,
 		owners: []string{columnUserID}, owned: ownerCarried(columnUserID) + ` AND ` + profileExists,
 		describe: `format('notification webhook %s %L (account %s)', r.id, r.name, r.user_id)`,
+		staged:   "name",
+	}},
+	{name: "notification_plugin_destinations", handling: secretCarried, why: "plugin notification destinations", carry: &carrySpec{
+		key: "id", same: []string{"id", columnUserID}, credential: everyRow,
+		owners: []string{columnUserID}, owned: ownerCarried(columnUserID) + ` AND ` + profileExists,
+		describe: `format('plugin notification destination %s %L (account %s)', r.id, r.name, r.user_id)`,
+		staged:   "name",
 	}},
 	{name: "notification_email_prefs", handling: secretCarried, why: "notification email addresses", carry: &carrySpec{
 		key: columnUserID + ", " + columnProfileID, same: []string{columnUserID, columnProfileID}, credential: everyRow,
@@ -335,6 +367,10 @@ var secretTables = []secretTable{
 		key: "id", same: []string{"id", columnInstallation, "config_key"}, credential: everyRow, owned: pluginInstalled,
 		describe: `format('configuration %L of plugin installation %s', r.config_key, r.plugin_installation_id)`,
 	}},
+	{name: tablePluginProvisionOwnership, handling: secretCarried, why: "deployment plugin ownership", carry: &carrySpec{
+		key: columnInstallation, same: []string{columnInstallation}, credential: everyRow, owned: pluginInstalled,
+		describe: `format('deployment ownership of plugin installation %s', r.plugin_installation_id)`,
+	}},
 	{name: "plugin_instance_state", handling: secretCarried, why: "plugin state, which may hold an outside account's tokens", carry: &carrySpec{
 		key: "plugin_installation_id, host_scope, state_key", same: []string{columnInstallation, "host_scope", "state_key"}, credential: everyRow, owned: pluginInstalled,
 		describe: `format('state %L of plugin installation %s', r.state_key, r.plugin_installation_id)`,
@@ -366,9 +402,20 @@ var secretTables = []secretTable{
 		key: "id", fromLive: []string{columnBaseURL, columnAPIKeyRef}, cleared: map[string]string{columnAPIKeyRef: "''"},
 		describe: `format('autoscan connection %s %L', t.id, t.name)`,
 	}},
+	// Whether a connection borrows a request server's URL and key belongs
+	// with its own URL and key, so it comes from the live row too. When the
+	// live row borrows a request server the backup doesn't have, the
+	// backup's borrow was replaced, so the connection borrows nothing and is
+	// turned off until an administrator points it somewhere again.
+	{name: "issue_tracker_connections", handling: secretScrubbed, why: "issue tracker connections' API keys and settings", scrub: &scrubSpec{
+		key: "id", fromLive: []string{columnBaseURL, "api_key_ciphertext", "config_ciphertext", "secrets_url", columnBorrowedFrom},
+		fromLiveRefs: map[string]string{columnBorrowedFrom: "request_integrations.id"},
+		cleared:      map[string]string{"api_key_ciphertext": "''", "config_ciphertext": "''", "secrets_url": "''", columnBorrowedFrom: "NULL"}, off: columnEnabled,
+		describe: `format('issue tracker connection %s %L', t.id, t.name)`,
+	}},
 	{name: "request_integrations", handling: secretScrubbed, why: "request integrations' API keys", scrub: &scrubSpec{
-		key: "id", fromLive: []string{columnBaseURL, columnAPIKeyRef, "plugin_config"},
-		cleared: map[string]string{columnAPIKeyRef: "''", "plugin_config": "'{}'"}, off: columnEnabled,
+		key: "id", fromLive: []string{columnBaseURL, columnAPIKeyRef, columnPluginConfig},
+		cleared: map[string]string{columnAPIKeyRef: "''", columnPluginConfig: "'{}'"}, off: columnEnabled,
 		describe: `format('request integration %s %L', t.id, t.name)`,
 	}},
 	{name: tableLibraryCollections, handling: secretRestored, why: urlSlug},
@@ -384,6 +431,7 @@ var secretTables = []secretTable{
 	{name: "idgen_machine_leases", handling: secretRestored, why: workerLease},
 	{name: "web_push_delivery_attempts", handling: secretRestored, why: deliveryHistory},
 	{name: "webhook_delivery_attempts", handling: secretRestored, why: deliveryHistory},
+	{name: "plugin_destination_delivery_attempts", handling: secretRestored, why: deliveryHistory},
 	{name: "download_subscription_exclusions", handling: secretRestored, why: "a download subscription's rules, not a destination"},
 }
 
@@ -410,16 +458,20 @@ func leftOutTables() []string {
 // carriedKinds is what the restore output calls the carried tables.
 const carriedKinds = "API keys, pending invitations, invite codes, autoscan webhook tokens, audiobook RSS feed links, " +
 	"Plex and Jellyfin webhook sync secrets, external sign-in links and providers, watch-provider connections, " +
-	"plugin configuration and state, and notification destinations " +
-	"(push registrations, webhooks, email addresses, Discord links, server channels)"
+	"plugin configuration, state and deployment ownership, and notification destinations " +
+	"(push registrations, webhooks, plugin destinations, email addresses, Discord links, server channels)"
 
 // CarriedCredentials is what DatabaseLoader.CarryCredentials did.
 type CarriedCredentials struct {
+	// pluginProvisionRestricted records a release or sign-in restriction
+	// that a declaration must not override.
+	pluginProvisionRestricted bool
+
 	// Kept counts the live rows kept, by table.
 	Kept map[string]int
 	// Dropped names the live credentials left out because their owner is
-	// not in the restored data or has more authority there, without key
-	// material.
+	// not in the restored data, is another account there (sameAccount), or
+	// has more authority there, without key material.
 	Dropped []string
 	// Stricter names the security switches kept at the live server's
 	// stricter value (stricterFlags).
@@ -440,14 +492,14 @@ type CarriedCredentials struct {
 // carryCredentials replaces the restored database's credentials with the
 // live server's (liveURL), or with none when liveURL is "", and prints
 // what it kept and dropped.
-func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL string, out io.Writer) error {
+func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL string, out io.Writer) (bool, error) {
 	carriedRows, err := loader.CarryCredentials(ctx, dbURL, liveURL)
 	if err != nil {
-		return fmt.Errorf("replacing the restored %s: %w", carriedKinds, err)
+		return false, fmt.Errorf("replacing the restored %s: %w", carriedKinds, err)
 	}
 	if liveURL == "" {
 		_, _ = fmt.Fprintf(out, "Left out the backup's %s; create new ones after Silo starts.\n", carriedKinds)
-		return nil
+		return carriedRows.pluginProvisionRestricted, nil
 	}
 	if len(carriedRows.Absent) > 0 {
 		_, _ = fmt.Fprintf(out, "The backup's schema predates %s; this server's rows of them are not carried.\n", strings.Join(carriedRows.Absent, ", "))
@@ -463,7 +515,7 @@ func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL
 	}
 	_, _ = fmt.Fprintf(out, "Kept this server's %s in place of the backup's: %s.\n", carriedKinds, strings.Join(kept, ", "))
 	if len(carriedRows.Dropped) > 0 {
-		_, _ = fmt.Fprintf(out, "Dropped %d whose owner is not in the backup or has more authority there than here, or that the backup's older schema cannot hold beside another account's: %s\n",
+		_, _ = fmt.Fprintf(out, "Dropped %d whose owner is not in the backup, is another account there with the same id, or has more authority there than here, or that the backup's older schema cannot hold beside another account's: %s\n",
 			len(carriedRows.Dropped), strings.Join(carriedRows.Dropped, ", "))
 	}
 	if len(carriedRows.Cleared) > 0 {
@@ -477,7 +529,7 @@ func carryCredentials(ctx context.Context, loader DatabaseLoader, dbURL, liveURL
 		kept := counted(len(carriedRows.Stricter), "security switch as this server has it", "security switches as this server has them")
 		_, _ = fmt.Fprintf(out, "Kept %s, stricter than the backup: %s\n", kept, strings.Join(carriedRows.Stricter, ", "))
 	}
-	return nil
+	return carriedRows.pluginProvisionRestricted, nil
 }
 
 // CarryCredentials replaces the carried secretTables rows of dbURL with
@@ -490,7 +542,7 @@ func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (
 	for i := range live {
 		live[i] = "[]"
 	}
-	liveState := liveCredentials{scrubbed: slices.Repeat([]string{"[]"}, len(scrubbed))}
+	liveState := liveCredentials{plugins: "[]", scrubbed: slices.Repeat([]string{"[]"}, len(scrubbed))}
 	if liveURL != "" {
 		var err error
 		if liveState, err = readLiveCredentials(ctx, liveURL, tables, live); err != nil {
@@ -504,6 +556,9 @@ func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	result := CarriedCredentials{Kept: map[string]int{}}
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := preparePluginCredentialCarry(ctx, tx, liveState); err != nil {
+			return err
+		}
 		// A backup of an older schema may predate a table.
 		present, presentErr := tablesPresent(ctx, tx, append(slices.Clone(tables), scrubbed...))
 		if presentErr != nil {
@@ -518,12 +573,14 @@ func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (
 		}
 		tables, live = keepWhere(tables, live, keep)
 		scrubbed, liveState.scrubbed = keepWhere(scrubbed, liveState.scrubbed, keep)
+		if err := sameAccounts(ctx, tx, liveState.accounts); err != nil {
+			return err
+		}
 		// The stricter switches first, so the authority the carry compares
 		// is the restored server's as it will start: an account kept
 		// disabled, a library deleted since restored disabled.
 		if liveURL != "" {
-			var err error
-			if result.Stricter, err = keepStricterFlags(ctx, tx, liveState.stricter); err != nil {
+			if err := keepStricterFlags(ctx, tx, liveState.stricter, &result); err != nil {
 				return err
 			}
 		}
@@ -534,6 +591,11 @@ func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (
 			return err
 		}
 		for i, table := range tables {
+			if table.name == "stream_nodes" {
+				if err := reconcileRestoredStreamNodeReferences(ctx, tx, live[i]); err != nil {
+					return fmt.Errorf("stream_nodes historical references: %w", err)
+				}
+			}
 			if err := table.carryInto(ctx, tx, live[i], &result); err != nil {
 				return fmt.Errorf("%s: %w", table.name, err)
 			}
@@ -543,7 +605,10 @@ func (l PGLoader) CarryCredentials(ctx context.Context, dbURL, liveURL string) (
 				return fmt.Errorf("%s: %w", table.name, err)
 			}
 		}
-		return nil
+		if err := pauseGroupMappings(ctx, tx, &result); err != nil {
+			return fmt.Errorf("access-group mappings: %w", err)
+		}
+		return advanceAccountIDs(ctx, tx, liveState.accounts)
 	})
 	return result, err
 }
@@ -579,10 +644,14 @@ func keepWhere(tables []secretTable, rows []string, keep func(secretTable) bool)
 }
 
 // carriedOwners writes carried_owners, the accounts whose live credentials
-// the restored database keeps: those in it with no more authority there
-// than live.
+// the restored database keeps: those that are the same account in it
+// (same_accounts) with no more authority there than live.
 func carriedOwners(ctx context.Context, tx pgx.Tx, live map[int]accountAuthority) error {
-	ids := slices.Sorted(maps.Keys(live))
+	var ids []int
+	if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(r.id ORDER BY r.id), '{}') FROM unnest($1::bigint[]) AS r(id) WHERE `+sameAccount("id"),
+		slices.Sorted(maps.Keys(live))).Scan(&ids); err != nil {
+		return err
+	}
 	restored, err := readAuthority(ctx, tx, ids)
 	if err != nil {
 		return err
@@ -620,7 +689,12 @@ func carriedGrants(ctx context.Context, tx pgx.Tx, tables []secretTable, live []
 // authority of the accounts they belong to, and the policy each row that
 // grants an account would give it.
 type liveCredentials struct {
+	plugins            string
+	pluginOwnership    bool
+	pluginCallbackMode bool
+
 	authority map[int]accountAuthority
+	accounts  liveAccounts
 	grants    map[grantKey]grantPolicy
 	// stricter is each stricterFlags entry's live rows.
 	stricter []liveFlags
@@ -638,7 +712,13 @@ func readLiveCredentials(ctx context.Context, liveURL string, tables []secretTab
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := readPluginCredentialState(ctx, tx, &state); err != nil {
+			return err
+		}
 		for i, table := range tables {
+			if table.name == tablePluginProvisionOwnership && !state.pluginOwnership {
+				continue
+			}
 			sql := fmt.Sprintf(`SELECT coalesce(json_agg(t), '[]')::text FROM %s t WHERE %s`, table.name, table.carry.credential)
 			if err := tx.QueryRow(ctx, sql).Scan(&into[i]); err != nil {
 				return fmt.Errorf("%s: %w", table.name, err)
@@ -649,6 +729,9 @@ func readLiveCredentials(ctx context.Context, liveURL string, tables []secretTab
 			return err
 		}
 		if state.authority, err = readAuthority(ctx, tx, owners); err != nil {
+			return err
+		}
+		if state.accounts, err = readLiveAccounts(ctx, tx); err != nil {
 			return err
 		}
 		if state.grants, err = inviteePolicies(ctx, tx, tables, into); err != nil {
@@ -684,9 +767,26 @@ func (t secretTable) scrubInto(ctx context.Context, tx pgx.Tx, live string, resu
 	}
 	has := func(col string) bool { return slices.Contains(columns, col) }
 	rows := fmt.Sprintf(`json_populate_recordset(NULL::%s, $1::json) r`, t.name)
-	var set []string
+	var set, unkept []string
 	for _, col := range slices.DeleteFunc(slices.Clone(s.fromLive), func(col string) bool { return !has(col) }) {
+		if ref, ok := s.fromLiveRefs[col]; ok {
+			table, key, _ := strings.Cut(ref, ".")
+			missing := fmt.Sprintf("r.%s IS NOT NULL AND NOT EXISTS (SELECT 1 FROM %s x WHERE x.%s = r.%s)", col, table, key, col)
+			set = append(set, fmt.Sprintf("%s = CASE WHEN %s THEN NULL ELSE r.%s END", col, missing, col))
+			unkept = append(unkept, missing)
+			continue
+		}
 		set = append(set, fmt.Sprintf("%s = r.%s", col, col))
+	}
+	if len(unkept) > 0 && s.off != "" && has(s.off) {
+		missing := strings.Join(unkept, " OR ")
+		limited, err := collectStrings(ctx, tx, fmt.Sprintf(`SELECT %s || ': turned off, since it borrows a connection the backup does not have'
+			FROM %s t, %s WHERE t.%s = r.%s AND (%s)`, s.describe, t.name, rows, s.key, s.key, missing), live)
+		if err != nil {
+			return err
+		}
+		result.Limited = append(result.Limited, limited...)
+		set = append(set, fmt.Sprintf("%s = CASE WHEN %s THEN false ELSE t.%s END", s.off, missing, s.off))
 	}
 	if len(set) > 0 {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s t SET %s FROM %s WHERE t.%s = r.%s`,
@@ -739,6 +839,17 @@ func tableColumns(ctx context.Context, tx pgx.Tx, table string) ([]string, error
 // dropped: it cannot hold them all, and keeping one would hand it the others'.
 func (t secretTable) carryInto(ctx context.Context, tx pgx.Tx, live string, result *CarriedCredentials) error {
 	c := t.carry
+	signIn := t.name == tablePluginAuthBindings || t.name == tablePluginAuthIdentities
+	if live == "[]" {
+		deleted, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s t WHERE %s`, t.name, c.credential))
+		if err != nil {
+			return err
+		}
+		if signIn && deleted.RowsAffected() > 0 {
+			result.pluginProvisionRestricted = true
+		}
+		return nil
+	}
 	rows := fmt.Sprintf(`json_populate_recordset(NULL::%s, $1::json) r`, t.name)
 	columns, err := tableColumns(ctx, tx, t.name)
 	if err != nil {
@@ -746,6 +857,9 @@ func (t secretTable) carryInto(ctx context.Context, tx pgx.Tx, live string, resu
 	}
 	keyColumns := strings.Split(c.key, ", ")
 	owned := c.owned
+	if c.ownedForColumns != nil {
+		owned = c.ownedForColumns(columns)
+	}
 	if b := c.binding; b != nil {
 		if slices.Contains(columns, b.column) {
 			owned = fmt.Sprintf(`(%s) AND (r.%s IS NULL OR %s)`, owned, b.column, b.exists)
@@ -761,9 +875,10 @@ func (t secretTable) carryInto(ctx context.Context, tx pgx.Tx, live string, resu
 		return err
 	}
 	if len(restoredKey) > 0 && !sameColumns(restoredKey, keyColumns) {
+		baseOwned := owned
 		owned = fmt.Sprintf(`(%s) AND NOT EXISTS (SELECT 1 FROM (SELECT r.* FROM %s WHERE %s) o
 			WHERE ROW(%s) = ROW(%s) AND ROW(%s) IS DISTINCT FROM ROW(%s))`,
-			c.owned, rows, c.owned, prefixed("o.", restoredKey), prefixed("r.", restoredKey),
+			baseOwned, rows, baseOwned, prefixed("o.", restoredKey), prefixed("r.", restoredKey),
 			prefixed("o.", keyColumns), prefixed("r.", keyColumns))
 		keyColumns = restoredKey
 	}
@@ -774,10 +889,25 @@ func (t secretTable) carryInto(ctx context.Context, tx pgx.Tx, live string, resu
 	}
 	result.Dropped = append(result.Dropped, dropped...)
 	same := slices.DeleteFunc(slices.Clone(c.same), func(col string) bool { return !slices.Contains(columns, col) })
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s t WHERE %s AND NOT EXISTS (
+	deleted, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s t WHERE %s AND NOT EXISTS (
 		SELECT 1 FROM %s WHERE (%s) AND (%s) = (%s))`,
-		t.name, c.credential, rows, owned, prefixed("r.", same), prefixed("t.", same)), live); err != nil {
+		t.name, c.credential, rows, owned, prefixed("r.", same), prefixed("t.", same)), live)
+	if err != nil {
 		return err
+	}
+	if signIn && (len(dropped) > 0 || deleted.RowsAffected() > 0) {
+		result.pluginProvisionRestricted = true
+	}
+	if t.name == tablePluginAuthBindings && !result.pluginProvisionRestricted {
+		sql := fmt.Sprintf(`SELECT EXISTS (
+			SELECT 1 FROM %s JOIN plugin_auth_bindings t USING (id)
+			WHERE (%s) AND t.plugin_installation_id = r.plugin_installation_id
+				AND t.capability_id = r.capability_id
+				AND ((t.enabled AND NOT r.enabled) OR (t.auto_provision AND NOT r.auto_provision))
+		)`, rows, owned)
+		if err := tx.QueryRow(ctx, sql, live).Scan(&result.pluginProvisionRestricted); err != nil {
+			return err
+		}
 	}
 	var set []string
 	for _, col := range columns {
@@ -794,10 +924,16 @@ func (t secretTable) carryInto(ctx context.Context, tx pgx.Tx, live string, resu
 			if err != nil {
 				return err
 			}
+			if signIn && len(limited) > 0 {
+				result.pluginProvisionRestricted = true
+			}
 			for _, row := range limited {
 				result.Limited = append(result.Limited, row+": "+l.why)
 			}
 		}
+	}
+	if err := c.stageCarried(ctx, tx, t.name, columns, keyColumns, rows, owned, live); err != nil {
+		return err
 	}
 	tag, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE
 		SELECT %s FROM %s WHERE %s
@@ -827,26 +963,34 @@ func (t secretTable) carryInto(ctx context.Context, tx pgx.Tx, live string, resu
 	return nil
 }
 
-// primaryKeyColumns lists the columns of table's primary key, in key order;
-// none when it has no primary key.
-func primaryKeyColumns(ctx context.Context, tx pgx.Tx, table string) ([]string, error) {
-	return collectStrings(ctx, tx, `
-		SELECT a.attname::text
-		FROM pg_index i
-		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-		WHERE i.indrelid = $1::regclass AND i.indisprimary
-		ORDER BY array_position(i.indkey::int2[], a.attnum)`, table)
-}
-
-// sameColumns reports whether a and b name the same columns in any order.
-func sameColumns(a, b []string) bool {
-	return len(a) == len(b) && !slices.ContainsFunc(a, func(col string) bool { return !slices.Contains(b, col) })
-}
-
-func prefixed(prefix string, columns []string) string {
-	out := make([]string, len(columns))
-	for i, col := range columns {
-		out[i] = prefix + col
+// pauseGroupMappings turns off every sign-in provider's access-group mapping
+// in the restored data, and forgets the group memberships its carried
+// sign-in links recorded. The mappings and their access groups come back as
+// the backup has them, while the providers and links are the live server's:
+// the backup's rules could place people the live provider signs in into
+// groups wider than they have live, and a recorded membership's answer
+// fence could run ahead of the restored answer sequence. An administrator
+// reviews the rules and turns each mapping back on, which re-checks its
+// accounts. Accounts keep the access groups the backup has.
+func pauseGroupMappings(ctx context.Context, tx pgx.Tx, result *CarriedCredentials) error {
+	present, err := tableExists(ctx, tx, "plugin_auth_group_mappings")
+	if err != nil || !present {
+		return err
 	}
-	return strings.Join(out, ", ")
+	paused, err := collectStrings(ctx, tx, `UPDATE plugin_auth_group_mappings
+		SET state = 'off', revision = revision + 1, updated_at = NOW()
+		WHERE state <> 'off' RETURNING plugin_installation_id::text`)
+	if err != nil {
+		return err
+	}
+	for _, id := range paused {
+		result.Limited = append(result.Limited, fmt.Sprintf(
+			"access groups from sign-in provider %s turned off: review its group rules and turn them back on", id))
+	}
+	if _, err := tx.Exec(ctx, `UPDATE plugin_auth_identities
+		SET group_membership = NULL, group_membership_source = '', group_membership_seen_at = NULL, group_membership_seq = 0
+		WHERE group_membership IS NOT NULL OR group_membership_seq <> 0`); err != nil {
+		return fmt.Errorf("clearing recorded group memberships: %w", err)
+	}
+	return nil
 }

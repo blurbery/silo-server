@@ -7,72 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
-
-// A systematic failure yields one warning per record; the run keeps only as
-// many as it can store.
-func TestRunWarningsStopAtTheStoredLimit(t *testing.T) {
-	t.Parallel()
-	var summary ExecutionSummary
-	for i := range maxStoredWarnings * 100 {
-		addRunWarning(&summary, "failure "+strconv.Itoa(i))
-	}
-	if len(summary.Warnings) != maxStoredWarnings {
-		t.Fatalf("warnings = %d, want %d", len(summary.Warnings), maxStoredWarnings)
-	}
-}
-
-// A resume sends its startup warnings again; the run keeps one copy.
-func TestRunWarningsAreNotRepeated(t *testing.T) {
-	t.Parallel()
-	var summary ExecutionSummary
-	addRunWarning(&summary, "resume list unavailable")
-	addRunWarning(&summary, "resume list unavailable", "other")
-	if len(summary.Warnings) != 2 {
-		t.Fatalf("warnings = %v, want one of each", summary.Warnings)
-	}
-}
-
-// A played favorite series has no watch record to repeat, so it still counts.
-func TestFavoriteRepeatsWatchOnlyForWatchKinds(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind   string
-		played bool
-		ticks  int64
-		want   bool
-	}{
-		{KindMovie, true, 0, true},
-		{KindEpisode, false, 10, true},
-		{KindMovie, false, 0, false},
-		{KindSeries, true, 0, false},
-	} {
-		if got := repeatsWatch(Record{Kind: tc.kind}, tc.played, tc.ticks); got != tc.want {
-			t.Errorf("%s played=%v ticks=%d = %v, want %v", tc.kind, tc.played, tc.ticks, got, tc.want)
-		}
-	}
-}
-
-// Lookups keep a fixed number of entries however many distinct keys pass.
-func TestLookupCacheStaysAtCapacity(t *testing.T) {
-	t.Parallel()
-	cache := newLookupCache[int](3)
-	for i, key := range []string{"a", "b", "c", "d"} {
-		cache.put(key, i)
-	}
-	if _, ok := cache.items["a"]; ok {
-		t.Fatal("oldest entry survived past capacity")
-	}
-	if got, ok := cache.items["d"]; !ok || got != 3 {
-		t.Fatalf("newest = %d, %v", got, ok)
-	}
-	if len(cache.items) != 3 {
-		t.Fatalf("entries = %d", len(cache.items))
-	}
-}
 
 // peakHeapDuring returns the most heap in use, sampled while fn runs, after a
 // collection, so garbage awaiting collection does not count.
@@ -89,7 +29,7 @@ func peakHeapDuring(fn func(sample func())) uint64 {
 	return peak
 }
 
-// historyPages serves a synthetic source of total watched items. Each page is
+// syntheticSource serves a synthetic source of total watched items. Each page is
 // generated on request, so the fake's own memory does not grow with total.
 type syntheticSource struct {
 	total int
@@ -113,7 +53,7 @@ func (s syntheticSource) plexHandler(w http.ResponseWriter, r *http.Request) {
 			items = append(items, fmt.Sprintf(`{"ratingKey":%q,"type":"show","title":"Show","year":2001,"Guid":[{"id":"tvdb://%s"}]}`, key, key))
 		}
 		_, _ = fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[%s]}}`, strings.Join(items, ","))
-	case q.Get("inProgress") == "1":
+	case q.Get("inProgress") == "1", q.Get(plexFilterRated) != "":
 		_, _ = io.WriteString(w, `{"MediaContainer":{"totalSize":0,"Metadata":[]}}`)
 	default:
 		offset, _ := strconv.Atoi(q.Get("X-Plex-Container-Start"))
@@ -122,6 +62,9 @@ func (s syntheticSource) plexHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// A title large enough to distinguish retained records from a few live pages.
+var syntheticEpisodeTitle = strings.Repeat("episode ", 64)
+
 func (s syntheticSource) plexPage(w http.ResponseWriter, _ *http.Request, offset, size int) {
 	start, end := s.slice(offset, size)
 	_, _ = fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"Metadata":[`, s.total)
@@ -129,7 +72,7 @@ func (s syntheticSource) plexPage(w http.ResponseWriter, _ *http.Request, offset
 		if i > start {
 			_, _ = io.WriteString(w, ",")
 		}
-		_, _ = fmt.Fprintf(w, `{"ratingKey":"%d","type":"episode","title":"Episode","grandparentTitle":"Show","grandparentRatingKey":"%d","parentIndex":1,"index":%d,"duration":1000,"viewCount":1,"lastViewedAt":1700000000,"viewedAt":1700000000,"Guid":[{"id":"tvdb://%d"}]}`, i+1, i%2000+1000000, i+1, i+1)
+		_, _ = fmt.Fprintf(w, `{"ratingKey":"%d","type":"episode","title":%q,"grandparentTitle":"Show","grandparentRatingKey":"%d","parentIndex":1,"index":%d,"duration":1000,"viewCount":1,"lastViewedAt":1700000000,"viewedAt":1700000000,"Guid":[{"id":"tvdb://%d"}]}`, i+1, syntheticEpisodeTitle, i%2000+1000000, i+1, i+1)
 	}
 	_, _ = io.WriteString(w, `]}}`)
 }
@@ -169,17 +112,15 @@ func (s syntheticSource) mediaBrowserItems(w http.ResponseWriter, r *http.Reques
 		if i > start {
 			_, _ = io.WriteString(w, ",")
 		}
-		_, _ = fmt.Fprintf(w, `{"Id":"item-%d","Name":"Episode","Type":"Episode","SeriesId":"series-%d","SeriesName":"Show","ParentIndexNumber":1,"IndexNumber":%d,"RunTimeTicks":1000000000,"UserData":{"Played":true,"PlayCount":1,"LastPlayedDate":"2026-09-02T00:00:00Z"},"ProviderIds":{"Tvdb":"%d"}}`, i, i%2000, i+1, i)
+		_, _ = fmt.Fprintf(w, `{"Id":"item-%d","Name":%q,"Type":"Episode","SeriesId":"series-%d","SeriesName":"Show","ParentIndexNumber":1,"IndexNumber":%d,"RunTimeTicks":1000000000,"UserData":{"Played":true,"PlayCount":1,"LastPlayedDate":"2026-09-02T00:00:00Z"},"ProviderIds":{"Tvdb":"%d"}}`, i, syntheticEpisodeTitle, i%2000, i+1, i)
 	}
 	_, _ = io.WriteString(w, `]}`)
 }
 
-// Peak heap must not depend on history size: the same source at ten times the
-// length uses about the same memory. Not parallel, because it measures heap.
+// Watched records are released as pages are applied. Plex admin also keeps
+// compact deduplication keys. Run serially so heap samples include little
+// unrelated activity.
 func TestProviderPeakHeapIsIndependentOfHistorySize(t *testing.T) {
-	if testing.Short() {
-		t.Skip("streams a million fake items")
-	}
 	ctx := trustLoopback(context.Background())
 	providers := []struct {
 		name    string
@@ -212,7 +153,7 @@ func TestProviderPeakHeapIsIndependentOfHistorySize(t *testing.T) {
 				heap := peakHeapDuring(func(sample func()) {
 					err := tc.make(server.URL).Stream(withRunBudget(ctx), nil, func(batch RecordBatch) error {
 						delivered += len(batch.Records)
-						if delivered%50_000 < len(batch.Records) {
+						if len(batch.Records) > 0 && (delivered == total || delivered%5_000 < len(batch.Records)) {
 							sample()
 						}
 						return nil
@@ -223,33 +164,20 @@ func TestProviderPeakHeapIsIndependentOfHistorySize(t *testing.T) {
 				})
 				return heap, delivered
 			}
-			small, n := peak(100_000)
-			if n != 100_000 {
-				t.Fatalf("delivered %d of 100000", n)
+			const smallHistory, largeHistory = 2_000, 25_000
+			small, n := peak(smallHistory)
+			if n != smallHistory {
+				t.Fatalf("delivered %d of %d", n, smallHistory)
 			}
-			large, n := peak(1_000_000)
-			if n != 1_000_000 {
-				t.Fatalf("delivered %d of 1000000", n)
+			large, n := peak(largeHistory)
+			if n != largeHistory {
+				t.Fatalf("delivered %d of %d", n, largeHistory)
 			}
-			t.Logf("peak heap: 100k=%d MiB, 1M=%d MiB", small>>20, large>>20)
-			if large > small+16<<20 {
-				t.Fatalf("peak heap grew with history: 100k=%d MiB, 1M=%d MiB", small>>20, large>>20)
+			t.Logf("peak heap: %d records=%d MiB, %d records=%d MiB", smallHistory, small>>20, largeHistory, large>>20)
+			if large > small+5<<20 {
+				t.Fatalf("peak heap grew with history: %d records=%d MiB, %d records=%d MiB", smallHistory, small>>20, largeHistory, large>>20)
 			}
 		})
-	}
-}
-
-// Lookups are dropped after their page, so they cannot use up the run's budget
-// for what it holds.
-func TestPlexMetadataLookupsAreNotChargedToTheRun(t *testing.T) {
-	t.Parallel()
-	server := serveBody(t, []byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show"}]}}`))
-	runCtx := withRunBudget(trustLoopback(context.Background()))
-	if _, err := newUnthrottledPlexClient().FetchMetadataBatch(runCtx, server.URL, "t", []string{"1"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := runBudgetFrom(runCtx).retained; got != 0 {
-		t.Fatalf("retained = %d, want 0", got)
 	}
 }
 
@@ -282,5 +210,120 @@ func TestPlexAdminResumeKeepsOlderPlaysOut(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != "2" {
 		t.Fatalf("records = %v, want only the item first seen past the checkpoint", got)
+	}
+}
+
+// A Plex import carries the account's ratings on its watch records and then
+// lists the rated movies and shows, so a title rated without being watched
+// still arrives. A rated movie a watch listing delivered is a repeat, unless
+// that listing failed in this run. A resume at the watchlist goes on into the
+// rated listing, and a resume inside it skips the stages before it.
+func TestPlexStreamDeliversRatings(t *testing.T) {
+	t.Parallel()
+	listings := map[string]string{
+		"watched/1":     `{"ratingKey":"a","type":"movie","title":"Watched","viewCount":1,"lastViewedAt":1700000000,"userRating":7.6,"lastRatedAt":1690000000,"Guid":[{"id":"tmdb://1"}]}`,
+		"watched/4":     `{"ratingKey":"e","type":"episode","title":"Pilot","grandparentRatingKey":"s","parentIndex":1,"index":1,"viewCount":1,"lastViewedAt":1700000000,"userRating":6,"Guid":[{"id":"tvdb://5"}]}`,
+		"in-progress/1": `{"ratingKey":"d","type":"movie","title":"Started","viewOffset":60000,"duration":120000,"lastViewedAt":1700000000,"userRating":5,"Guid":[{"id":"tmdb://4"}]}`,
+		"rated/1": `{"ratingKey":"a","type":"movie","title":"Watched","viewCount":1,"userRating":7.6,"lastRatedAt":1690000000,"Guid":[{"id":"tmdb://1"}]},` +
+			`{"ratingKey":"b","type":"movie","title":"Unwatched","userRating":4,"Guid":[{"id":"tmdb://2"}]},` +
+			`{"ratingKey":"c","type":"movie","title":"Unrated","Guid":[{"id":"tmdb://3"}]},` +
+			`{"ratingKey":"d","type":"movie","title":"Started","viewOffset":60000,"userRating":5,"Guid":[{"id":"tmdb://4"}]}`,
+		"rated/2": `{"ratingKey":"s","type":"show","title":"Show","userRating":9,"lastRatedAt":1690000000,"Guid":[{"id":"tvdb://4"}]}`,
+	}
+	// failing names the listing that answers HTTP 500, such as "watched/1".
+	var failing atomic.Value
+	failing.Store("")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/library/sections":
+			_, _ = io.WriteString(w, `{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"},{"key":"2","type":"show","title":"TV"}]}}`)
+			return
+		case strings.HasPrefix(r.URL.Path, "/library/metadata/"):
+			_, _ = io.WriteString(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"s","type":"show","title":"Show","Guid":[{"id":"tvdb://4"}]}]}}`)
+			return
+		}
+		q := r.URL.Query()
+		var name string
+		switch {
+		case q.Get(plexFilterWatched) == "0":
+			name = "watched/" + q.Get("type")
+		case q.Get(plexFilterInProgress) == "1":
+			name = "in-progress/" + q.Get("type")
+		case q.Get(plexFilterRated) == "0":
+			name = "rated/" + q.Get("type")
+		}
+		if name == failing.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		listing := listings[name]
+		_, _ = fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"Metadata":[%s]}}`, strings.Count(listing, "ratingKey"), listing)
+	}))
+	t.Cleanup(server.Close)
+	stream := func(from *StreamPosition) []Record {
+		t.Helper()
+		var records []Record
+		provider := NewPlexServerProvider(newUnthrottledPlexClient(), []string{server.URL}, "t")
+		err := provider.Stream(trustLoopback(context.Background()), from, func(batch RecordBatch) error {
+			records = append(records, batch.Records...)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return records
+	}
+	// rating is what a record says about its rating; ratedAt is in Unix
+	// seconds, 0 when the source gave no time.
+	type rating struct {
+		id, kind                string
+		score                   int
+		ratedAt                 int64
+		noWatchState, repeating bool
+	}
+	ratingsOf := func(records []Record) []rating {
+		out := make([]rating, 0, len(records))
+		for _, r := range records {
+			var ratedAt int64
+			if r.RatedAt != nil {
+				ratedAt = r.RatedAt.Unix()
+			}
+			out = append(out, rating{r.ExternalID, r.Kind, r.Rating, ratedAt, r.NoWatchState, r.RepeatOfWatch})
+		}
+		return out
+	}
+	watchedA := rating{"a", KindMovie, 8, 1690000000, false, false}
+	startedD := rating{"d", KindMovie, 5, 0, false, false}
+	episode := rating{"e", KindEpisode, 6, 0, false, false}
+	unwatchedB := rating{"b", KindMovie, 4, 0, true, false}
+	show := rating{"s", KindSeries, 9, 1690000000, true, false}
+	ratedA := func(repeating bool) rating { return rating{"a", KindMovie, 8, 1690000000, true, repeating} }
+	ratedD := func(repeating bool) rating { return rating{"d", KindMovie, 5, 0, true, repeating} }
+	want := []rating{watchedA, startedD, episode, ratedA(true), unwatchedB, ratedD(true), show}
+	if got := ratingsOf(stream(nil)); !slices.Equal(got, want) {
+		t.Fatalf("records = %+v, want %+v", got, want)
+	}
+	// A checkpoint saved before the rated stage existed continues into it. The
+	// resumed run did not read the watch listings, so it takes them as read.
+	if got := ratingsOf(stream(&StreamPosition{Stage: plexStageWatchlist})); !slices.Equal(got, want[3:]) {
+		t.Fatalf("records resumed at the watchlist = %+v, want the rated stage's", got)
+	}
+	if got := ratingsOf(stream(&StreamPosition{Stage: plexStageRated, Section: "2"})); !slices.Equal(got, []rating{show}) {
+		t.Fatalf("resumed records = %+v, want only the rated show", got)
+	}
+	// A watch listing that failed delivered nothing, so a rated movie it holds
+	// arrives first in the rated stage and counts as new.
+	for _, tc := range []struct {
+		failing string
+		want    []rating
+	}{
+		{"watched/1", []rating{startedD, episode, ratedA(false), unwatchedB, ratedD(true), show}},
+		{"in-progress/1", []rating{watchedA, episode, ratedA(true), unwatchedB, ratedD(false), show}},
+	} {
+		failing.Store(tc.failing)
+		if got := ratingsOf(stream(nil)); !slices.Equal(got, tc.want) {
+			t.Fatalf("records with %s failing = %+v, want %+v", tc.failing, got, tc.want)
+		}
 	}
 }

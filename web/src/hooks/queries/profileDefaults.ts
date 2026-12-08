@@ -24,8 +24,8 @@ import { SETTING_DEFINITIONS, type SettingKey } from "@/lib/settingsContract";
  * this is that logic with the key as a parameter.
  */
 
-const PROFILE_SCOPE: SettingIdentity = { scope: "profile" };
-const DEVICE_SCOPE: SettingIdentity = { scope: "profile_device" };
+export const PROFILE_SCOPE: SettingIdentity = { scope: "profile" };
+export const DEVICE_SCOPE: SettingIdentity = { scope: "profile_device" };
 
 /** Whether the contract lets this key be overridden per device. */
 export function isDeviceOverridable(key: SettingKey): boolean {
@@ -55,7 +55,9 @@ export function useProfileDefaultWriter(effective: EffectiveSettingsMap | undefi
       } catch (error) {
         // Nothing to clear is the state this asks for.
         if (isSettingValueMissing(error)) return;
-        throw error;
+        // The profile value is already stored, so callers must not read this
+        // as a change that wasn't saved; the settings re-read decides.
+        throw new Error("Couldn't clear this device's override", { cause: error });
       }
     },
     [clearValue, effective, setValue],
@@ -63,8 +65,9 @@ export function useProfileDefaultWriter(effective: EffectiveSettingsMap | undefi
 
   /** Clear the profile row, and any device row shadowing it, so the key inherits again. */
   const reset = useCallback(
-    async (key: SettingKey) => {
+    async (key: SettingKey, assertActive?: () => void) => {
       const clearScope = async (identity: SettingIdentity) => {
+        assertActive?.();
         try {
           await clearValue.mutateAsync({ key, identity });
         } catch (error) {

@@ -12,6 +12,7 @@ import {
 } from "./authPage.test-support";
 import InviteClaim from "./InviteClaim";
 import accepted from "../../../contracts/api/v2/fixtures/invitation_accepted.json";
+import policyFixture from "../../../contracts/api/v2/fixtures/get_password_policy_ok.json";
 const auth = vi.hoisted(() => ({ completeLogin: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, loading: false, completeLogin: auth.completeLogin }),
@@ -77,6 +78,7 @@ beforeEach(() => {
     if (String(url).endsWith("/accept")) return submit();
     if (String(url).endsWith("/capabilities"))
       return json({ revision: "1", state: "available", default_profile: true, profileless: true });
+    if (String(url).endsWith("/auth/password-policy")) return json(policyFixture);
     return lookup();
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -260,10 +262,20 @@ it.each([
   { status: 429, type: "rate_limited", message: /Too many requests from this network/ },
   { status: 501, type: "capability_unsupported", message: /cannot create the profile required/ },
   { status: 409, type: "conflict", message: /An account already uses this email address/ },
-  { status: 422, type: "validation_failed", message: /Password must not exceed 72 bytes/ },
+  // A policy refusal: the field detail names the rule, not the summary.
+  { status: 422, type: "validation_failed", message: /Include at least one capital letter/ },
 ])("lets the invitee retry after a $status $type refusal", async ({ status, type, message }) => {
   submit = async () =>
-    problemResponse(status, type, { detail: "Password must not exceed 72 bytes." });
+    problemResponse(status, type, {
+      detail: "The request did not pass validation; see errors.",
+      errors: [
+        {
+          location: "body.password",
+          code: "invalid",
+          detail: "Include at least one capital letter.",
+        },
+      ],
+    });
   mount();
   await fill();
   send();
@@ -284,4 +296,45 @@ it("still treats a server error as an unconfirmed result", async () => {
   send();
   await screen.findByText(/We could not confirm the result/);
   expect(screen.getByRole("button", { name: "Create account" })).toBeDisabled();
+});
+
+it("shows a password the policy refuses under its field and ties the field to it", async () => {
+  mount();
+  await screen.findByLabelText("Email");
+  const password = screen.getByLabelText("Password", { exact: true });
+  fireEvent.change(password, { target: { value: "short" } });
+  fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "short" } });
+  send();
+  expect(await screen.findByText("Use at least 8 characters.")).toBeInTheDocument();
+  expect(password).toHaveAttribute("aria-invalid", "true");
+  expect(password).toHaveAccessibleDescription("Use at least 8 characters.");
+  expect(posts()).toHaveLength(0);
+
+  fireEvent.change(password, { target: { value: "shorter" } });
+  expect(password).not.toHaveAttribute("aria-invalid");
+  expect(screen.queryByText("Use at least 8 characters.")).not.toBeInTheDocument();
+  // The confirmation now differs, and its own error names that.
+  const confirmation = screen.getByLabelText("Confirm password");
+  expect(confirmation).toHaveAttribute("aria-invalid", "true");
+  expect(confirmation).toHaveAccessibleDescription("Passwords do not match");
+});
+
+it("shows a password the server refuses under its field and ties the field to it", async () => {
+  submit = async () =>
+    problemResponse(422, "validation_failed", {
+      detail: "The request did not pass validation; see errors.",
+      errors: [
+        {
+          location: "body.password",
+          code: "invalid",
+          detail: "Include at least one capital letter.",
+        },
+      ],
+    });
+  mount();
+  await fill();
+  send();
+  const password = screen.getByLabelText("Password", { exact: true });
+  await waitFor(() => expect(password).toHaveAttribute("aria-invalid", "true"));
+  expect(password).toHaveAccessibleDescription("Include at least one capital letter.");
 });

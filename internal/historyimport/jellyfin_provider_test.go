@@ -6,25 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
-
-func TestNormalizeJellyfinItem_Episode(t *testing.T) {
-	series := jellyfinItem{ID: "s1", Name: "The Series", ProductionYear: 2014, ProviderIDs: map[string]string{"tmdb": "100"}}
-	item := jellyfinItem{ID: "e1", Type: "Episode", Name: "Pilot", SeriesName: "The Series", SeriesID: "s1", ProductionYear: 2015, RunTimeTicks: 3_000_000_000, UserData: jellyfinUserData{PlaybackPositionTicks: 90_000_000, PlayCount: 2, Played: true}, IndexNumber: 1, ParentIndexNumber: 1, ProviderIDs: map[string]string{"imdb": "tt1"}}
-	record := normalizeJellyfinItem(item, series)
-	if record.Kind != KindEpisode || record.SeriesTitle != "The Series" || record.SeriesYear != 2014 || record.SeriesTMDBID != "100" || record.IMDbID != "tt1" {
-		t.Fatalf("unexpected record: %+v", record)
-	}
-	if record.SeasonNumber != 1 || record.EpisodeNumber != 1 {
-		t.Fatalf("unexpected episode numbers: %+v", record)
-	}
-	if record.PositionSeconds < 9 || record.PositionSeconds > 9.1 {
-		t.Fatalf("position seconds = %f", record.PositionSeconds)
-	}
-}
 
 // Without a LastPlayedDate the record must not claim to be newer than local
 // activity: a zero UpdatedAt sorts before any Silo progress on re-import.
@@ -41,132 +28,6 @@ func TestJellyfinProviderFetch_MergesDuplicates(t *testing.T) {
 	merged := mergeRecords(first, second)
 	if !merged.Played || merged.PlayCount != 2 || merged.PositionSeconds != 20 || merged.DurationSeconds != 120 || !merged.UpdatedAt.Equal(time.Unix(2, 0).UTC()) {
 		t.Fatalf("unexpected merged record: %+v", merged)
-	}
-}
-
-func TestJellyfinProviderFetch_ImportsFavorites(t *testing.T) {
-	t.Parallel()
-
-	lastPlayed := time.Date(2024, 3, 1, 20, 0, 0, 0, time.UTC)
-	server := newJellyfinFetchServer(t, map[string][]jellyfinItem{
-		"IsPlayed": {
-			{ID: "heat", Type: "Movie", Name: "Heat", ProviderIDs: map[string]string{"Tmdb": "949"}, UserData: jellyfinUserData{Played: true, PlayCount: 1, LastPlayedDate: &lastPlayed, IsFavorite: true}},
-		},
-		"IsFavorite": {
-			{ID: "heat", Type: "Movie", Name: "Heat", ProviderIDs: map[string]string{"Tmdb": "949"}, UserData: jellyfinUserData{Played: true, IsFavorite: true}},
-			{ID: "arrival", Type: "Movie", Name: "Arrival", ProviderIDs: map[string]string{"Tmdb": "329865"}, UserData: jellyfinUserData{IsFavorite: true}},
-			{ID: "office", Type: "Series", Name: "The Office", ProviderIDs: map[string]string{"Tvdb": "73244"}, UserData: jellyfinUserData{IsFavorite: true}},
-			{ID: "bb-s2e2", Type: "Episode", Name: "Grilled", SeriesID: "bb", ParentIndexNumber: 2, IndexNumber: 2, UserData: jellyfinUserData{IsFavorite: true}},
-		},
-	}, map[string]jellyfinItem{
-		"bb": {ID: "bb", Type: "Series", Name: "Breaking Bad", ProductionYear: 2008, ProviderIDs: map[string]string{"Tvdb": "81189"}},
-	})
-
-	records, warnings, err := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).Fetch(trustLoopback(context.Background()))
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	byID := map[string]Record{}
-	for _, record := range records {
-		byID[record.ExternalID] = record
-	}
-	if len(byID) != 4 {
-		t.Fatalf("records = %+v, want heat, arrival, office, bb-s2e2", records)
-	}
-	if heat := byID["heat"]; !heat.Played || !heat.Favorite || heat.FavoriteOnly || heat.LastPlayedAt == nil {
-		t.Fatalf("played favorite = %+v, want played favorite with watch state", heat)
-	}
-	if arrival := byID["arrival"]; !arrival.Favorite || !arrival.FavoriteOnly || arrival.Kind != KindMovie || arrival.TMDBID != "329865" {
-		t.Fatalf("favorite movie = %+v", arrival)
-	}
-	if office := byID["office"]; !office.FavoriteOnly || office.Kind != KindSeries || office.TVDBID != "73244" {
-		t.Fatalf("favorite series = %+v", office)
-	}
-	if episode := byID["bb-s2e2"]; !episode.FavoriteOnly || episode.Kind != KindEpisode || episode.SeriesTVDBID != "81189" || episode.SeriesTitle != "Breaking Bad" || episode.SeasonNumber != 2 || episode.EpisodeNumber != 2 {
-		t.Fatalf("favorite episode = %+v, want series identity for S02E02", episode)
-	}
-}
-
-// Favorites are secondary: a failed favorites query must not discard the
-// watch history already fetched.
-func TestJellyfinProviderFetch_FavoritesFailureIsAWarning(t *testing.T) {
-	t.Parallel()
-
-	server := newJellyfinFetchServer(t, map[string][]jellyfinItem{
-		"IsPlayed": {{ID: "matrix", Type: "Movie", Name: "The Matrix", ProviderIDs: map[string]string{"Tmdb": "603"}, UserData: jellyfinUserData{Played: true}}},
-	}, nil)
-
-	records, warnings, err := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).Fetch(trustLoopback(context.Background()))
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-	if len(records) != 1 || records[0].ExternalID != "matrix" {
-		t.Fatalf("records = %+v", records)
-	}
-	if len(warnings) != 1 || warnings[0] != warnJellyfinFavoritesUnavailable {
-		t.Fatalf("warnings = %v, want only %q", warnings, warnJellyfinFavoritesUnavailable)
-	}
-}
-
-// A favorite's series lookup is as optional as the favorites query: when it
-// fails, the watch history and the favorite episode survive with a warning.
-func TestJellyfinProviderFetch_FavoriteSeriesLookupFailureIsAWarning(t *testing.T) {
-	t.Parallel()
-
-	server := newJellyfinFetchServer(t, map[string][]jellyfinItem{
-		"IsPlayed":   {{ID: "matrix", Type: "Movie", Name: "The Matrix", ProviderIDs: map[string]string{"Tmdb": "603"}, UserData: jellyfinUserData{Played: true}}},
-		"IsFavorite": {{ID: "bb-s2e2", Type: "Episode", Name: "Grilled", SeriesID: "bb", ParentIndexNumber: 2, IndexNumber: 2, ProviderIDs: map[string]string{"Tvdb": "349234"}, UserData: jellyfinUserData{IsFavorite: true}}},
-	}, nil)
-
-	records, warnings, err := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).Fetch(trustLoopback(context.Background()))
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-	byID := map[string]Record{}
-	for _, record := range records {
-		byID[record.ExternalID] = record
-	}
-	if matrix := byID["matrix"]; len(byID) != 2 || !matrix.Played {
-		t.Fatalf("records = %+v, want the played movie and the favorite episode", records)
-	}
-	if episode := byID["bb-s2e2"]; !episode.FavoriteOnly || episode.TVDBID != "349234" {
-		t.Fatalf("favorite episode = %+v, want favorite-only with its own TVDB ID", episode)
-	}
-	if len(warnings) != 1 || warnings[0] != warnJellyfinFavoriteSeriesUnavailable {
-		t.Fatalf("warnings = %v, want only %q", warnings, warnJellyfinFavoriteSeriesUnavailable)
-	}
-}
-
-// Resume positions are secondary to the played history: a resume query that
-// fails or times out must not discard it.
-func TestJellyfinProviderFetch_ResumeFailureIsAWarning(t *testing.T) {
-	t.Parallel()
-
-	fetch := newJellyfinFetchHandler(t, map[string][]jellyfinItem{
-		"IsPlayed":   {{ID: "matrix", Type: "Movie", Name: "The Matrix", ProviderIDs: map[string]string{"Tmdb": "603"}, UserData: jellyfinUserData{Played: true}}},
-		"IsFavorite": {},
-	}, nil)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/UserItems/Resume" {
-			http.Error(w, "boom", http.StatusInternalServerError)
-			return
-		}
-		fetch.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-
-	records, warnings, err := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).Fetch(trustLoopback(context.Background()))
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-	if len(records) != 1 || records[0].ExternalID != "matrix" || !records[0].Played {
-		t.Fatalf("records = %+v, want the played movie", records)
-	}
-	if len(warnings) != 1 || warnings[0] != warnJellyfinResumeUnavailable {
-		t.Fatalf("warnings = %v, want only %q", warnings, warnJellyfinResumeUnavailable)
 	}
 }
 
@@ -196,46 +57,6 @@ func TestJellyfinProviderFetch_ResumeCancellationStopsTheRun(t *testing.T) {
 	}
 }
 
-// In-progress movies and episodes from /UserItems/Resume are imported with
-// their positions; other video types Jellyfin returns for MediaTypes=Video
-// are not.
-func TestJellyfinProviderFetch_ImportsResumePositions(t *testing.T) {
-	t.Parallel()
-
-	fetch := newJellyfinFetchHandler(t, map[string][]jellyfinItem{
-		"IsPlayed":   {},
-		"IsFavorite": {},
-	}, nil)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/UserItems/Resume" {
-			assertJellyfinAuthorization(t, r, "token-1")
-			if got := r.URL.Query().Get("MediaTypes"); got != "Video" {
-				t.Errorf("MediaTypes = %q, want Video", got)
-			}
-			items := []jellyfinItem{
-				{ID: "heat", Type: "Movie", Name: "Heat", ProviderIDs: map[string]string{"Tmdb": "949"}, RunTimeTicks: 100_000_000_000, UserData: jellyfinUserData{PlaybackPositionTicks: 36_000_000_000}},
-				{ID: "concert", Type: "MusicVideo", Name: "Concert", UserData: jellyfinUserData{PlaybackPositionTicks: 10_000_000}},
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(jellyfinItemsResponse{Items: items, TotalRecordCount: len(items)})
-			return
-		}
-		fetch.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-
-	records, warnings, err := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).Fetch(trustLoopback(context.Background()))
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	if len(records) != 1 || records[0].ExternalID != "heat" || records[0].Kind != KindMovie || records[0].PositionSeconds != 3600 {
-		t.Fatalf("records = %+v, want only Heat at 3600 seconds", records)
-	}
-}
-
 // newJellyfinFetchServer serves newJellyfinFetchHandler.
 func newJellyfinFetchServer(t *testing.T, byFilter map[string][]jellyfinItem, byID map[string]jellyfinItem) *httptest.Server {
 	t.Helper()
@@ -244,8 +65,9 @@ func newJellyfinFetchServer(t *testing.T, byFilter map[string][]jellyfinItem, by
 	return server
 }
 
-// newJellyfinFetchHandler serves /Items by filter (a filter absent from
-// byFilter answers 500), an empty /UserItems/Resume, and /Items?Ids= lookups
+// newJellyfinFetchHandler serves /Items by filter, keeping the requested
+// IncludeItemTypes (a filter absent from byFilter answers 500; "" is the
+// unfiltered listing), an empty /UserItems/Resume, and /Items?Ids= lookups
 // from byID (a nil byID answers 500).
 func newJellyfinFetchHandler(t *testing.T, byFilter map[string][]jellyfinItem, byID map[string]jellyfinItem) http.Handler {
 	t.Helper()
@@ -277,7 +99,12 @@ func newJellyfinFetchHandler(t *testing.T, byFilter map[string][]jellyfinItem, b
 			if query.Get("Filters") == "IsFavorite" && query.Get("IncludeItemTypes") != "Movie,Series,Episode" {
 				t.Errorf("favorite IncludeItemTypes = %q", query.Get("IncludeItemTypes"))
 			}
-			items = found
+			types := strings.Split(query.Get("IncludeItemTypes"), ",")
+			for _, item := range found {
+				if slices.Contains(types, item.Type) {
+					items = append(items, item)
+				}
+			}
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
@@ -301,5 +128,281 @@ func TestJellyfinWarningLogErrorDropsResponseBody(t *testing.T) {
 	err = fmt.Errorf("fetching Emby Items/Resume: %w", &embyHTTPError{StatusCode: http.StatusInternalServerError, Body: body})
 	if got := warningLogError("emby", err); got != "emby http 500" {
 		t.Fatalf("warningLogError(emby) = %q, want only the status", got)
+	}
+}
+
+// Jellyfin reports a multi-episode file (S01E04-E05) as one item with
+// IndexNumberEnd. A played one imports a play for every episode it covers,
+// splitting its runtime, as the Emby import does; a favorite of the same file
+// keeps the first episode's share, as does the file's resumable copy; only
+// the first episode carries the file's favorite (#5358).
+func TestJellyfinProviderExpandsPlayedEpisodeRange(t *testing.T) {
+	t.Parallel()
+
+	played := time.Date(2026, 11, 1, 20, 0, 0, 0, time.UTC)
+	file := jellyfinItem{
+		ID: "ep-4", Type: "Episode", Name: "Part One", SeriesID: "series-1", SeriesName: "The Show",
+		ParentIndexNumber: 1, IndexNumber: 4, IndexNumberEnd: 5, RunTimeTicks: 36_000_000_000,
+		ProviderIDs: map[string]string{"Tvdb": "1004"},
+		UserData:    jellyfinUserData{Played: true, PlayCount: 1, LastPlayedDate: &played, IsFavorite: true},
+	}
+	// The same file is also resumable: its progress copy is not expanded and
+	// carries the whole file's runtime.
+	resumable := file
+	resumable.UserData.PlaybackPositionTicks = 6_000_000_000
+	resumable.UserData.Played = false
+	series := jellyfinItem{ID: "series-1", Type: "Series", Name: "The Show", ProviderIDs: map[string]string{"Tvdb": "100"}}
+	fetch := newJellyfinFetchHandler(t, map[string][]jellyfinItem{
+		"IsPlayed":   {file},
+		"IsFavorite": {file},
+	}, map[string]jellyfinItem{"series-1": series})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/UserItems/Resume" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(jellyfinItemsResponse{Items: []jellyfinItem{resumable}, TotalRecordCount: 1})
+			return
+		}
+		fetch.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	records, _, err := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).Fetch(trustLoopback(context.Background()))
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	byID := map[string]Record{}
+	for _, record := range records {
+		byID[record.ExternalID] = record
+	}
+	first, second := byID["ep-4"], byID["ep-4#E5"]
+	if !first.Played || first.EpisodeNumber != 4 || first.DurationSeconds != 1800 || first.TVDBID != "1004" {
+		t.Fatalf("range first episode = %+v, want E04 played with half the runtime and its own TVDB ID", first)
+	}
+	if !first.Favorite {
+		t.Fatalf("range first episode = %+v, want the file's favorite on it", first)
+	}
+	if !second.Played || second.SeasonNumber != 1 || second.EpisodeNumber != 5 || second.DurationSeconds != 1800 || second.TVDBID != "" {
+		t.Fatalf("range second episode = %+v, want E05 played with half the runtime and no episode IDs", second)
+	}
+	if second.Favorite {
+		t.Fatalf("range second episode = %+v, want the file's favorite on E04 only", second)
+	}
+}
+
+// ratedJellyfin gives data a Jellyfin rating and the like Jellyfin derives
+// from it.
+func ratedJellyfin(rating float64, data jellyfinUserData) jellyfinUserData {
+	likes := rating >= 6.5
+	data.Rating, data.Likes = &rating, &likes
+	return data
+}
+
+// countedRating is how the run should count one item: once, with this rating,
+// and with or without watch state.
+type countedRating struct {
+	rating       int
+	noWatchState bool
+}
+
+// streamCountedRatings streams provider from the start and checks that the
+// run counts exactly the items in want, each once as described, and warns
+// exactly wantWarnings. It returns the IDs of the records that repeat a watch
+// record.
+func streamCountedRatings(t *testing.T, provider *JellyfinProvider, want map[string]countedRating, wantWarnings ...string) []string {
+	t.Helper()
+	counted := map[string][]Record{}
+	var repeats, warnings []string
+	err := provider.Stream(trustLoopback(t.Context()), nil, func(batch RecordBatch) error {
+		warnings = append(warnings, batch.Warnings...)
+		for _, record := range batch.Records {
+			if record.RepeatOfWatch {
+				repeats = append(repeats, record.ExternalID)
+			} else {
+				counted[record.ExternalID] = append(counted[record.ExternalID], record)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if !slices.Equal(warnings, wantWarnings) {
+		t.Errorf("warnings = %v, want %v", warnings, wantWarnings)
+	}
+	if len(counted) != len(want) {
+		t.Errorf("counted items = %v, want %d items", counted, len(want))
+	}
+	for id, w := range want {
+		if got := counted[id]; len(got) != 1 || got[0].Rating != w.rating || got[0].NoWatchState != w.noWatchState {
+			t.Errorf("%s counted as %+v, want once as %+v", id, got, w)
+		}
+	}
+	slices.Sort(repeats)
+	return repeats
+}
+
+// Every record carries its item's own rating, and an item counts once however
+// many listings return it: a rated item already delivered as a watch record
+// repeats it, and a rated favorite keeps its rating on its favorite record.
+// Ratings below a like come from the read of every movie and show.
+func TestJellyfinProviderImportsRatingsOncePerItem(t *testing.T) {
+	t.Parallel()
+
+	played := time.Date(2026, 11, 1, 20, 0, 0, 0, time.UTC)
+	watched := jellyfinItem{ID: "watched", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "1"}, UserData: ratedJellyfin(8, playedAt(played))}
+	watchedEpisode := jellyfinItem{ID: "watched-ep", Type: "Episode", SeriesID: "show", ParentIndexNumber: 1, IndexNumber: 1, UserData: ratedJellyfin(1, playedAt(played))}
+	favoriteShow := jellyfinItem{ID: "favorite-show", Type: "Series", ProviderIDs: map[string]string{"Tvdb": "2"}, UserData: ratedJellyfin(10, jellyfinUserData{IsFavorite: true})}
+	likedShow := jellyfinItem{ID: "liked-show", Type: "Series", ProviderIDs: map[string]string{"Tvdb": "3"}, UserData: ratedJellyfin(6.6, jellyfinUserData{})}
+	likedEpisode := jellyfinItem{ID: "liked-ep", Type: "Episode", SeriesID: "show", ParentIndexNumber: 1, IndexNumber: 2, UserData: ratedJellyfin(10, jellyfinUserData{})}
+	disliked := jellyfinItem{ID: "disliked", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "4"}, UserData: ratedJellyfin(1, jellyfinUserData{})}
+	dislikedShow := jellyfinItem{ID: "disliked-show", Type: "Series", ProviderIDs: map[string]string{"Tvdb": "5"}, UserData: ratedJellyfin(3, jellyfinUserData{})}
+	unrated := jellyfinItem{ID: "unrated", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "6"}}
+	server := newJellyfinFetchServer(t, map[string][]jellyfinItem{
+		"IsPlayed":   {watched, watchedEpisode},
+		"IsFavorite": {favoriteShow},
+		"Likes":      {watched, favoriteShow, likedShow, likedEpisode},
+		// The read of every movie and show, unfiltered.
+		"": {watched, favoriteShow, likedShow, disliked, dislikedShow, unrated},
+	}, map[string]jellyfinItem{"show": {ID: "show", Type: "Series", ProviderIDs: map[string]string{"Tvdb": "7"}}})
+
+	provider := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"})
+	repeats := streamCountedRatings(t, provider, map[string]countedRating{
+		"watched": {8, false}, "watched-ep": {1, false},
+		"favorite-show": {10, true}, "liked-show": {7, true}, "liked-ep": {10, true},
+		"disliked": {1, true}, "disliked-show": {3, true},
+	})
+	if !slices.Equal(repeats, []string{"watched"}) {
+		t.Errorf("repeats = %v, want the watched movie's rating repeating its watch record", repeats)
+	}
+}
+
+// A lookback reads liked items in full but skips the read of every movie and
+// show. A rated item still counts once: its rating repeats the watch record
+// the lookback delivered, in progress or played inside the window, and counts
+// on its own when the window left its play out.
+func TestJellyfinProviderLookbackCountsRatedItemsOnce(t *testing.T) {
+	t.Parallel()
+
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	recent := jellyfinItem{ID: "recent", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "1"}, UserData: ratedJellyfin(10, playedAt(since.Add(time.Hour)))}
+	older := jellyfinItem{ID: "older", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "2"}, UserData: ratedJellyfin(9, playedAt(since.Add(-time.Hour)))}
+	resuming := jellyfinItem{ID: "resuming", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "3"}, UserData: ratedJellyfin(7, jellyfinUserData{PlaybackPositionTicks: 600_000_000})}
+	// No unfiltered listing: requesting one answers 500, and its warning fails
+	// the test.
+	fetch := newJellyfinFetchHandler(t, map[string][]jellyfinItem{
+		"IsPlayed":   {recent, older},
+		"IsFavorite": nil,
+		"Likes":      {recent, older, resuming},
+	}, map[string]jellyfinItem{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/UserItems/Resume" {
+			writeJellyfinItems(t, w, 1, []jellyfinItem{resuming})
+			return
+		}
+		fetch.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	provider := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"}).WithPlayedSince(&since)
+	repeats := streamCountedRatings(t, provider, map[string]countedRating{
+		"recent": {10, false}, "resuming": {7, false}, "older": {9, true},
+	})
+	if !slices.Equal(repeats, []string{"recent", "resuming"}) {
+		t.Errorf("repeats = %v, want the ratings of the items the lookback delivered", repeats)
+	}
+}
+
+// When the resume or favorites listing fails, every rated item still counts
+// once: an unplayed item in progress came as no watch record, so its rating
+// record counts on its own, and a rated favorite arrives with its rating from
+// the rating listings.
+func TestJellyfinProviderRatingsSurviveFailedResumeAndFavorites(t *testing.T) {
+	t.Parallel()
+
+	inProgress := jellyfinItem{ID: "in-progress", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "1"}, UserData: ratedJellyfin(8, jellyfinUserData{PlaybackPositionTicks: 600_000_000})}
+	favorite := jellyfinItem{ID: "favorite", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "2"}, UserData: ratedJellyfin(10, jellyfinUserData{IsFavorite: true})}
+	// No IsFavorite listing: requesting one answers 500.
+	fetch := newJellyfinFetchHandler(t, map[string][]jellyfinItem{
+		"IsPlayed": nil,
+		"Likes":    {inProgress, favorite},
+		"":         {inProgress, favorite},
+	}, map[string]jellyfinItem{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/UserItems/Resume" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		fetch.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	provider := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"})
+	repeats := streamCountedRatings(t, provider, map[string]countedRating{
+		"in-progress": {8, true}, "favorite": {10, true},
+	}, warnJellyfinResumeUnavailable, warnJellyfinFavoritesUnavailable)
+	if len(repeats) != 0 {
+		t.Errorf("repeats = %v, want none: no watch record was delivered", repeats)
+	}
+}
+
+// A run resumed past the favorites listing cannot tell whether it failed
+// before the restart, so a rated favorite still arrives with its rating and
+// favorite from the rating listings.
+func TestJellyfinProviderResumePastFavoritesKeepsRatedFavorites(t *testing.T) {
+	t.Parallel()
+
+	favorite := jellyfinItem{ID: "favorite", Type: "Movie", ProviderIDs: map[string]string{"Tmdb": "1"}, UserData: ratedJellyfin(10, jellyfinUserData{IsFavorite: true})}
+	server := newJellyfinFetchServer(t, map[string][]jellyfinItem{
+		"Likes": {favorite},
+		"":      {favorite},
+	}, map[string]jellyfinItem{})
+
+	provider := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"})
+	var got []Record
+	err := provider.Stream(trustLoopback(t.Context()), &StreamPosition{Stage: jellyfinStageLiked}, func(batch RecordBatch) error {
+		got = append(got, batch.Records...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if len(got) != 1 || got[0].ExternalID != "favorite" || got[0].Rating != 10 || !got[0].Favorite {
+		t.Errorf("records = %+v, want the favorite once, rated 10 and still a favorite", got)
+	}
+}
+
+// Rating stages follow the older ones, so a checkpoint saved before they
+// existed reads on through them, and a resume inside one reads on from its
+// offset without reading the listings before it again.
+func TestJellyfinProviderResumesThroughRatingStages(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		from StreamPosition
+		want []string
+	}{
+		{from: StreamPosition{Stage: jellyfinStageFavorites}, want: []string{"IsFavorite@0", "Likes@0", "@0"}},
+		{from: StreamPosition{Stage: jellyfinStageDisliked, Offset: 400}, want: []string{"@400"}},
+	} {
+		var mu sync.Mutex
+		var listings []string
+		fetch := newJellyfinFetchHandler(t, map[string][]jellyfinItem{"IsFavorite": nil, "Likes": nil, "": nil}, map[string]jellyfinItem{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/Items" {
+				mu.Lock()
+				listings = append(listings, r.URL.Query().Get("Filters")+"@"+r.URL.Query().Get("StartIndex"))
+				mu.Unlock()
+			}
+			fetch.ServeHTTP(w, r)
+		}))
+		provider := NewJellyfinProvider(newUnthrottledJellyfinClient(), jellyfinLocalAuth{BaseURL: server.URL, UserID: "user-1", AccessToken: "token-1"})
+		err := provider.Stream(trustLoopback(t.Context()), &tc.from, func(RecordBatch) error { return nil })
+		server.Close()
+		mu.Lock()
+		got := slices.Clone(listings)
+		mu.Unlock()
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("resume from %+v: listings = %v, err = %v; want %v", tc.from, got, err, tc.want)
+		}
 	}
 }

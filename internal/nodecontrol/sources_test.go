@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/nodesource"
+	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
 // fakeCatalog answers the catalog checks. With nil maps every source is
@@ -266,29 +267,42 @@ func TestSourceOpenRefusals(t *testing.T) {
 	}
 }
 
-// The node's client exchanges a grant and reports a refusal as the status
-// the opener's retries go by.
-func TestClientOpenSource(t *testing.T) {
-	f := newOpenFixture(t)
-	path := f.library(42, "movie.mkv", "movie bytes")
-	grant := f.mint(nodeA, 42, path)
-	core := httptest.NewServer(f.handler)
-	t.Cleanup(core.Close)
+// An audiobook stream's card names a file per part of the book. Resolve
+// grants the calling node each of them, in order, and leaves source_grant
+// empty, so a node that predates audiobook cards rebuilds nothing. A part
+// that left the catalog fails the whole rebuild.
+func TestResolveGrantsEveryFileOfAnAudiobookCard(t *testing.T) {
+	core := newResolveCore(t, twoNodes, nil)
+	card := playback.NewRecipeCard(7, "profile-1", 50, nodeAURL, playback.TranscodeOpts{
+		SessionID: "abs-session", InputPath: "/books/one.opus", TargetCodecAudio: "aac", SegmentDuration: 6,
+		AudiobookFiles: []playback.AudiobookFile{
+			{MediaFileID: 50, Path: "/books/one.opus", Duration: 600},
+			{MediaFileID: 51, Path: "/books/two.opus", Duration: 300},
+		},
+	})
+	card.RoutingExecutionNodeID = nodeA
+	core.recipes.put("abs-session", card)
 
-	clientA, err := NewClient(core.URL, f.keyA)
-	if err != nil {
-		t.Fatal(err)
+	resolution, status, reason := core.resolve(nodeA, ResolvePurposeHLS, "abs-session", "")
+	if status != http.StatusOK {
+		t.Fatalf("resolve = %d %q", status, reason)
 	}
-	answer, err := clientA.OpenSource(t.Context(), grant)
-	if err != nil || answer.Path != path || answer.Grant == "" {
-		t.Fatalf("open = %+v %v", answer, err)
+	want := []string{
+		fmt.Sprintf("grant:%d:file:50:/books/one.opus", nodeA),
+		fmt.Sprintf("grant:%d:file:51:/books/two.opus", nodeA),
 	}
-	clientB, err := NewClient(core.URL, f.keyB)
-	if err != nil {
-		t.Fatal(err)
+	if resolution.SourceGrant != "" || !slices.Equal(resolution.AudiobookSourceGrants, want) {
+		t.Fatalf("grants = %q %q, want none and %q", resolution.SourceGrant, resolution.AudiobookSourceGrants, want)
 	}
-	_, err = clientB.OpenSource(t.Context(), grant)
-	if refusal, ok := errors.AsType[*nodesource.StatusError](err); !ok || refusal.Status != http.StatusForbidden || !refusal.Fatal() {
-		t.Fatalf("another node's open = %v, want a fatal 403", err)
+	if !resolution.Recipe.IsAudiobookHLSRecipe() || len(resolution.Recipe.AudiobookFiles) != 2 {
+		t.Fatalf("recipe = %+v", resolution.Recipe)
+	}
+	if _, status, reason := core.resolve(nodeB, ResolvePurposeHLS, "abs-session", ""); status != http.StatusForbidden || reason != ResolveWrongRoute {
+		t.Fatalf("another node: resolve = %d %q, want 403 %s", status, reason, ResolveWrongRoute)
+	}
+
+	core.catalog.set(func(c *fakeCatalog) { c.files = map[int]string{50: "/books/one.opus"} })
+	if _, status, reason := core.resolve(nodeA, ResolvePurposeHLS, "abs-session", ""); status != http.StatusGone || reason != ResolveSourceChanged {
+		t.Fatalf("a part left the catalog: resolve = %d %q, want 410 %s", status, reason, ResolveSourceChanged)
 	}
 }

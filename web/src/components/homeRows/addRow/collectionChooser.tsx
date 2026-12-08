@@ -1,12 +1,22 @@
+import type { ReactNode } from "react";
 import { Search } from "lucide-react";
 import { PosterArt } from "@/components/calm/PosterTile";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { CollectionLibrary } from "@/hooks/queries/useAllUserCollections";
 import { useT, type MessageKey } from "@/i18n";
-import type { CollectionFilter } from "./collectionSearch";
+import type { CollectionFilter, CollectionLibraryFilter } from "./collectionSearch";
 
 /**
  * What the collection pickers of Add row share: the search box, the
- * Manual / Smart / Synced filter, and how one collection reads in the list.
+ * Manual / Smart / Synced filter, the library filter, and how one collection
+ * reads in the list.
  * A collection row picks one (CollectionPicker); a row of collections adds
  * several (CollectionsRowEditor).
  */
@@ -18,13 +28,19 @@ const FILTERS: ReadonlyArray<[CollectionFilter, MessageKey]> = [
   ["synced", "web.home.addRow.collection.filterSynced"],
 ];
 
-/** The bar over a collection list: the search box and the type filter. */
+/**
+ * The bar over a collection list: the search box, the type filter and, when
+ * the collections come from more than one library, the library filter.
+ */
 export function CollectionSearchBar({
   count,
   query,
   onQueryChange,
   filter,
   onFilterChange,
+  libraries,
+  library,
+  onLibraryChange,
 }: {
   /** How many collections there are, for the placeholder. */
   count: number;
@@ -32,6 +48,9 @@ export function CollectionSearchBar({
   onQueryChange: (query: string) => void;
   filter: CollectionFilter;
   onFilterChange: (filter: CollectionFilter) => void;
+  libraries: readonly CollectionLibrary[];
+  library: CollectionLibraryFilter;
+  onLibraryChange: (library: CollectionLibraryFilter) => void;
 }) {
   const t = useT();
   return (
@@ -64,12 +83,34 @@ export function CollectionSearchBar({
             type="button"
             aria-pressed={filter === name}
             onClick={() => onFilterChange(name)}
-            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 aria-pressed:bg-background aria-pressed:text-foreground h-8 rounded-lg px-2.5 text-[13px] font-medium outline-none focus-visible:ring-[3px] aria-pressed:shadow-sm"
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 aria-pressed:bg-background aria-pressed:text-foreground h-8 rounded-lg px-2.5 text-[0.8125rem] font-medium outline-none focus-visible:ring-[3px] aria-pressed:shadow-sm"
           >
             {t(label)}
           </button>
         ))}
       </div>
+      {libraries.length > 1 ? (
+        <Select
+          value={String(library)}
+          onValueChange={(value) => onLibraryChange(value === "all" ? "all" : Number(value))}
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={t("web.home.addRow.collection.library")}
+            className="max-w-48 text-[0.8125rem]"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("web.home.addRow.params.allLibraries")}</SelectItem>
+            {libraries.map((entry) => (
+              <SelectItem key={entry.id} value={String(entry.id)}>
+                {entry.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
     </div>
   );
 }
@@ -86,7 +127,7 @@ export function CollectionOptionBody({
   title: string;
   posterUrl?: string;
   thumbhash?: string;
-  meta: string;
+  meta: ReactNode;
   /** The id of the meta line screen readers hear, for the item's aria-describedby. */
   metaId: string;
   /** What screen readers hear in place of `meta`; `meta` when absent. */
@@ -100,13 +141,25 @@ export function CollectionOptionBody({
         className="ring-border/60 aspect-[2/3] w-9 rounded-md ring-1 ring-inset"
       />
       <span className="min-w-0">
-        <span className="block truncate text-sm font-semibold">{title}</span>
-        <span aria-hidden className="text-muted-foreground block truncate text-[13px]">
-          {meta}
+        {/* A cut name keeps its start in either script; w-fit keeps a short
+            one on the page's start side. */}
+        <span dir="auto" className="block w-fit max-w-full truncate text-sm font-semibold">
+          {title}
         </span>
-        <span id={metaId} className="sr-only">
-          {srMeta ?? meta}
-        </span>
+        {srMeta === undefined ? (
+          <span id={metaId} className="text-muted-foreground block truncate text-[0.8125rem]">
+            {meta}
+          </span>
+        ) : (
+          <>
+            <span aria-hidden className="text-muted-foreground block truncate text-[0.8125rem]">
+              {meta}
+            </span>
+            <span id={metaId} className="sr-only">
+              {srMeta}
+            </span>
+          </>
+        )}
       </span>
     </>
   );

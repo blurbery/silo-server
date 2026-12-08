@@ -9,7 +9,7 @@
  */
 
 export const SETTINGS_API_VERSION = 1;
-export const SETTINGS_REVISION = 29;
+export const SETTINGS_REVISION = 32;
 
 export interface SettingSuggestedOption {
   value: string;
@@ -235,6 +235,8 @@ export const SETTING_KEYS = {
   PLAYBACK_CELLULAR_MAX_BITRATE_KBPS: "playback.cellular_max_bitrate_kbps",
   /** Cellular quality */
   PLAYBACK_CELLULAR_PREFERRED_QUALITY: "playback.cellular_preferred_quality",
+  /** Connection path */
+  PLAYBACK_CONNECTION_PATH: "playback.connection_path",
   /** Skip intros */
   PLAYBACK_INTRO_SKIP_MODE: "playback.intro_skip_mode",
   /** Maximum bitrate */
@@ -251,6 +253,8 @@ export const SETTING_KEYS = {
   PLAYBACK_SHOW_MARKER_SOURCE: "playback.show_marker_source",
   /** Subtitle appearance */
   PLAYBACK_SUBTITLE_APPEARANCE: "playback.subtitle_appearance",
+  /** Subtitle brightness */
+  PLAYBACK_SUBTITLE_BRIGHTNESS: "playback.subtitle_brightness",
   /** Preferred subtitle language */
   PLAYBACK_SUBTITLE_LANGUAGE: "playback.subtitle_language",
   /** Subtitles */
@@ -729,7 +733,7 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopes: ["profile", "profile_device"],
     scopeIntroducedIn: [20, 20],
     resolutionOrder: ["profile_device", "profile", "default"],
-    defaultValue: 2000,
+    defaultValue: 10000,
     label: "Cellular maximum bitrate",
     description: "Cap how much data playback may use on mobile data or another metered connection.",
     category: "playback",
@@ -748,7 +752,7 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     scopes: ["profile", "profile_device"],
     scopeIntroducedIn: [20, 20],
     resolutionOrder: ["profile_device", "profile", "default"],
-    defaultValue: "720p",
+    defaultValue: "auto",
     label: "Cellular quality",
     description: "The resolution to play at on mobile data or another metered connection.",
     category: "playback",
@@ -763,6 +767,26 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     ],
     ordered: true,
     constrainedBy: { policyInput: "max_playback_quality", constraint: "ceiling" },
+  },
+  "playback.connection_path": {
+    key: "playback.connection_path",
+    type: "enum",
+    nullable: false,
+    persistence: "client_local",
+    introducedIn: 31,
+    scopes: ["client_local"],
+    scopeIntroducedIn: [31],
+    resolutionOrder: ["client_local", "default"],
+    defaultValue: "automatic",
+    label: "Connection path",
+    description: "Direct only still uses the local network connection when one is available.",
+    category: "playback",
+    control: "select",
+    platforms: ["ios", "macos", "android", "android_tv"],
+    values: [
+      { value: "automatic", label: "Automatic", introducedIn: 31 },
+      { value: "direct_only", label: "Direct only", introducedIn: 31 },
+    ],
   },
   "playback.intro_skip_mode": {
     key: "playback.intro_skip_mode",
@@ -919,6 +943,22 @@ export const SETTING_DEFINITIONS: Record<SettingKey, SettingDefinition> = {
     description: "How subtitles are drawn during playback.",
     category: "playback",
     control: "panel",
+  },
+  "playback.subtitle_brightness": {
+    key: "playback.subtitle_brightness",
+    type: "object",
+    nullable: false,
+    persistence: "remote",
+    introducedIn: 32,
+    scopes: ["profile", "profile_device"],
+    scopeIntroducedIn: [32, 32],
+    resolutionOrder: ["profile_device", "profile", "default"],
+    defaultValue: { sdr: 100, hdr: 100, dolbyVision: 100 },
+    label: "Subtitle brightness",
+    description: "Set separate subtitle brightness for SDR, HDR, and Dolby Vision playback.",
+    category: "playback",
+    control: "panel",
+    platforms: ["web", "ios", "tvos", "macos", "android", "android_tv"],
   },
   "playback.subtitle_language": {
     key: "playback.subtitle_language",

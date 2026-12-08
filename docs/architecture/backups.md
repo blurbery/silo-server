@@ -134,7 +134,8 @@ the drill for that.
 The check value is HKDF-SHA256 over `SECRET_KEY` with info
 `silo/backup-key-check/v1`, 8 bytes, written as 16 hex digits in groups of 4
 (`secret.KeyCheckValue`, beside the data key derivation in
-`internal/secret/cipher.go`). `silo secret check` reads a key on stdin and
+`internal/secret/cipher.go`). `silo secret check` reads a key from the first line
+of stdin, or with `--file` from a key file read as `SECRET_KEY_FILE` is, and
 prints the value, so an operator can tell which key a backup needs without
 showing either key.
 
@@ -270,12 +271,14 @@ can be fetched again and is not copied. Nothing under `backups/` is ever a
 blob a backup carries.
 
 Blobs are copied after the snapshot closes, so the copy is not frozen with it.
-A key replaced in place (library posters, some collection images) may carry
-bytes newer than the snapshot. A referenced key can be deleted during the
-backup: superseded collection image revisions and replaced downloaded
-subtitles are deleted immediately, and only derived media images go through
-the delayed `blob_gc_queue`. No delay is guaranteed for the blobs a backup
-copies. A key missing at copy time is recorded in `missing_blobs` and the
+A key replaced in place (a legacy library poster, some collection images) may
+carry bytes newer than the snapshot. A referenced key can be deleted during the
+backup: replaced downloaded subtitles are deleted immediately, and derived
+media images go through the delayed `blob_gc_queue`. Superseded collection
+image revisions and replaced versioned library posters are queued for the
+artwork revision collector and kept for the retention period (76 hours), not
+deleted at once. No delay is guaranteed for
+the blobs a backup copies. A key missing at copy time is recorded in `missing_blobs` and the
 backup completes with warnings: the database and every other blob are still a
 valid recovery point. Any other read error fails the backup.
 
@@ -413,9 +416,10 @@ the deletion of a complete upload, and the restore job.
   same daily trigger; one backs up and the others record the skip. A
   scheduled run that takes the lock after another server already backed up
   its slot skips too ("skipped: tonight's backup already ran on another
-  server"): a successful nightly records its slot, the latest `backup.time`
-  at or before it started in its server's local time zone, in
-  `backup_status.last_nightly_slot`, and a scheduled run skips when the
+  server"): a successful nightly records the slot it took the lock for, the
+  latest `backup.time` at or before that moment in its server's local time
+  zone, in `backup_status.last_nightly_slot`; a `backup.time` change while
+  it runs does not move it. A scheduled run skips when the
   recorded slot is later than its own previous slot (the same wall-clock
   time a calendar day earlier, so each night across a daylight saving
   change backs up once). Servers in different time zones, or a
@@ -598,9 +602,11 @@ previous release left:
   deleted after it was taken: artwork, avatars, or branding replaced or
   removed since stay as they are now, and a restored row may name a file
   that is gone.
-- It reads only `server_settings` rows, with defaults for keys the old
+- It reads the `server_settings` rows, with defaults for keys the old
   release never wrote: the first upgrade to a release with backups finds no
-  `backup.*` rows and backs up to the default destination. Blob storage comes
+  `backup.*` rows and backs up to the default destination. The one
+  setting it takes from the environment is `SILO_BACKUP_ENABLED`, over
+  `backup.enabled`. Blob storage comes
   from the stored settings, as at startup, opened without recording anything.
 - The core inventory checks each table with `to_regclass`, so tables the old
   schema lacks are recorded as absent. `pg_dump` excludes the same table data
@@ -620,7 +626,11 @@ lock still held through `Up`, when:
 - `SILO_SKIP_BACKUP_BEFORE_MIGRATE=true` is set. It applies to the process it
   is set on; remove it after that start. A value that is not a boolean does
   not skip;
-- `backup.enabled` is `false`;
+- the effective `backup.enabled` is `false`: `SILO_BACKUP_ENABLED` when it is
+  set, as it will be once startup stores it, otherwise the stored value. Every
+  server that migrates reads that variable, `--migrate-only` included; the
+  other `SILO_BACKUP_*` variables wait for startup, so a lower
+  `SILO_BACKUP_KEEP` rotates nothing away before the migrations succeed;
 - the user store is SQLite (backups refuse there, and the upgrade that imports
   it must not be blocked; the warning tells the admin to back up the database
   and the SQLite file themselves);
@@ -700,13 +710,17 @@ users/<account id>.json           version 2 and later
 blobs/<object key>
 ```
 
-`restore-set.json` has `format: "silo-restore-set"`, `version` (5: version 2
+`restore-set.json` has `format: "silo-restore-set"`, `version` (8: version 2
 added the users section; version 3 the home sections section, template
 collections in `collections.json`, and an omitted item's `cause` and
 `error`; version 4 a home section's `web_only`; version 5 no new field, but a
 server smart collection's rules now draw from their own `library_ids`, so a
 restore pins an older set's smart collection rules to the collection's
-libraries; version 6 a home section's `title_key` and `title_args`), the source
+libraries; version 6 a home section's `title_key` and `title_args`; version 7
+a rating's `score`, 1 to 10, in place of its whole stars; version 8 a
+library's `episode_order_provider`, and an episode reference's `season` and
+`episode` in its provider's default order, which restore matches by, rather
+than the numbers a series shown in another order shows), the source
 server id and name, Silo version, creation time, `SECRET_KEY` check value, and
 a section index: for each section its item count, each of its files with
 size and SHA-256, and the blob keys its documents reference. Plugin archive
@@ -728,7 +742,8 @@ format version: an older reader refuses a newer set as "from a newer Silo"
 instead of failing on what it does not know, and a set that claims an older
 version while holding something added later (`users` in version 1,
 `home_sections` or template collections in version 2, a `web_only` section
-in version 3, a `title_key` section in version 5) is refused. A set without
+in version 3, a `title_key` section in version 5, a library episode order in
+version 7) is refused. A set without
 `web_only` reads it as false, the column's default. A set without `title_key`
 reads every title as typed text, so a restored title never gains a key; a
 keyed title keeps its key and arguments when a restore creates or replaces the
@@ -736,7 +751,7 @@ section. A restore never takes a key away: replacing a section with a title
 that has no key leaves the key the section already has when the title is the
 same text, because the two then show the same English, and a set written
 before version 6 cannot say whether its title was typed. The restore preview
-reports a section that differs only by its key as changed. Readers accept versions 1 to 6; version 6 is always written.
+reports a section that differs only by its key as changed. Readers accept versions 1 to 8; version 8 is always written.
 
 | Section | Holds | Blob prefixes |
 |---|---|---|
@@ -744,7 +759,7 @@ reports a section that differs only by its key as changed. Readers accept versio
 | `plugins` | per installation: plugin id, version, enabled state, installation id, the stored archive (`plugin_archives`, a record only: never installed), and `plugin_runtime_configs` rows as stored | none |
 | `settings` | `server_settings` rows the restore table offers, as stored | none |
 | `users` | one document per account: the account's fields, its profiles with their fields and data by data type, and the items that data names (see [Users](#users)) | `profile-avatars/` (operational store), `user-collection-images/` |
-| `collections` | manually managed admin collections with their library scope, group, and items; template-bundle collections (see below); uploaded item and season artwork (`upload://` sources); branding assets | `collection-images/`, `local/`, `branding/` |
+| `collections` | manually managed admin collections with their library scope, group, and items; template-bundle collections (see below); uploaded item, season and episode artwork (`upload://` sources); branding assets | `collection-images/`, `local/`, `branding/` |
 | `home_sections` | every admin `page_sections` row of the home page and each library page as it is now, and the collection a section manages | none |
 
 Encrypted values stay ciphertext under their source AAD: settings under
@@ -958,6 +973,20 @@ grouped by the admin page that edits each key: a key or prefix with its class.
   it and turns the service off (`email.enabled`) instead of sending this
   server's secret to the backup's address. The preview marks those settings
   `cleared`, and the secrets are expected unchanged under the settings lock.
+- A setting this server's environment sets (`internal/config/env_settings.go`)
+  is never written: the admin settings write path refuses it
+  (`managed_by_environment`, `AdminHandler.EnvironmentSetting`). A stored
+  one gets the environment's value back at the next start anyway; a
+  process one (`scanner.workers`, `matcher.workers`) is never stored, so
+  the row stays as other API servers read it. The preview compares the
+  backup with the environment's value (`RestoreTargets.EnvironmentValue`),
+  marks a difference `managed_by_environment`, and restores the rest of the
+  page. An outside-service connection the environment sets any setting of
+  (`outboundBundles`, the units the full restore carries) keeps every
+  setting of it as it is (`keepEnvironmentBundles`), so a restore never
+  pairs the environment's SMTP transport, address, or password with the
+  backup's. The server that runs the restore job plans it again with its own
+  environment, so the report says what that server did.
 - A backup this server cannot authenticate restores no setting that
   connects to an outside service (class `external_service`) and no plugin
   configuration, whatever the admin confirmed: the preview marks them
@@ -1031,8 +1060,9 @@ library sharing a folder with another library here cannot be restored, nor
 can one with a folder this server cannot open (an absolute directory it
 can read, checked by opening it and reading at most one entry). A library
 entry lists at most 64 folders, none twice. A restored library gets a new id, reserved
-before its transaction so its poster is written under
-`library-posters/<new id>` first; after commit the library editor's
+before its transaction so its poster is written first: a versioned poster
+under `library-posters/<new id>/poster/original.<sha256><ext>`, named from the
+restored bytes, and a legacy one under `library-posters/<new id><ext>`; after commit the library editor's
 follow-ups run: sections, provider chain, monitoring, and the first scan
 (see [Follow-ups](#follow-ups)).
 The job records a library map (backup id to local id), matched or restored,
@@ -1057,7 +1087,7 @@ library or created; only an ungrouped membership is changed, so a group an
 admin chose since stays, and a re-run repairs a membership left ungrouped. Items not in this catalog
 are left out. Uploaded item and season artwork is published for the same
 content id, whose blob key is the same on every server, as an upload does,
-with the images lock. Branding assets write their blob and then their setting
+with the lock of its slot. Branding assets write their blob and then their setting
 through the admin settings write path. Item artwork or a branding asset this
 server already shows as the backup has it is the same only when its files
 (the artwork's stored family, the branding blob) are in the assets store,
@@ -1109,12 +1139,13 @@ is ambiguous, and so is any candidate when two of the backup's sections
 share that page, type, and title, since the title then identifies neither.
 So two such sections restore as two, and a re-run finds each by its id. A matched section that differs lists what a restore replaces
 (title, position, featured, item limit, enabled, web only, configuration,
-and missing items of its managed collection), and a restore replaces its
+and missing items of its managed collection) as change codes, which clients
+show in the interface language, and a restore replaces its
 configuration as an admin save would. A restore writes `web_only` as the
 backup has it on a featured row, whether it creates or replaces the
 section, so a web-only hero row never comes back on the apps. Only a collection the section manages stands for the
 carried one: a managed section pointed at an ordinary collection since the
-backup lists "collection replaced", whatever that collection holds, and the
+backup lists `collection_replaced`, whatever that collection holds, and the
 restore points it back at its managed collection (the one still here with
 its management key, or a new one). The key's section id and each
 `library:<id>` it names are this server's (`remapManagementKey`), and a
@@ -1201,6 +1232,15 @@ are content-addressed revisions, and library posters and collection images
 are written under ids the restore just took, so a legitimate restore finds
 them absent or equal; an archive naming a live asset's key cannot replace
 it, whether or not the item's transaction later commits.
+
+A collection's uploaded poster or backdrop is also reserved with the artwork
+revision collector before the restore copies it (`catalog.ReserveArtworkInTx`,
+in the item's transaction), so the collector cannot delete the copied objects
+between the copy and the commit of the row that names them. While a collector
+worker holds the copied path, the item fails with `ErrCollectionArtHeld` and
+restores when run again. The reservation commits with the item: an
+item that never commits leaves no reservation, and the objects it wrote stay
+until an operator removes them.
 
 A restored blob meets the checks an upload of its kind meets, before it
 reaches storage (`checkRestoredBlob`): a branding asset its kind's size limit,
@@ -1329,8 +1369,8 @@ nothing.
 
 | Data type | Owner | Tables | Merge rule |
 |---|---|---|---|
-| `watch_history` | `watchstate` | `user_watch_progress`, `user_watch_history`, `user_history_hidden_items` | progress: one upsert takes the backup's row only when it is newer (`updated_at`) than the row as committed, so a playback heartbeat landing meanwhile wins; plays: added unless the profile has a play of the item at the same second, whatever its source; a play's source is a fixed one (`playback`, `import`, …) or a watch-sync plugin's, `plugin:<installation id>:<capability id>` (`userstore.ParsePluginWatchSource`; the capability id a lowercase slug of at most 128 characters), which stays on the server that wrote it, elsewhere names the one installation here of the same plugin (from the restore set's plugins section) with that capability, and otherwise becomes `import`, as does any source the reader would refuse when it is exported; history hides: `hidden_before` and `removed_before` each keep the later cutoff, independently (a legacy NULL `removed_before` reads as its `hidden_before`), and `-infinity`/`infinity` cutoffs round-trip as those strings. Plays and hides merge under the profile's history lock (`userstore.LockImportedHistory`) |
-| `ratings` | `catalog` | `user_ratings` | only where the profile has no rating |
+| `watch_history` | `watchstate` | `user_watch_progress`, `user_watch_history`, `user_history_hidden_items` | progress: one upsert takes the backup's row only when it is newer (`updated_at`) than the row as committed, so a playback heartbeat landing meanwhile wins; plays: added unless the profile has a play of the item at the same second, whatever its source, except that a partial play does not stand in for a completed one (a partial and a completed play in one second are both kept, as live history records them); a play's source is a fixed one (`playback`, `import`, …) or a watch-sync plugin's, `plugin:<installation id>:<capability id>` (`userstore.ParsePluginWatchSource`; the capability id a lowercase slug of at most 128 characters), which stays on the server that wrote it, elsewhere names the one installation here of the same plugin (from the restore set's plugins section) with that capability, and otherwise becomes `import`, as does any source the reader would refuse when it is exported; history hides: `hidden_before` and `removed_before` each keep the later cutoff, independently (a legacy NULL `removed_before` reads as its `hidden_before`), and `-infinity`/`infinity` cutoffs round-trip as those strings. Plays and hides merge under the profile's history lock (`userstore.LockImportedHistory`) |
+| `ratings` | `catalog` | `user_ratings` | only where the profile has no rating; an entry's `score` is 1 to 10, and an entry from a restore set before version 7 or a profile export before version 2 carries whole stars as `rating`, restored at twice the stars |
 | `favorites` | `watchlist` | `user_favorites`, `user_watchlist`, `user_watchlist_titles` | added where missing; restored watchlist entries sort as local additions; a watchlisted title outside the library travels by its TMDB, IMDb, and TVDB ids and display snapshot and is attached as the watchlist adds one (`watchlist.AddSnapshotInTx`): to the title here holding its TMDB id, current or former, or a new title the watchlist's TMDB checks then refresh |
 | `collections` | `usercollections` | `user_personal_collections`, `user_personal_collection_items`, `user_personal_collection_profiles`, `user_collection_groups` | by name among the profile's own collections: none creates it (new id, uploaded poster copied under it, in its shelf group, found by slug or label or created), one gains missing items, sharing, and its group when ungrouped here, several leave it out. The smart query, display filter, and sync source are all remapped to this server's libraries (`userdata.RemapQueryLibraries`); a definition that would lose its whole library scope leaves the collection out, never widened to every library |
 | `dismissals` | `userstore/pgstore` | `user_home_item_dismissals`, `user_not_interested`, `user_dropped_series` | added where missing |
@@ -1345,8 +1385,8 @@ state (aggregates, recommendation caches, collages, series interest),
 onboarding tours, and beta Books data. **`TestUserTablesCoveredDB` fails for any table with a
 `user_id` or `profile_id` column that no data type or account field set
 claims and `excludedUserTables` does not list with a reason**, so a new
-per-user table must be classified. No user-scoped value carried today is
-encrypted.
+per-user table must be classified. No user-scoped value the backup carries
+is encrypted.
 
 **Lock order.** Both import entrypoints, a selective restore's account item
 and a profile import, take their locks in one order before writing any data
@@ -1507,11 +1547,9 @@ history documents, the large ones, are decoded ahead on a bounded number of
 goroutines (`PreparePending`, a split of `Pending` into decoding and
 comparing) while the comparison queries the connection, and the per-type
 counts come from the restore-set reader's validation rather than a second
-decode. On a local seed shaped like shared dev (184 accounts, 245 profiles,
-about 445,000 plays with one account at 105,000, 350,000 progress rows, and
-29,000 hides) the comparison takes about 1.6 seconds; one INFO line
-("compared the backup's accounts with this server") records its time per
-phase and data type, and a DEBUG line names the preference columns, setting
+decode. The comparison's time grows with the size of the watch history the
+backup and this server hold. One INFO line ("compared the backup's accounts
+with this server") records its time per phase and data type, and a DEBUG line names the preference columns, setting
 keys, and kinds of preference that differ per profile (never values).
 
 A matched profile with nothing pending is `on_this_server` (`same`, not
@@ -1535,7 +1573,8 @@ the merged data on their next request.
 ### Profile export
 
 A signed-in profile downloads and imports its own data as a
-`silo-profile-export` document, version 1 (`internal/backup/profile_transfer.go`):
+`silo-profile-export` document, version 2 (`internal/backup/profile_transfer.go`;
+version 2 carries a rating's `score` in place of version 1's whole stars):
 `format`, `version`, `server_id`, `exported_at`, `profile_name`, `data` (each
 data type's document, as in a user document), and `items`. It never holds
 account fields, password or PIN hashes, access fields, or allowed libraries.
@@ -1602,9 +1641,10 @@ verify, personal collections get no sync schedule either
 (`userdata.Target.Unverified`). Once an import or restore commits, a
 profile's notification interest is rebuilt once
 (`InterestUpdater.QueueProfileRebuild`, coalesced, at most 1,000 queued)
-rather than recomputed per item, and its recommendations refreshed once. `TestImportsReadInBatchesDB` drives each list and each sort
-kind with 100,000 and 1,000 distinct entries, every reference mapping,
-and requires a bounded number of statements.
+rather than recomputed per item, and its recommendations refreshed once.
+`TestImportsReadInBatchesDB` bounds the statement count for each import
+list, with fixtures that cross the watch history write and item resolver
+lookup batch boundaries.
 
 An import writes only the profile of the session, never one the document
 names, in one transaction, with the merge rules above. It refuses a document
@@ -1772,8 +1812,10 @@ create and list, so it does not depend on nightly backups running.
 ## Full restore
 
 Full restore is the offline `silo backup restore` command, never an API
-operation. `SECRET_KEY`, `DATABASE_URL`, and bucket credentials come from the
-environment (or `-env`); nothing comes from the database being replaced.
+operation. `SECRET_KEY`, `DATABASE_URL`, `REDIS_URL` and bucket credentials
+come from the environment (or `-env`), each from the file its `_FILE` variant
+names when that is set, as the server reads them; nothing comes from the
+database being replaced.
 `--from` is a local backup folder (the folder at a local destination, or a
 downloaded copy), or a bucket folder,
 `s3://<bucket>/<key prefix>/backups/<server-id>/<id>`, reached with
@@ -1848,7 +1890,8 @@ another key needs `--accept-lost-credentials`: its encrypted settings and creden
 read with this key. Silo refuses to start on a setting it cannot decrypt, so
 after verification such a restore deletes, in the restored database, every
 encrypted `server_settings` row this key cannot open and prints their key
-names (never values) for the admin to enter again. Rows are only deleted,
+names (never values) for the admin to enter again, except, on a replace, the
+server-specific ones the live server supplies (below). Rows are only deleted,
 never renamed: a value is bound to its key name.
 
 ### Connections to outside services
@@ -1865,9 +1908,28 @@ from it whole, so an SMTP host and password changed since the backup stay
 changed. A unit the live server lacks, and every unit of another
 deployment's backup or a separate restore, keeps the backup's other values
 with its secrets cleared and its switch off, and the command lists it for
-re-entry. `TestEveryCredentialSettingIsDecided` fails on an encrypted
-setting that is neither in a unit nor this server's own (signing keys,
-storage, Redis, the web push key pair).
+re-entry. When the AI providers' unit is cleared, the job bindings
+(`config.AIProviderBindingKeys`), which name entries of the provider list,
+go with it, and the list is left empty at the current conversion version
+(encrypted when the restore has this server's key), so the next start
+builds no provider from the backup's legacy endpoint settings or the
+Ollama default (`config.PlanAIProviderConversion`). A binding left without
+its list, as a restore with another key leaves it, clears the unit too, and
+so does a restore that leaves no list, key, or binding at all when the next
+start would still build a provider from what remains, such as a legacy
+`ai.base_url` or recommendations turned on (`convertsAIProviders`). A
+full restore then takes the list and bindings from the live server with its
+server-specific settings (below), so it lists a cleared unit with a
+credential the live server supplies that way as kept, not for re-entry, and
+leaves the settings it supplies out of the list of those the key cannot read
+(`ServerSpecificSettingKeys`). Only a connection counts: an empty value, an
+encrypted one this key cannot open, a provider list that does not parse or
+has no providers (as a server's first start writes it), ChatGPT credentials with no connected
+account, and a job binding, which only names a provider, supply nothing, and
+a unit's other settings without its credential, such as a push relay waiting
+to be registered again, connect nowhere. `TestEveryCredentialSettingIsDecided`
+fails on an encrypted setting that is neither in a unit nor this server's
+own (signing keys, storage, Redis, the web push key pair).
 
 A full restore also keeps every server-specific setting (`SettingKindServerSpecific`:
 the server's identity and public URL, storage, Redis, search, AI
@@ -1908,7 +1970,7 @@ queue search index events through triggers, as every other write does.
 
 A full restore is a rollback of the accounts, by maintainer decision: every
 account, role, and password goes back to the backup's, an admin demoted or a
-password changed since included. Keeping today's accounts beside the backup's
+password changed since included. Keeping this server's current accounts beside the backup's
 data would restore neither state, and the backup is the state the operator
 chose. Only what `secretTables` carries and the stricter switches
 (`stricterFlags`) stay the live server's. Before the swap the restore says
@@ -1970,6 +2032,21 @@ that holds a bearer secret or a public capability, each one way:
   every installation of another deployment's backup or a separate
   restore, comes back off and is listed; one only the backup has is off
   by its stricter switch. The trusted proxies are a stricter-of setting.
+- Plugin config, sign-in credentials, and deployment ownership
+  (`plugin_provision_ownership`) carry only when the live and restored
+  installation IDs and plugin IDs match. Sign-in bindings carry their
+  live callback mode and retain the stricter account creation decision.
+  Restore prepares the ownership table and callback column for an older
+  schema when it needs to carry live values. Transient provisioning
+  status is excluded from the dump and cleared during full restore.
+- A full restore that restricts a plugin release or sign-in authority
+  writes a fresh deployment-wide hold to `server_settings` before the
+  restored database takes over. A current destination hold also gets
+  a fresh ID. The declarative writer checks the hold at startup and in
+  its commit transaction. A writer that observes a hold stays held for the
+  lifetime of that process. Acknowledgment clears only the matching hold ID.
+  The [user manual](https://siloserver.org/docs/restore#resume-plugin-provisioning-after-a-restore)
+  covers recovery.
 - Custom access policies only tighten decisions, so a newer one lost to
   the backup would widen access: their documents and versions
   (`liveTables`) are taken from the live server as one unit, with the
@@ -1984,13 +2061,19 @@ that holds a bearer secret or a public capability, each one way:
   are compared, but their limits roll back with the accounts.
 - Restored with live credentials (`secretScrubbed`): connections to outside
   services that other restored data refers to (history import sources,
-  subtitle provider accounts, autoscan targets, request integrations). The
-  backup's rows come back, but each takes its address and credentials from
-  the live row with its key, so neither the backup's credentials reach a
-  service again nor the live ones the backup's address; a row the live
-  server does not have (deleted since, or any row of another deployment's
-  backup) comes back with its credentials cleared and turned off, and the
-  command lists it.
+  subtitle provider accounts, autoscan targets, request integrations, issue
+  tracker connections). The backup's rows come back, but each takes its
+  address and credentials from the live row with its key, so neither the
+  backup's credentials reach a service again nor the live ones the backup's
+  address; a row the live server does not have (deleted since, or any row of
+  another deployment's backup) comes back with its credentials cleared and
+  turned off, and the command lists it. A column naming another restored row
+  (`fromLiveRefs`: a tracker connection's borrowed request server) takes the
+  live value when the restore brought that row back. Otherwise the live
+  choice can't be kept and replaced the backup's, so the row comes back with
+  neither, turned off, and the command lists it. A borrowed server the live
+  server no longer has comes back turned off, and a turned-off server lends a
+  tracker nothing.
 - Restored with the data: what looks like a secret admits no one to this
   server or belongs to the record it comes with (URL slugs, worker leases,
   delivery histories, account passwords and profile PINs with their
@@ -2007,7 +2090,7 @@ fails on one in no list or in two, and on a listed name that is not a table,
 so a new table needs a decision before it ships; a layer that adds one
 classifies it.
 
-Sensitive settings (`catalog.SensitiveSettingKeys`) are classified the same
+Sensitive settings (`serversettings.SensitiveSettingKeys`) are classified the same
 way in `internal/backup/settings_secrets.go`. The signing keys Silo
 generates for the tokens it issues (`auth.jwt_secret`, which signs sessions,
 download and artwork links, backup object links, OAuth state, and cursors,
@@ -2242,6 +2325,11 @@ held until the command returns or its connection drops. A second restore or
 `--recover` of the same database fails at once with `ErrRestoreRunning`,
 naming the holder's process: each control connection is on the maintenance
 database, so neither preflight would see the other.
+
+The `<time>` identifier in the names and recovery command below combines the
+UTC timestamp with the live database's OID. Restores of different databases
+on the same PostgreSQL server get distinct names even when they start in the
+same second.
 
 1. Validate (above).
 2. Preflight on a control connection to the maintenance database

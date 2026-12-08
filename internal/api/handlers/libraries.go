@@ -24,6 +24,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/libraryingest"
 	"github.com/Silo-Server/silo-server/internal/metadata"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/notifications"
 	"github.com/Silo-Server/silo-server/internal/plugins"
 	"github.com/Silo-Server/silo-server/internal/rootcheck"
 	"github.com/Silo-Server/silo-server/internal/scanner"
@@ -61,8 +62,15 @@ type LibraryHandler struct {
 	appCtx                context.Context
 	EventBus              cache.EventBus
 	EventsHub             *evt.Hub
-	ScanRegistry          *evt.ScanRegistry
-	ScanQueue             libraryScanQueuer
+	// ArtworkReservations reserves a poster upload's key with the artwork
+	// collector before the object is written. NewLibraryHandler sets it when
+	// it has a pool; an upload refuses to write while it is nil.
+	ArtworkReservations collectionArtworkReserver
+	// RealtimeHub, when set, publishes catalog.library.changed when a
+	// library is turned on or off.
+	RealtimeHub  *notifications.Hub
+	ScanRegistry *evt.ScanRegistry
+	ScanQueue    libraryScanQueuer
 	// RealtimeMonitor, when set, reconciles real-time library monitoring
 	// right after a library create, update or delete handled on this node.
 	RealtimeMonitor libraryMonitorPoker
@@ -185,7 +193,7 @@ func NewLibraryHandler(
 		groupOverrideRepo = scanner.NewMediaGroupOverrideRepository(pool)
 		observedLocationRepo = scanner.NewObservedLocationRepository(pool)
 	}
-	return &LibraryHandler{
+	h := &LibraryHandler{
 		folderRepo:           folderRepo,
 		ingester:             ingester,
 		userRepo:             userRepo,
@@ -196,6 +204,10 @@ func NewLibraryHandler(
 		ObservedLocationRepo: observedLocationRepo,
 		appCtx:               ctx,
 	}
+	if pool != nil {
+		h.ArtworkReservations = catalog.NewArtworkReservations(pool)
+	}
+	return h
 }
 
 func (h *LibraryHandler) SetChainCacheInvalidator(invalidator interface{ InvalidateChainCache() }) {
@@ -263,6 +275,8 @@ type updateLibraryRequest struct {
 	BoxSetsEnabled  *bool `json:"-"`
 	BoxSetMinMovies *int  `json:"-"`
 	BoxSetsInSearch *bool `json:"-"`
+	// EpisodeOrderProvider is set only by the v2 updateLibrary operation.
+	EpisodeOrderProvider *string `json:"-"`
 }
 
 // affectsTrickplay reports whether the update can change which of the
@@ -319,6 +333,8 @@ type libraryResponse struct {
 	BoxSetsEnabled  bool `json:"-"`
 	BoxSetMinMovies int  `json:"-"`
 	BoxSetsInSearch bool `json:"-"`
+	// EpisodeOrderProvider is read by the v2 library view only.
+	EpisodeOrderProvider string `json:"-"`
 }
 
 type libraryMountCheckRootResponse struct {
@@ -458,6 +474,7 @@ func toLibraryResponse(f *models.MediaFolder) libraryResponse {
 		BoxSetsEnabled:             f.BoxSetsEnabled,
 		BoxSetMinMovies:            f.BoxSetMinMovies,
 		BoxSetsInSearch:            f.BoxSetsInSearch,
+		EpisodeOrderProvider:       f.EpisodeOrderProvider,
 	}
 }
 
@@ -486,7 +503,31 @@ func (h *LibraryHandler) StartLibraryScan(ctx context.Context, libraryID *int, p
 		slog.ErrorContext(ctx, "resolving scan target", "component", "api", "error", err)
 		return ScanAdmission{}, &APIError{Status: http.StatusInternalServerError, Code: scanControlInternalCode, Message: "Failed to resolve scan target"}
 	}
+	return h.dispatchLibraryScanTarget(ctx, target)
+}
 
+// StartVanishedLibraryScan reconciles a path reported as removed or renamed
+// away from libraryID, falling back to a normal path scan if the path still
+// exists on disk.
+func (h *LibraryHandler) StartVanishedLibraryScan(ctx context.Context, libraryID int, path string) (ScanAdmission, error) {
+	target, err := scantrigger.NewResolver(h.folderRepo).ResolveVanishedPath(ctx, path, scantrigger.TriggerLibraryIDPath)
+	if err != nil {
+		if reqErr, ok := errors.AsType[*scantrigger.RequestError](err); ok {
+			if reqErr.Reason == scantrigger.ReasonPathStillExists {
+				return h.StartLibraryScan(ctx, &libraryID, path)
+			}
+			return ScanAdmission{}, &APIError{Status: reqErr.Status, Code: reqErr.Code, Message: reqErr.Message}
+		}
+		slog.ErrorContext(ctx, "resolving vanished scan target", "component", "api", "error", err)
+		return ScanAdmission{}, &APIError{Status: http.StatusInternalServerError, Code: scanControlInternalCode, Message: "Failed to resolve scan target"}
+	}
+	if target.Folder == nil || target.Folder.ID != libraryID {
+		return ScanAdmission{}, &APIError{Status: http.StatusBadRequest, Code: scanControlBadRequestCode, Message: "Path is not within the requested library"}
+	}
+	return h.dispatchLibraryScanTarget(ctx, target)
+}
+
+func (h *LibraryHandler) dispatchLibraryScanTarget(ctx context.Context, target *scantrigger.Target) (ScanAdmission, error) {
 	if h.ScanQueue != nil {
 		if _, err := h.ScanQueue.EnqueueScan(ctx, target.Folder.ID, target.Mode, target.Path, target.Trigger); err != nil {
 			slog.ErrorContext(ctx, "queueing library scan", "component", "api", "library_id", target.Folder.ID, "error", err)

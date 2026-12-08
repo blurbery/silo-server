@@ -69,14 +69,14 @@ func TestSubsystemLockSerializesBackupsAndDeletesDB(t *testing.T) {
 	// Another server already took tonight's backup: the next server's
 	// scheduled run, once the lock is free, skips it and deletes nothing.
 	// Yesterday's backup leaves tonight's to take.
-	slot := nightlySlot(time.Now(), config.DefaultBackupTime, time.Local)
+	slot, prev := nightlySlot(time.Now(), config.DefaultBackupTime, time.Local)
 	if _, err := pool.Exec(ctx, `INSERT INTO backup_status (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		last time.Time
 		skip bool
-	}{{slot, true}, {slot.AddDate(0, 0, -1), false}} {
+	}{{slot, true}, {prev, false}} {
 		if _, err := pool.Exec(ctx, `UPDATE backup_status SET last_nightly_slot = $1`, tc.last); err != nil {
 			t.Fatal(err)
 		}
@@ -344,6 +344,85 @@ func TestStatusRecordsTheLastSuccessDB(t *testing.T) {
 	}
 	if rec.Last == nil || rec.Last.Status != RunFailed || rec.LastSuccessAt == nil || !rec.LastSuccessAt.Equal(succeeded) {
 		t.Fatalf("last run %+v, last success %v; want the failure, and the success before it", rec.Last, rec.LastSuccessAt)
+	}
+}
+
+// TestNightlyRecordsTheSlotItWasAdmittedForDB: a scheduled run records the
+// slot it took the lock for, so moving backup.time later while it runs does
+// not let the trigger at the new time take a second copy the same night.
+func TestNightlyRecordsTheSlotItWasAdmittedForDB(t *testing.T) {
+	ctx := t.Context()
+	opts, _ := upgradeOptions(t)
+	opts.Status = PostgresStatus{Pool: opts.Pool}
+	opts.Location = time.UTC
+	settings := &mapSettings{values: map[string]string{config.BackupTimeSettingKey: "04:00"}}
+	opts.Settings = settings
+	at := func(hour int) func() time.Time {
+		return func() time.Time { return time.Date(2026, 10, 30, hour, 0, 30, 0, time.UTC) }
+	}
+	first := opts
+	first.Now = at(4)
+	blocking := &blockingDestination{Destination: opts.Destination, entered: make(chan struct{}), release: make(chan struct{})}
+	first.Destination = blocking
+	nightly := make(chan error, 1)
+	go func() {
+		result, err := New(first).RunTask(ctx, nil)
+		if err == nil && result.Skipped != "" {
+			err = errors.New(result.Skipped)
+		}
+		nightly <- err
+	}()
+	awaitBefore(t, blocking.entered, nightly, "the 04:00 backup to start writing its dump")
+	if err := settings.Set(ctx, config.BackupTimeSettingKey, "06:00"); err != nil {
+		t.Fatal(err)
+	}
+	close(blocking.release)
+	if err := await(t, nightly, "the 04:00 backup to finish"); err != nil {
+		t.Fatalf("04:00 backup: %v", err)
+	}
+	second := opts
+	second.Now = at(6)
+	if result, err := New(second).RunTask(ctx, nil); err != nil || result.Skipped != SkippedAlreadyDone {
+		t.Fatalf("the 06:00 run the same night = %+v, %v; want %q", result, err, SkippedAlreadyDone)
+	}
+}
+
+// TestNightlyFailsWhenBackupTimeCannotBeReadDB: a nightly run that cannot
+// read backup.time fails with the read error, in the task and in backup
+// status, and records no slot. Taking the 04:00 default would back up against
+// the wrong slot, or skip a night another server never backed up (#4672).
+// Once the setting reads again, the same night's run backs up, and a later
+// run that night that cannot read it skips instead of reporting a failure
+// over that backup.
+func TestNightlyFailsWhenBackupTimeCannotBeReadDB(t *testing.T) {
+	ctx := t.Context()
+	opts, _ := upgradeOptions(t)
+	opts.Status = PostgresStatus{Pool: opts.Pool}
+	opts.Location = time.UTC
+	opts.Now = func() time.Time { return time.Date(2026, 10, 30, 6, 0, 30, 0, time.UTC) }
+	settings := &mapSettings{values: map[string]string{config.BackupTimeSettingKey: "06:00"}}
+	unreadable := opts
+	unreadable.Settings = unreadableSettings{settings, config.BackupTimeSettingKey}
+	if result, err := New(unreadable).RunTask(ctx, nil); err == nil || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("nightly run with an unreadable backup.time = %+v, %v; want the read error", result, err)
+	}
+	// Backup status shows the failure too, with no nightly slot recorded.
+	rec, err := opts.Status.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Last == nil || rec.Last.Status != RunFailed || !strings.Contains(rec.Last.Error, "connection reset") || rec.LastNightlySlot != nil {
+		t.Fatalf("backup status after the failed run = %+v, slot %v; want it failed with the read error and no slot", rec.Last, rec.LastNightlySlot)
+	}
+	opts.Settings = settings
+	if result, err := New(opts).RunTask(ctx, nil); err != nil || result.Skipped != "" {
+		t.Fatalf("the same night's run once backup.time reads = %+v, %v; want a backup", result, err)
+	}
+	if result, err := New(unreadable).RunTask(ctx, nil); err != nil || result.Skipped != SkippedAlreadyDone {
+		t.Fatalf("an unreadable backup.time after tonight's backup = %+v, %v; want %q", result, err, SkippedAlreadyDone)
+	}
+	if rec, err = opts.Status.Read(ctx); err != nil || rec.Last == nil || rec.Last.Status != string(StatusComplete) {
+		t.Fatalf("backup status after the skipped run = %+v, %v; want tonight's backup complete", rec.Last, err)
 	}
 }
 

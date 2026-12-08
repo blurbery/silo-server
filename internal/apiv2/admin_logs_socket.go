@@ -57,7 +57,7 @@ const (
 	adminLogsQueryLimit         = "limit"
 	adminLogsHandshakeHeaderDoc = "WebSocket handshake header."
 	// socketOriginHeaderDoc documents the Origin requirement shared by every socket handshake.
-	socketOriginHeaderDoc = "An http or https origin must match the configured public origin, the request origin, or a connected network access overlay origin. An absent, opaque (null), or non-web scheme origin, as packaged apps send, is accepted; the ticket still authorizes the socket."
+	socketOriginHeaderDoc = "Any origin, or none, is accepted: the single-use ticket authorizes the socket, so a page on another origin, a packaged app's opaque (null) or app-scheme origin and a native client without one are treated alike."
 )
 
 func registerAdminLogsSocket(reg *Registry) {
@@ -91,6 +91,9 @@ func registerAdminLogsSocket(reg *Registry) {
 		}
 
 		ticket, err := svc.Mint(ctx, identity)
+		if p := socketAuthorityUnavailable(err); p != nil {
+			return nil, p
+		}
 		if err != nil {
 			if errors.Is(err, handlers.ErrAdminLogsSocketForbidden) {
 				return nil, NewProblem(TypePermissionDenied, "Administrator authority is required for the log stream.")

@@ -1,12 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, Info, Pencil, ShieldCheck, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  captureProfileRequestContext,
+  isCapturedProfileAuthorityActive,
+  type ProfileRequestContextSnapshot,
+} from "@/api/client";
+import { adminAuthorityScope } from "@/api/v2/adminAuthority";
+import { v2ErrorText } from "@/api/v2/request";
 import type { UserDevice } from "@/api/types";
 import { useT } from "@/i18n";
+import { loadErrorDescription } from "@/components/loadErrorDescription";
 import { PageHeader } from "@/components/page/PageHeader";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   classifyPlatform,
@@ -16,16 +24,19 @@ import {
 import { DeviceList, deviceSelectionKey, lastSeenLabel } from "@/components/settings/DeviceList";
 import { DeviceSettingGroups } from "@/components/settings/DeviceSettingGroups";
 import { ProfileLaunchSettingsGroup } from "@/components/settings/ProfileLaunchSettingsGroup";
+import { SubtitleBrightnessDialog } from "@/components/settings/SubtitleBrightnessDialog";
+import { parseSubtitleBrightness } from "@/lib/subtitleBrightness";
 import { SubtitleAppearancePanelView } from "@/components/settings/SubtitleAppearancePanelView";
 import {
   deviceDisplayName,
   useClearDeviceSettings,
   useForgetDevice,
   useMyDevices,
-  useRenameDevice,
-  type DeviceTarget,
 } from "@/hooks/queries/devices";
 import {
+  effectiveSettingsQueryKey,
+  type EffectiveSettingsMap,
+  isSettingValueMissing,
   settingsCapabilitiesSupportKey,
   useSettingsCapabilities,
   useClearSettingValue,
@@ -33,13 +44,15 @@ import {
   useSetSettingValue,
   useStoredSettingValues,
 } from "@/hooks/queries/settingValues";
+import { useAutosavedDraft } from "@/hooks/useAutosavedDraft";
 import { useCurrentProfile } from "@/hooks/useCurrentProfile";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { deviceSettingKeysForRevision } from "@/lib/settingsDisplay";
 import { SETTING_DEFINITIONS, SETTING_KEYS, type SettingKey } from "@/lib/settingsContract";
 import { parseSubtitleAppearance, type SubtitleAppearance } from "@/lib/subtitleAppearance";
 import { cn } from "@/lib/utils";
-import { isImeComposing } from "@/lib/imeComposition";
+
+import { DeviceNameEditor } from "./DeviceNameEditor";
 
 /**
  * "Your devices" — see and change how Silo behaves on each device you watch on.
@@ -243,7 +256,7 @@ function SwitchButton({
       onClick={onClick}
       aria-pressed={active}
       className={cn(
-        "inline-flex min-h-11 items-center gap-1.5 rounded-lg px-4 text-sm font-medium transition-colors sm:min-h-9 sm:px-3 sm:text-[13px]",
+        "inline-flex min-h-11 items-center gap-1.5 rounded-lg px-4 text-sm font-medium transition-colors sm:min-h-9 sm:px-3 sm:text-[0.8125rem]",
         active
           ? "bg-surface-raised text-foreground"
           : "text-muted-foreground hover:text-foreground",
@@ -285,7 +298,7 @@ function DeviceDetail({
   );
   const canUseDeviceSettings = supportedKeys.length > 0;
 
-  const { data: settings = {}, isLoading: settingsLoading } = useEffectiveSettings({
+  const settingsQuery = useEffectiveSettings({
     keys: supportedKeys,
     deviceId: device.device_id,
     profileId: targetProfileId,
@@ -293,9 +306,10 @@ function DeviceDetail({
     // connected server confirms the complete settings capability contract.
     enabled: canUseDeviceSettings,
   });
-  const isLoading = capabilities.isLoading || settingsLoading;
+  const settings = settingsQuery.data;
   const capabilitiesUnavailable = !capabilities.isLoading && !canUseDeviceSettings;
 
+  const queryClient = useQueryClient();
   const setValue = useSetSettingValue();
   const clearValue = useClearSettingValue();
   const clearDevice = useClearDeviceSettings();
@@ -313,7 +327,7 @@ function DeviceDetail({
   const profileWideKeys = supportedKeys.filter(
     (key) =>
       SETTING_DEFINITIONS[key].resolutionOrder[0] === "profile" &&
-      settings[key]?.source === "profile",
+      settings?.[key]?.source === "profile",
   );
   const { data: storedOnDevice } = useStoredSettingValues({
     keys: profileWideKeys,
@@ -321,12 +335,21 @@ function DeviceDetail({
     enabled: canUseDeviceSettings,
   });
 
-  // The subtitle appearance panel edits its object locally so dragging a
-  // colour or opacity feels instant, persisting each patch as it lands. The
-  // server value reasserts itself whenever the panel is (re)opened.
+  // The subtitle appearance panel shows each change at once and saves it in
+  // the background; a change the server rejects drops back out of the panel.
+  // The server value reasserts itself whenever the panel is (re)opened.
   const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [appearance, setAppearance] = useState<SubtitleAppearance | null>(null);
-  const appearanceSetting = settings[SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE];
+  const [brightnessOpen, setBrightnessOpen] = useState(false);
+  const brightnessKey = SETTING_KEYS.PLAYBACK_SUBTITLE_BRIGHTNESS;
+  const brightnessSupported = supportedKeys.includes(brightnessKey);
+  const brightnessSetting = settings?.[brightnessKey];
+  const appearanceSetting = settings?.[SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE];
+  // Keyed like the admin editor's draft, so a remounted view joins a reset in flight.
+  const appearance = useAutosavedDraft(
+    parseSubtitleAppearance(appearanceSetting?.value),
+    JSON.stringify([adminAuthorityScope(), device.profile_id, device.device_id, "appearance"]),
+  );
+  const appearanceAuthority = useRef<ProfileRequestContextSnapshot | null>(null);
   const appearanceChangedHere = appearanceSetting?.scope === "profile_device";
 
   const changedCount = device.changed_count;
@@ -381,11 +404,11 @@ function DeviceDetail({
             device.custom_name !== device.device_name ? (
               // The reported name still identifies the hardware, which is what
               // someone checks before forgetting a device.
-              <p className="text-muted-foreground mt-0.5 text-[13px] leading-snug">
+              <p className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug">
                 {t("web.settings.device.reportsItselfAs", { name: device.device_name })}
               </p>
             ) : null}
-            <p className="text-muted-foreground mt-0.5 text-[13px] leading-snug">
+            <p className="text-muted-foreground mt-0.5 text-[0.8125rem] leading-snug">
               {[
                 platformKindLabel(kind),
                 device.is_current_device
@@ -405,7 +428,7 @@ function DeviceDetail({
           {canRename && !renaming ? (
             <Button
               variant="outline"
-              className="min-h-11 w-full sm:h-8 sm:min-h-0 sm:w-auto sm:px-3 sm:text-sm"
+              className="w-full max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:w-auto sm:px-3 sm:text-sm"
               onClick={() => setRenaming(true)}
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -415,7 +438,7 @@ function DeviceDetail({
           {changedCount > 0 ? (
             <Button
               variant="outline"
-              className="min-h-11 w-full sm:h-8 sm:min-h-0 sm:w-auto sm:px-3 sm:text-sm"
+              className="w-full max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:w-auto sm:px-3 sm:text-sm"
               disabled={clearDevice.isPending}
               onClick={() => {
                 if (
@@ -436,16 +459,13 @@ function DeviceDetail({
                 ) {
                   return;
                 }
+                appearance.discardQueued();
                 clearDevice.mutate(
                   { deviceId: device.device_id, profileId: targetProfileId },
                   {
                     onSuccess: () => toast.success(t("web.settings.device.resetDone")),
                     onError: (error) =>
-                      toast.error(
-                        error instanceof Error
-                          ? error.message
-                          : t("web.settings.device.resetFailed"),
-                      ),
+                      toast.error(v2ErrorText(error, t("web.settings.device.resetFailed"))),
                   },
                 );
               }}
@@ -456,7 +476,7 @@ function DeviceDetail({
           {!device.is_current_device ? (
             <Button
               variant="ghost"
-              className="text-muted-foreground hover:text-destructive min-h-11 self-start px-0 text-[13px] sm:h-8 sm:min-h-0 sm:px-3 sm:text-sm"
+              className="text-muted-foreground hover:text-destructive self-start px-0 text-[0.8125rem] max-sm:min-h-[max(2.75rem,calc(1lh+2px))] sm:h-8 sm:px-3 sm:text-sm"
               disabled={forgetDevice.isPending}
               onClick={() => {
                 if (
@@ -469,11 +489,7 @@ function DeviceDetail({
                   {
                     onSuccess: () => toast.success(t("web.settings.device.forgotten")),
                     onError: (error) =>
-                      toast.error(
-                        error instanceof Error
-                          ? error.message
-                          : t("web.settings.device.forgetFailed"),
-                      ),
+                      toast.error(v2ErrorText(error, t("web.settings.device.forgetFailed"))),
                   },
                 );
               }}
@@ -503,7 +519,7 @@ function DeviceDetail({
             ? t("web.settings.device.scopeOther", { name: ownerName, strong: scopeStrong })
             : t("web.settings.device.scopeOwn", { strong: scopeStrong })}
         </span>
-        <span className="text-muted-foreground mt-1 block text-[13px]">{scopeDetail}</span>
+        <span className="text-muted-foreground mt-1 block text-[0.8125rem]">{scopeDetail}</span>
       </Callout>
 
       {capabilitiesUnavailable ? (
@@ -515,7 +531,7 @@ function DeviceDetail({
             <p className="text-sm font-semibold">
               {t("web.settings.device.capabilitiesFailed.title")}
             </p>
-            <p className="text-muted-foreground mt-1 text-[13px] leading-relaxed">
+            <p className="text-muted-foreground mt-1 text-[0.8125rem] leading-relaxed">
               {t("web.settings.device.capabilitiesFailed.body")}
             </p>
           </div>
@@ -530,7 +546,22 @@ function DeviceDetail({
               : t("web.settings.device.capabilitiesFailed.retry")}
           </Button>
         </div>
-      ) : isLoading ? (
+      ) : !settings && settingsQuery.isError ? (
+        <div
+          role="alert"
+          className="border-border/70 bg-surface space-y-3 rounded-[1.7rem] border p-5"
+        >
+          <p className="text-sm">{loadErrorDescription(settingsQuery.error)}</p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={settingsQuery.isFetching}
+            onClick={() => void settingsQuery.refetch()}
+          >
+            {t("common.retry")}
+          </Button>
+        </div>
+      ) : capabilities.isLoading || !settings ? (
         <Skeleton className="h-96 rounded-[1.7rem]" />
       ) : (
         <DeviceSettingGroups
@@ -545,9 +576,7 @@ function DeviceDetail({
               { key, value, identity },
               {
                 onError: (error) =>
-                  toast.error(
-                    error instanceof Error ? error.message : t("web.settings.device.saveFailed"),
-                  ),
+                  toast.error(v2ErrorText(error, t("web.settings.device.saveFailed"))),
               },
             )
           }
@@ -556,52 +585,121 @@ function DeviceDetail({
               { key, identity },
               {
                 onError: (error) =>
-                  toast.error(
-                    error instanceof Error
-                      ? error.message
-                      : t("web.settings.device.settingResetFailed"),
-                  ),
+                  toast.error(v2ErrorText(error, t("web.settings.device.settingResetFailed"))),
               },
             )
           }
-          onOpenPanel={() => {
-            setAppearance(parseSubtitleAppearance(appearanceSetting?.value));
-            setAppearanceOpen(true);
+          onOpenPanel={(key) => {
+            if (key === brightnessKey && brightnessSupported && brightnessSetting) {
+              setBrightnessOpen(true);
+            }
+            if (key === SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE) {
+              appearance.reset(parseSubtitleAppearance(appearanceSetting?.value));
+              setAppearanceOpen(true);
+            }
           }}
         />
       )}
 
+      {brightnessSupported && brightnessOpen && brightnessSetting && (
+        <SubtitleBrightnessDialog
+          title={t("settingsManifest.playback.subtitle_brightness.label")}
+          value={parseSubtitleBrightness(brightnessSetting.value)}
+          onClose={() => setBrightnessOpen(false)}
+          onSave={(value) => setValue.mutateAsync({ key: brightnessKey, value, identity })}
+          onReset={
+            brightnessSetting.scope === "profile_device"
+              ? () =>
+                  clearValue.mutateAsync({ key: brightnessKey, identity }).catch((error) => {
+                    if (!isSettingValueMissing(error)) throw error;
+                  })
+              : undefined
+          }
+          saveError={t("web.settings.device.saveFailed")}
+          resetError={t("web.settings.device.settingResetFailed")}
+        />
+      )}
+
       <SubtitleAppearancePanelView
-        open={appearanceOpen && appearance !== null}
-        value={appearance ?? parseSubtitleAppearance(undefined)}
+        open={appearanceOpen}
+        value={appearance.value}
         onChange={(patch) => {
-          const next = { ...(appearance ?? parseSubtitleAppearance(undefined)), ...patch };
-          setAppearance(next);
-          setValue.mutate(
-            { key: SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE, value: next, identity },
-            {
-              onError: (error) =>
-                toast.error(
-                  error instanceof Error ? error.message : t("web.settings.device.saveFailed"),
-                ),
-            },
-          );
+          // A queued save goes out once the one in flight settles, and the
+          // request carries whichever profile is active then. Drop it if the
+          // person has switched profiles since, so it can't land on another
+          // one: before this edit merges into it, and again when it is sent.
+          const previous = appearanceAuthority.current;
+          if (previous && !isCapturedProfileAuthorityActive(previous)) {
+            appearance.discardQueued();
+          }
+          const authority = captureProfileRequestContext();
+          appearanceAuthority.current = authority;
+          const save = async (next: SubtitleAppearance) => {
+            if (authority && !isCapturedProfileAuthorityActive(authority)) {
+              throw new Error("profile changed before the save was sent");
+            }
+            try {
+              await setValue.mutateAsync({
+                key: SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE,
+                value: next,
+                identity,
+                // The panel shows its own draft, so the next queued save
+                // needn't wait for the settings reads to refetch.
+                refreshInBackground: true,
+              });
+            } catch (error) {
+              toast.error(v2ErrorText(error, t("web.settings.device.saveFailed")));
+              throw error;
+            }
+          };
+          appearance.edit(patch, save);
         }}
         onClose={() => setAppearanceOpen(false)}
         canReset={appearanceChangedHere}
         onReset={() => {
-          clearValue.mutate(
-            { key: SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE, identity },
-            {
-              onError: (error) =>
-                toast.error(
-                  error instanceof Error
-                    ? error.message
-                    : t("web.settings.device.settingResetFailed"),
-                ),
-            },
-          );
           setAppearanceOpen(false);
+          // The clear goes out once a save already sent has settled, so that
+          // save can't land after it and write the override back, and edits
+          // made after it wait for it. It goes out for the profile that asked
+          // for it, as a queued save does: after a switch it is dropped.
+          const authority = captureProfileRequestContext();
+          // The read the panel opens from. Once the override is gone it
+          // answers with what the device inherits (the profile's value, or
+          // the default), which edits made after the reset build on.
+          const effective = effectiveSettingsQueryKey({
+            keys: supportedKeys,
+            deviceId: device.device_id,
+            profileId: targetProfileId,
+          });
+          appearance.clear(
+            async () => {
+              if (authority && !isCapturedProfileAuthorityActive(authority)) {
+                throw new Error("profile changed before the reset was sent");
+              }
+              try {
+                await clearValue
+                  .mutateAsync({ key: SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE, identity })
+                  .catch((error) => {
+                    // A 404 means another client cleared it first: the state asked for.
+                    if (!isSettingValueMissing(error)) throw error;
+                  });
+                // Queued edits build on this read, so a failed read fails the clear.
+                await queryClient.refetchQueries(
+                  { queryKey: effective, exact: true },
+                  { throwOnError: true },
+                );
+              } catch (error) {
+                toast.error(v2ErrorText(error, t("web.settings.device.settingResetFailed")));
+                throw error;
+              }
+            },
+            () =>
+              parseSubtitleAppearance(
+                queryClient.getQueryData<EffectiveSettingsMap>(effective)?.[
+                  SETTING_KEYS.PLAYBACK_SUBTITLE_APPEARANCE
+                ]?.value,
+              ),
+          );
         }}
         resetLabel={
           forSomeoneElse
@@ -612,7 +710,7 @@ function DeviceDetail({
           device.custom_name || device.device_name || t("web.settings.device.appearance.thisDevice")
         }
         status={
-          setValue.isPending
+          appearance.saving
             ? t("web.settings.device.saving")
             : t("web.settings.device.appearance.savedAutomatically")
         }
@@ -629,86 +727,6 @@ function DeviceDetail({
   );
 }
 
-/**
- * Names the device in place of its heading. Saving an empty field clears the
- * chosen name, so the device shows the name it reports again.
- */
-function DeviceNameEditor({
-  device,
-  target,
-  onDone,
-}: {
-  device: UserDevice;
-  target: DeviceTarget;
-  onDone: () => void;
-}) {
-  const t = useT();
-  const rename = useRenameDevice();
-  const [value, setValue] = useState(device.custom_name ?? "");
-
-  const save = () => {
-    const name = value.trim() || null;
-    if (name === (device.custom_name ?? null)) {
-      onDone();
-      return;
-    }
-    rename.mutate(
-      { device: target, name },
-      {
-        onSuccess: () => {
-          toast.success(
-            name ? t("web.settings.device.renamed") : t("web.settings.device.nameReset"),
-          );
-          onDone();
-        },
-        onError: (error) =>
-          toast.error(
-            error instanceof Error ? error.message : t("web.settings.device.renameFailed"),
-          ),
-      },
-    );
-  };
-
-  return (
-    <form
-      className="flex flex-col gap-2 sm:flex-row sm:items-center"
-      onSubmit={(event) => {
-        event.preventDefault();
-        save();
-      }}
-    >
-      <Input
-        aria-label={t("web.settings.device.nameLabel")}
-        autoFocus
-        value={value}
-        placeholder={device.device_name || t("web.settings.device.nameLabel")}
-        // The server counts code points, not the UTF-16 units maxLength
-        // counts, so an emoji takes one of the 120 rather than two.
-        onChange={(event) => setValue(Array.from(event.target.value).slice(0, 120).join(""))}
-        onKeyDown={(event) => {
-          // Closing mid-save would drop the result, error included.
-          if (event.key === "Escape" && !rename.isPending && !isImeComposing(event)) onDone();
-        }}
-        className="h-11 sm:h-8 sm:max-w-xs"
-      />
-      <div className="flex gap-2">
-        <Button type="submit" className="min-h-11 sm:h-8 sm:min-h-0" disabled={rename.isPending}>
-          {rename.isPending ? t("web.settings.device.saving") : t("common.save")}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          className="min-h-11 sm:h-8 sm:min-h-0"
-          disabled={rename.isPending}
-          onClick={onDone}
-        >
-          {t("common.cancel")}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 function Callout({
   tone,
   icon,
@@ -721,7 +739,7 @@ function Callout({
   return (
     <div
       className={cn(
-        "flex gap-2.5 rounded-2xl border px-4 py-3 text-[13px] leading-relaxed",
+        "flex gap-2.5 rounded-2xl border px-4 py-3 text-[0.8125rem] leading-relaxed",
         tone === "info" && "border-info/25 bg-info/5 text-muted-foreground",
         tone === "warning" && "border-amber-500/30 bg-amber-500/5 text-amber-100/90",
         tone === "muted" && "border-border/60 bg-surface text-muted-foreground",

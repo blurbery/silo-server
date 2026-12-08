@@ -5,8 +5,8 @@ package imagecache
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
@@ -275,7 +276,7 @@ func (c *Cacher) CacheBytes(ctx context.Context, data []byte, req CacheRequest) 
 		return nil, fmt.Errorf("imagecache: generate variants: %w", err)
 	}
 	basePath := buildBasePath(req)
-	revision := variantRevision(result)
+	revision := result.Revision()
 	variantPaths := buildVariantPaths(basePath, revision, result)
 	originalPath := variantPaths[artworkkey.OriginalVariant]
 	if err := c.trackRevision(ctx, req.ImageType, originalPath, nil); err != nil {
@@ -395,24 +396,6 @@ func (c *Cacher) uploadVariants(ctx context.Context, result *imageutil.VariantRe
 	return total, nil
 }
 
-func variantRevision(result *imageutil.VariantResult) string {
-	h := sha256.New()
-	_, _ = io.WriteString(h, "silo-artwork-v1\x00")
-	_, _ = io.WriteString(h, result.Ext)
-	_, _ = h.Write([]byte{0})
-	variants := append([]imageutil.Variant(nil), result.Variants...)
-	sort.Slice(variants, func(i, j int) bool { return variants[i].Key < variants[j].Key })
-	var size [8]byte
-	for _, variant := range variants {
-		_, _ = io.WriteString(h, variant.Key)
-		_, _ = h.Write([]byte{0})
-		binary.BigEndian.PutUint64(size[:], uint64(len(variant.Data)))
-		_, _ = h.Write(size[:])
-		_, _ = h.Write(variant.Data)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 func buildVariantPaths(basePath, revision string, result *imageutil.VariantResult) map[string]string {
 	paths := make(map[string]string, len(result.Variants))
 	for _, variant := range result.Variants {
@@ -443,7 +426,9 @@ func putObjectWithRetry(ctx context.Context, putter ObjectPutter, key string, da
 		err := putter.Put(ctx, key, data)
 		if err != nil {
 			lastErr = err
-			if attempt == maxAttempts-1 {
+			// A full disk does not clear in a second; the job queue waits
+			// for space instead.
+			if attempt == maxAttempts-1 || errors.Is(err, syscall.ENOSPC) {
 				break
 			}
 			timer := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
@@ -542,11 +527,19 @@ func normalizeImageLanguage(language string) string {
 // and network limits: public addresses only, or the local network too when
 // ctx carries netguard.WithPrivateAccess.
 func (c *Cacher) downloadImage(ctx context.Context, rawURL string) ([]byte, error) {
+	return download(ctx, c.httpClient, rawURL, c.enforcePublicURLs, maxDownloadBytes)
+}
+
+// download is the one guarded artwork download: the image-cache job and the
+// remote poster fetcher both use it, so they share the timeout and the address
+// checks. It reads at most maxBytes, so a caller with a lower cap never
+// buffers more than it keeps.
+func download(ctx context.Context, client *http.Client, rawURL string, enforcePublicURLs bool, maxBytes int64) ([]byte, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
 	}
-	if c.enforcePublicURLs {
+	if enforcePublicURLs {
 		if err := validateImageURLFor(ctx, parsed); err != nil {
 			return nil, err
 		}
@@ -559,7 +552,6 @@ func (c *Cacher) downloadImage(ctx context.Context, rawURL string) ([]byte, erro
 		return nil, fmt.Errorf("build request: %w", err)
 	}
 
-	client := c.httpClient
 	if client == nil {
 		client = newGuardedHTTPClient()
 	}
@@ -572,14 +564,17 @@ func (c *Cacher) downloadImage(ctx context.Context, rawURL string) ([]byte, erro
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxBytes {
+		return nil, fmt.Errorf("image exceeds %d byte limit: %w", maxBytes, ErrRemoteTooLarge)
+	}
 
-	limited := io.LimitReader(resp.Body, maxDownloadBytes+1)
+	limited := io.LimitReader(resp.Body, maxBytes+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return nil, fmt.Errorf("read body: %w", err)
 	}
-	if int64(len(data)) > maxDownloadBytes {
-		return nil, fmt.Errorf("image exceeds %d byte limit", maxDownloadBytes)
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("image exceeds %d byte limit: %w", maxBytes, ErrRemoteTooLarge)
 	}
 
 	return data, nil

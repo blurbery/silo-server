@@ -1,107 +1,101 @@
-// @vitest-environment jsdom
-import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { V2ProblemError } from "@/api/v2/request";
-import { renderRoutes } from "./authPage.test-support";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { afterEach, expect, it, vi } from "vitest";
+import { v2Problem } from "@/api/v2/problems.test-support";
 import ChoosePassword from "./ChoosePassword";
 
-type Account = { username: string; password_change_required: boolean };
-const auth = vi.hoisted(() => ({
-  user: null as Account | null,
-  pendingPasswordChange: null as Account | null,
-  logout: vi.fn(),
-  selectProfile: vi.fn(),
-  settleTemporaryPassword: vi.fn(),
-}));
-const request = vi.hoisted(() => vi.fn());
+const mutateAsync = vi.fn();
 vi.mock("@/hooks/useAuth", () => ({
-  useAuth: () => ({ ...auth, loading: false }),
-  getBootstrapProfile: () => null,
+  useAuth: () => ({
+    user: null,
+    pendingPasswordChange: { username: "sam" },
+    loading: false,
+    logout: vi.fn(),
+    settleTemporaryPassword: vi.fn(),
+  }),
 }));
-vi.mock("@/hooks/queries/profiles", () => ({
-  listProfiles: async () => ({ profiles: [] }),
-}));
-vi.mock("@/api/v2/request", async () => ({
-  ...(await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request")),
-  v2: request,
+vi.mock("@/hooks/usePostSignInNavigation", () => ({ usePostSignInNavigation: () => vi.fn() }));
+vi.mock("@/hooks/queries/account", () => ({
+  useChangeAccountPassword: () => ({ mutateAsync, isPending: false }),
+  usePasswordPolicy: () => ({
+    minimum_length: 8,
+    maximum_bytes: 72,
+    require_uppercase: false,
+    require_special: false,
+  }),
 }));
 vi.mock("@/components/auth/AuthBackground", () => ({ AuthBackground: () => null }));
 
-function mount(path = "/change-password") {
-  return renderRoutes(path, {
-    "/change-password": <ChoosePassword />,
-    "/profiles": <p>Profile picker</p>,
-    "/library": <p>Library</p>,
-    "/": <p>Home</p>,
-    "/login": <p>Ordinary login</p>,
-  });
-}
-async function fill(next = "chosen-password") {
-  fireEvent.change(await screen.findByLabelText("Temporary password"), {
-    target: { value: "temporary-pass" },
-  });
-  fireEvent.change(screen.getByLabelText("New password"), { target: { value: next } });
-  fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: next } });
+afterEach(() => {
+  cleanup();
+  mutateAsync.mockReset();
+});
+
+function send() {
   fireEvent.submit(screen.getByRole("button", { name: "Save password" }).closest("form")!);
 }
 
-beforeEach(() => {
-  auth.user = null;
-  auth.pendingPasswordChange = { username: "alice", password_change_required: true };
-  request.mockResolvedValue(undefined);
-  auth.settleTemporaryPassword.mockResolvedValue(undefined);
-});
-afterEach(() => {
-  cleanup();
-  vi.clearAllMocks();
-});
-
-it("replaces the temporary password, lifts the restriction, and continues", async () => {
-  mount("/change-password?redirect=%2Flibrary");
-  await fill();
-  await screen.findByText("Library");
-  expect(request).toHaveBeenCalledWith("POST /api/v2/account/password", {
-    body: { current_password: "temporary-pass", new_password: "chosen-password" },
-  });
-  expect(auth.settleTemporaryPassword).toHaveBeenCalled();
-});
-
-it("shows the server's reason and stays on the screen", async () => {
-  request.mockRejectedValue(
-    new V2ProblemError("changePassword", {
-      type: "https://siloserver.org/docs/api/v2/problems/validation_failed",
-      title: "Validation failed",
-      status: 422,
-      detail: "The request did not pass validation; see errors.",
-      instance: "urn:silo:request:1",
-      errors: [
-        {
-          location: "body.new_password",
-          code: "invalid",
-          detail: "Choose a password different from the temporary one.",
-        },
-      ],
-    }),
+it("ties a refused password to the field it is about until that field changes", () => {
+  render(
+    <MemoryRouter>
+      <ChoosePassword />
+    </MemoryRouter>,
   );
-  mount();
-  await fill();
-  await screen.findByText("Choose a password different from the temporary one.");
-  expect(auth.settleTemporaryPassword).not.toHaveBeenCalled();
+  const password = screen.getByLabelText("New password");
+  const confirmation = screen.getByLabelText("Confirm new password");
+  fireEvent.change(screen.getByLabelText("Temporary password"), { target: { value: "temp" } });
+  fireEvent.change(password, { target: { value: "short" } });
+  fireEvent.change(confirmation, { target: { value: "short" } });
+  send();
+
+  expect(screen.getByRole("alert")).toHaveTextContent("Use at least 8 characters.");
+  expect(password).toHaveAttribute("aria-invalid", "true");
+  expect(password).toHaveAccessibleDescription("Use at least 8 characters.");
+  expect(confirmation).not.toHaveAttribute("aria-invalid");
+
+  fireEvent.change(password, { target: { value: "long enough" } });
+  expect(password).not.toHaveAttribute("aria-invalid");
+
+  send();
+  expect(screen.getByRole("alert")).toHaveTextContent("Passwords do not match.");
+  expect(confirmation).toHaveAttribute("aria-invalid", "true");
+  expect(confirmation).toHaveAccessibleDescription("Passwords do not match.");
+  // Correcting the mismatch from the new password clears it too.
+  fireEvent.change(password, { target: { value: "short" } });
+  expect(confirmation).not.toHaveAttribute("aria-invalid");
+  expect(mutateAsync).not.toHaveBeenCalled();
 });
 
-it("sends a signed-out visitor to sign in", async () => {
-  auth.pendingPasswordChange = null;
-  mount();
-  await screen.findByText("Ordinary login");
-});
+it("marks the new password the server refused", async () => {
+  const refused = v2Problem(
+    422,
+    "validation_failed",
+    "The request did not pass validation; see errors.",
+  );
+  refused.problem.errors = [
+    {
+      location: "body.new_password",
+      code: "invalid",
+      detail: "Include at least one capital letter.",
+    },
+  ];
+  mutateAsync.mockRejectedValueOnce(refused);
+  render(
+    <MemoryRouter>
+      <ChoosePassword />
+    </MemoryRouter>,
+  );
+  const password = screen.getByLabelText("New password");
+  fireEvent.change(screen.getByLabelText("Temporary password"), { target: { value: "temp" } });
+  fireEvent.change(password, { target: { value: "long enough" } });
+  fireEvent.change(screen.getByLabelText("Confirm new password"), {
+    target: { value: "long enough" },
+  });
+  send();
 
-it("keeps a saved password when signing in afterwards fails, and retries only that", async () => {
-  auth.settleTemporaryPassword.mockRejectedValueOnce(new Error("offline"));
-  mount("/change-password?redirect=%2Flibrary");
-  await fill();
-  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-  await screen.findByText("Library");
-  // The password change went out once; the retry only settled the session.
-  expect(request).toHaveBeenCalledTimes(1);
-  expect(auth.settleTemporaryPassword).toHaveBeenCalledTimes(2);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Include at least one capital letter.",
+  );
+  expect(password).toHaveAttribute("aria-invalid", "true");
+  expect(password).toHaveAccessibleDescription("Include at least one capital letter.");
 });

@@ -37,6 +37,7 @@ type SectionHandler struct {
 	sectionReader interface {
 		GetByID(context.Context, string) (*sections.PageSection, error)
 	}
+	sectionLister         sectionScopeLister
 	fetcher               *sections.Fetcher
 	previewFetcher        sectionPreviewFetcher // set to fetcher at construction; separate for test injection
 	episodeFetcher        sectionEpisodeFetcher
@@ -77,7 +78,7 @@ func (h *SectionHandler) refreshSeasonalLists(ctx context.Context, configs ...js
 
 // NewSectionHandler creates a new SectionHandler.
 func NewSectionHandler(repo *sections.Repository, fetcher *sections.Fetcher) *SectionHandler {
-	return &SectionHandler{repo: repo, sectionReader: repo, fetcher: fetcher, previewFetcher: fetcher, episodeFetcher: fetcher, playableTargets: fetcher}
+	return &SectionHandler{repo: repo, sectionReader: repo, sectionLister: repo, fetcher: fetcher, previewFetcher: fetcher, episodeFetcher: fetcher, playableTargets: fetcher}
 }
 
 type sectionEpisodeFetcher interface {
@@ -210,7 +211,14 @@ func toSectionResponse(s *sections.PageSection) sectionResponse {
 
 // validateSectionConfig checks config requirements for the given section type.
 func validateSectionConfig(sectionType sections.SectionType, config json.RawMessage) (string, bool) {
-	if sectionType == sections.SectionCollection {
+	return validateSectionConfigFor(sectionType, config, false)
+}
+
+// validateSectionConfigFor is validateSectionConfig for an admin row, or, with
+// profileRow, for a row a profile builds: its collection row and row of
+// collections may name personal collections, which the recipe check admits.
+func validateSectionConfigFor(sectionType sections.SectionType, config json.RawMessage, profileRow bool) (string, bool) {
+	if sectionType == sections.SectionCollection && !profileRow {
 		collectionConfig := sections.ParseCollectionConfig(config)
 		if strings.TrimSpace(collectionConfig.LibraryCollectionID) == "" {
 			return "library_collection_id is required for collection sections", false
@@ -219,7 +227,7 @@ func validateSectionConfig(sectionType sections.SectionType, config json.RawMess
 	// An admin page row of collections shows server collections only, and
 	// its list is checked on every write: a bad entry would block deleting
 	// the collections it names.
-	if sectionType == sections.SectionCollectionPosters {
+	if sectionType == sections.SectionCollectionPosters && !profileRow {
 		if msg, ok := validateRecipeConfig(sectionType, config); !ok {
 			return msg, false
 		}
@@ -228,20 +236,25 @@ func validateSectionConfig(sectionType sections.SectionType, config json.RawMess
 		}
 	}
 
-	cfg := sections.ParseConfigFilters(config)
-	if cfg.FilterType != "" && cfg.FilterType != "movie" && cfg.FilterType != "series" && cfg.FilterType != "audiobook" {
-		return "filter_type must be 'movie', 'series', or 'audiobook'", false
-	}
 	if _, err := sections.ParseContinueType(config); err != nil {
 		return err.Error(), false
 	}
 
 	var rawLibraryConfig struct {
-		FilterLibraryID  *int  `json:"filter_library_id"`
-		FilterLibraryIDs []int `json:"filter_library_ids"`
+		FilterType       string `json:"filter_type"`
+		FilterLibraryID  *int   `json:"filter_library_id"`
+		FilterLibraryIDs []int  `json:"filter_library_ids"`
 	}
 	if len(config) > 0 {
 		_ = json.Unmarshal(config, &rawLibraryConfig)
+	}
+	// Only the legacy filter_type key is limited here, as the parser
+	// normalizes it; a structured media_scope is checked when the query
+	// definition parses below.
+	if rawLibraryConfig.FilterType != "" {
+		if ft := sections.ParseConfigFilters(config).FilterType; ft != itemTypeMovie && ft != itemTypeSeries && ft != itemTypeAudiobook {
+			return "filter_type must be 'movie', 'series', or 'audiobook'", false
+		}
 	}
 	if rawLibraryConfig.FilterLibraryID != nil && *rawLibraryConfig.FilterLibraryID <= 0 {
 		return "filter_library_id must be a positive library ID", false
@@ -251,7 +264,9 @@ func validateSectionConfig(sectionType sections.SectionType, config json.RawMess
 			return "filter_library_ids must contain positive library IDs", false
 		}
 	}
-	if sectionType == sections.SectionCustomFilter || sectionType == sections.SectionGenre || sectionType == sections.SectionRandom || len(config) > 0 {
+	// A recipe-param row, such as format_showcase's {"sort":"recent"}, has no
+	// query definition to parse; its recipe checks the config.
+	if sections.ReadsQueryDefinition(sectionType) {
 		if _, err := sections.ParseQueryDefinition(config); err != nil {
 			return err.Error(), false
 		}
@@ -339,10 +354,14 @@ type sectionItemResponse struct {
 	// AdvisoryAge and AdvisorySource carry the item's advisory to the
 	// v2 card renderer. json:"-" because /api/v1 is frozen: the fields exist on
 	// the Go struct only, and apiv2 emits them under its own names.
-	AdvisoryAge            *int                   `json:"-"`
-	AdvisorySource         string                 `json:"-"`
-	Status                 string                 `json:"status"`
-	ShowStatus             string                 `json:"show_status,omitempty"`
+	AdvisoryAge    *int   `json:"-"`
+	AdvisorySource string `json:"-"`
+	Status         string `json:"status"`
+	ShowStatus     string `json:"show_status,omitempty"`
+	// EpisodeLabels and AirDate tell a v2 card to label a date-labeled
+	// series' episode by its air date. json:"-" because /api/v1 is frozen.
+	EpisodeLabels          string                 `json:"-"`
+	AirDate                string                 `json:"-"`
 	RatingIMDB             *float64               `json:"rating_imdb,omitempty"`
 	RatingTMDB             *float64               `json:"rating_tmdb,omitempty"`
 	RatingRTCritic         *int                   `json:"rating_rt_critic,omitempty"`
@@ -389,6 +408,9 @@ func (r *sectionItemResponse) applyEpisodeCardMeta(meta *sections.SectionItemMet
 	if r.ReleaseDate == nil {
 		r.ReleaseDate = meta.EpisodeAirDate
 	}
+	if r.EpisodeLabels != "" && r.AirDate == "" && meta.EpisodeAirDate != nil {
+		r.AirDate = *meta.EpisodeAirDate
+	}
 	r.EpisodeRatingTMDB = meta.RatingTMDB
 }
 
@@ -412,6 +434,9 @@ type resolvedSectionResponse struct {
 	// HasMore reports that a capped Home row read (SectionViewer.ItemLimitCap)
 	// answered fewer cards than the row holds. Only the v2 API carries it.
 	HasMore bool `json:"-"`
+	// LibraryID is the one library the row's config filters to; see
+	// sections.ResolvedSection.SingleLibraryID. Only the v2 API carries it.
+	LibraryID *int `json:"-"`
 }
 
 type homeSectionsResponse struct {
@@ -588,6 +613,18 @@ type SectionOverridesQuery struct {
 	LibraryID string
 }
 
+// holds reports whether the admin section is a row of q's page: the same
+// scope and, for a library page, the same library.
+func (q SectionOverridesQuery) holds(section *sections.PageSection) bool {
+	if section == nil || section.Scope != q.Scope {
+		return false
+	}
+	if q.Scope != adminSectionScopeLibrary {
+		return true
+	}
+	return section.LibraryID != nil && strconv.Itoa(*section.LibraryID) == q.LibraryID
+}
+
 // The addressed library must be visible before reading or changing its
 // profile override set, even when individual section configs name no libraries.
 func (h *SectionHandler) requireOverrideLibrary(ctx context.Context, scope, libraryID string) error {
@@ -671,6 +708,24 @@ func newRowRefusedError(sectionType string) *APIError {
 	return apiError(http.StatusBadRequest, "bad_request", sectionType+" rows cannot be added; Next Up shows as its own row when ui.next_up_mode is separate")
 }
 
+// refuseNewProfileRow is the recipe gate on a row a profile builds that its
+// page does not already hold with the same recipe: a recipe only admins may
+// add (Editor's picks) on an account that is not an admin, 403
+// adminOnlyRecipeError, and a type no one may add (refusesNewRow), 400
+// newRowRefusedError. isAdmin is the role of the account that owns the
+// profile, or of the acting profile on the profile's own routes. A row the
+// page already holds may keep either; an unregistered recipe passes here and
+// is refused by the recipe check.
+func refuseNewProfileRow(recipeType string, isAdmin bool) error {
+	if rec, ok := recipes.Get(recipeType); ok && rec.Definition().AdminOnly && !isAdmin {
+		return adminOnlyRecipeError()
+	}
+	if refusesNewRow(recipeType) {
+		return newRowRefusedError(recipeType)
+	}
+	return nil
+}
+
 // userAddedRecipe is the recipe a stored user-added override runs, read the
 // way the resolver reads it.
 func userAddedRecipe(o userstore.SectionOverride) string {
@@ -684,9 +739,15 @@ func userAddedRecipe(o userstore.SectionOverride) string {
 // the recipe gate on user-added sections (registered recipe, config
 // validated by the recipe, and a profile that is not the acting admin may
 // keep but not add a section of an admin-only recipe), then the store write.
-// v1 PUT /profile/sections and v2 replaceProfileSectionOverrides both call
-// it; a failure is an *APIError carrying the v1 status, code and message.
-func (h *SectionHandler) SaveProfileOverrides(ctx context.Context, q SectionOverridesQuery, writes []SectionOverrideWrite) error {
+// It does not check the collections rows name (SaveAccountProfileOverrides
+// does): the web layout import sends server collection references it has no
+// list to check, and a row never shows a collection the profile cannot see.
+// A nil listed replaces the whole page. A non-nil listed (the ids of the rows
+// the client's editor showed) replaces only the listed and written rows and
+// keeps every other saved one. v1 PUT /profile/sections and v2
+// replaceProfileSectionOverrides both call it; a failure is an *APIError
+// carrying the v1 status, code and message.
+func (h *SectionHandler) SaveProfileOverrides(ctx context.Context, q SectionOverridesQuery, listed []string, writes []SectionOverrideWrite) error {
 	if err := h.requireOverrideLibrary(ctx, q.Scope, q.LibraryID); err != nil {
 		return err
 	}
@@ -694,19 +755,25 @@ func (h *SectionHandler) SaveProfileOverrides(ctx context.Context, q SectionOver
 	if err != nil {
 		return apiError(http.StatusInternalServerError, "internal_error", "Failed to verify active profile")
 	}
-	return h.saveProfileOverrides(ctx, q, writes, actingAdmin)
+	return h.saveProfileOverrides(ctx, q, listed, writes, actingAdmin, h.profilePageAccess, nil)
 }
 
 // saveProfileOverrides is SaveProfileOverrides after the library check, with
-// the role the recipe gate checks passed in: the caller's for the profile's
-// own routes, the owning account's for an administrator's write.
-func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOverridesQuery, writes []SectionOverrideWrite, isAdmin bool) error {
+// the role the recipe gate checks passed in (the caller's for the profile's
+// own routes, the owning account's for an administrator's write), the access
+// that decides which admin sections a scoped save counts, and the profile's
+// access to the collections its rows name, nil to leave them unchecked.
+//
+//nolint:funlen,gocyclo // saveProfileOverrides' body, already over both limits, only gains the listed, pageAccess and collections parameters
+func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOverridesQuery, listed []string, writes []SectionOverrideWrite, isAdmin bool, pageAccess pageAccessFunc, collections *sectionCollectionAccess) error {
 	// Gate: validate user-added overrides before touching the store.
-	// ID -> recipe of the admin-only sections a non-admin sends; each must
-	// already be saved on this page with the same recipe.
-	keptAdminOnly := make(map[string]string)
-	// The same for the sections of a type no one may add (refusesNewRow).
-	keptRefused := make(map[string]string)
+	// ID -> the profile-built rows refuseNewProfileRow refuses as new rows;
+	// each must already be saved on this page with the same recipe.
+	type keptRow struct {
+		recipeType string
+		refusal    error
+	}
+	keptRefused := make(map[string]keptRow)
 
 	type trendingCandidate struct {
 		id     string
@@ -715,23 +782,27 @@ func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOver
 	refreshCandidates := make([]trendingCandidate, 0, len(writes))
 	var seasonalConfigs []json.RawMessage
 	seenIDs := make(map[string]struct{}, len(writes))
+	// baseSections caches the admin sections of q's page by id, nil for an
+	// id that names none there.
 	baseSections := make(map[string]*sections.PageSection)
 	loadBaseSection := func(sectionID string) (*sections.PageSection, bool, error) {
 		if sectionID == "" || h.sectionReader == nil {
 			return nil, false, nil
 		}
 		if section, ok := baseSections[sectionID]; ok {
-			return section, true, nil
+			return section, section != nil, nil
 		}
 		section, err := h.sectionReader.GetByID(ctx, sectionID)
-		if errors.Is(err, sections.ErrSectionNotFound) {
-			return nil, false, nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, sections.ErrSectionNotFound) {
 			return nil, false, apiError(http.StatusInternalServerError, "internal_error", "Failed to load section")
 		}
+		// An admin section of another page is no row of this one: the
+		// resolver never applies this page's override to it.
+		if err != nil || !q.holds(section) {
+			section = nil
+		}
 		baseSections[sectionID] = section
-		return section, true, nil
+		return section, section != nil, nil
 	}
 	for i := range writes {
 		o := &writes[i]
@@ -786,17 +857,11 @@ func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOver
 		if !ok {
 			return apiError(http.StatusBadRequest, "unknown_recipe", "section_type not registered: "+recipeType)
 		}
-		if rec.Definition().AdminOnly && !isAdmin {
+		if refusal := refuseNewProfileRow(recipeType, isAdmin); refusal != nil {
 			if o.ID == "" {
-				return adminOnlyRecipeError()
+				return refusal
 			}
-			keptAdminOnly[o.ID] = recipeType
-		}
-		if refusesNewRow(recipeType) {
-			if o.ID == "" {
-				return newRowRefusedError(recipeType)
-			}
-			keptRefused[o.ID] = recipeType
+			keptRefused[o.ID] = keptRow{recipeType: recipeType, refusal: refusal}
 		}
 		// Validate whichever config the resolver will actually use.
 		cfg := o.UserConfig
@@ -829,21 +894,27 @@ func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOver
 	if err != nil {
 		return apiError(http.StatusInternalServerError, "internal_error", "Failed to load overrides")
 	}
+	if listed != nil {
+		if err := h.refuseListedIDCollision(ctx, q, listed, existing, writes, pageAccess); err != nil {
+			return err
+		}
+	}
 	existingByID := make(map[string]userstore.SectionOverride, len(existing))
 	for _, override := range existing {
 		existingByID[override.ID] = override
 	}
-	for id, recipeType := range keptAdminOnly {
+	for id, kept := range keptRefused {
 		old, ok := existingByID[id]
-		if !ok || old.SectionID != "" || userAddedRecipe(old) != recipeType {
-			return adminOnlyRecipeError()
+		if !ok || old.SectionID != "" || userAddedRecipe(old) != kept.recipeType {
+			return kept.refusal
 		}
 	}
-	for id, recipeType := range keptRefused {
-		old, ok := existingByID[id]
-		if !ok || old.SectionID != "" || userAddedRecipe(old) != recipeType {
-			return newRowRefusedError(recipeType)
-		}
+	adminSection := func(sectionID string) (*sections.PageSection, error) {
+		base, _, err := loadBaseSection(sectionID)
+		return base, err
+	}
+	if err := collections.checkWrittenCollections(ctx, existing, writes, adminSection); err != nil {
+		return err
 	}
 	refreshConfigsByKey := make(map[string]json.RawMessage, len(refreshCandidates))
 	for _, candidate := range refreshCandidates {
@@ -906,7 +977,13 @@ func (h *SectionHandler) saveProfileOverrides(ctx context.Context, q SectionOver
 		}
 	}
 
-	if err := store.SaveSectionOverrides(ctx, q.ProfileID, q.Scope, q.LibraryID, overrides); err != nil {
+	if err := store.SaveSectionOverrides(ctx, q.ProfileID, q.Scope, q.LibraryID, listed, overrides); err != nil {
+		switch {
+		case errors.Is(err, userstore.ErrSectionOverrideIDInUse):
+			return apiError(http.StatusBadRequest, "override_id_in_use", "a section override id belongs to a saved row this save keeps")
+		case errors.Is(err, userstore.ErrSectionOverrideLimit):
+			return apiError(http.StatusBadRequest, "override_limit", fmt.Sprintf("a page holds at most %d section overrides", userstore.MaxSectionOverridesPerPage))
+		}
 		return apiError(http.StatusInternalServerError, "internal_error", "Failed to save overrides")
 	}
 	if h.TrendingRefresher != nil {
@@ -968,9 +1045,9 @@ func (h *SectionHandler) ResolveProfileSectionSettings(ctx context.Context, user
 // resolveProfileSectionSettings is ResolveProfileSectionSettings after the
 // library check.
 func (h *SectionHandler) resolveProfileSectionSettings(ctx context.Context, userID int, profileID, scope string, libraryID *int, filter catalog.AccessFilter) ([]sections.ResolvedSection, error) {
-	adminSections, err := h.repo.ListByScope(ctx, scope, libraryID)
+	adminSections, err := h.activeAdminSections(ctx, scope, libraryID)
 	if err != nil {
-		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to load sections")
+		return nil, err
 	}
 
 	var overrides []sections.ProfileSectionOverride
@@ -1109,29 +1186,52 @@ type episodeParentImageURLs struct {
 // includeAvailability is only true for native /api/v2 callers: Availability is
 // json:"-" on the frozen v1 card shape.
 func (h *SectionHandler) buildSections(ctx context.Context, withItems []sections.SectionWithItems, libraryID *int, viewerAccess catalog.AccessFilter, art imagesize.Request, includeAvailability bool) homeSectionsResponse {
-	return h.buildSectionsWithUserStates(ctx, withItems, libraryID, viewerAccess, art, nil, includeAvailability)
+	return h.buildSectionsWithUserStates(ctx, withItems, libraryID, viewerAccess, art, nil, includeAvailability, nil)
+}
+
+type sectionLookup int
+
+const (
+	sectionLookupOverlaySummaries sectionLookup = iota
+	sectionLookupPlayTargets
+	sectionLookupLocalization
+	sectionLookupUserStates
+	sectionLookupImageURLs
+	sectionLookupEpisodeMeta
+	sectionLookupMangaChapterMeta
+	sectionLookupAvailability
+	sectionLookupCount
+)
+
+var sectionLookupTimingKeys = [sectionLookupCount]string{
+	sectionLookupOverlaySummaries: "overlay_summaries_ms",
+	sectionLookupPlayTargets:      "play_targets_ms",
+	sectionLookupLocalization:     "localization_ms",
+	sectionLookupUserStates:       "user_states_ms",
+	sectionLookupImageURLs:        "image_urls_ms",
+	sectionLookupEpisodeMeta:      "episode_meta_ms",
+	sectionLookupMangaChapterMeta: "manga_chapter_meta_ms",
+	sectionLookupAvailability:     "availability_ms",
+}
+
+// sectionBuildTimings measures the parallel card lookups. Each duration has
+// one writer and is read after the wait. Skipped lookups leave a zero duration.
+type sectionBuildTimings [sectionLookupCount]time.Duration
+
+func (t *sectionBuildTimings) appendLogAttrs(attrs []slog.Attr) []slog.Attr {
+	for lookup, elapsed := range t {
+		attrs = append(attrs, slog.Int64(sectionLookupTimingKeys[lookup], elapsed.Milliseconds()))
+	}
+	return attrs
 }
 
 // buildSectionsWithUserStates is buildSections reusing user states the caller
 // already loaded for these items (the Home hide-watched filter does); nil
-// loads them as buildSections does.
-func (h *SectionHandler) buildSectionsWithUserStates(ctx context.Context, withItems []sections.SectionWithItems, libraryID *int, viewerAccess catalog.AccessFilter, art imagesize.Request, knownUserStates map[string]*itemUserStateResponse, includeAvailability bool) homeSectionsResponse {
+// loads them as buildSections does. A non-nil timings receives each lookup's
+// duration.
+func (h *SectionHandler) buildSectionsWithUserStates(ctx context.Context, withItems []sections.SectionWithItems, libraryID *int, viewerAccess catalog.AccessFilter, art imagesize.Request, knownUserStates map[string]*itemUserStateResponse, includeAvailability bool, timings *sectionBuildTimings) homeSectionsResponse {
 	deduplicateSectionItems(ctx, withItems)
-
-	contentIDs := make([]string, 0)
-	seen := make(map[string]struct{})
-	for _, section := range withItems {
-		for _, item := range section.Items {
-			if item == nil || item.ContentID == "" {
-				continue
-			}
-			if _, ok := seen[item.ContentID]; ok {
-				continue
-			}
-			seen[item.ContentID] = struct{}{}
-			contentIDs = append(contentIDs, item.ContentID)
-		}
-	}
+	contentIDs := uniqueSectionContentIDs(withItems)
 
 	allItems := make([]*models.MediaItem, 0)
 	for _, s := range withItems {
@@ -1149,7 +1249,7 @@ func (h *SectionHandler) buildSectionsWithUserStates(ctx context.Context, withIt
 
 	var wg sync.WaitGroup
 
-	goSectionLookup(ctx, &wg, "overlay_summaries", func() {
+	goSectionLookup(ctx, &wg, sectionLookupOverlaySummaries, timings, func() {
 		if len(contentIDs) == 0 || h.fetcher == nil {
 			return
 		}
@@ -1161,25 +1261,25 @@ func (h *SectionHandler) buildSectionsWithUserStates(ctx context.Context, withIt
 		overlaySummaries = summaries
 	})
 
-	goSectionLookup(ctx, &wg, "play_targets", func() { playTargets = h.resolveSectionPlayableTargets(ctx, allItems, libraryID, viewerAccess) })
+	goSectionLookup(ctx, &wg, sectionLookupPlayTargets, timings, func() { playTargets = h.resolveSectionPlayableTargets(ctx, allItems, libraryID, viewerAccess) })
 
 	if knownUserStates != nil {
 		userStates = knownUserStates
 	} else {
-		goSectionLookup(ctx, &wg, "user_states", func() { userStates = h.listSectionItemUserStates(ctx, allItems) })
+		goSectionLookup(ctx, &wg, sectionLookupUserStates, timings, func() { userStates = h.listSectionItemUserStates(ctx, allItems) })
 	}
 	// localizedItems lines up with allItems: a content ID can sit in several
 	// rows with different artwork, so each row keeps its own clone.
 	var localizedItems []*models.MediaItem
 	var pendingTranslations map[string]string
 	localizationAccess := sectionLocalizationAccess(viewerAccess, libraryID)
-	goSectionLookup(ctx, &wg, "localization", func() {
+	goSectionLookup(ctx, &wg, sectionLookupLocalization, timings, func() {
 		localizedItems, pendingTranslations = h.localizeSectionItems(ctx, allItems, localizationAccess)
 	})
-	goSectionLookup(ctx, &wg, "image_urls", func() { imageURLs = h.resolveSectionItemImageURLs(ctx, withItems, art) })
-	goSectionLookup(ctx, &wg, "episode_meta", func() { episodeMeta = h.listSectionEpisodeItemMeta(ctx, withItems, viewerAccess) })
-	goSectionLookup(ctx, &wg, "manga_chapter_meta", func() { mangaChapterMeta = h.listSectionMangaChapterItemMeta(ctx, allItems) })
-	availability := h.startSectionAvailability(ctx, &wg, includeAvailability, viewerAccess, allItems)
+	goSectionLookup(ctx, &wg, sectionLookupImageURLs, timings, func() { imageURLs = h.resolveSectionItemImageURLs(ctx, withItems, art) })
+	goSectionLookup(ctx, &wg, sectionLookupEpisodeMeta, timings, func() { episodeMeta = h.listSectionEpisodeItemMeta(ctx, withItems, viewerAccess) })
+	goSectionLookup(ctx, &wg, sectionLookupMangaChapterMeta, timings, func() { mangaChapterMeta = h.listSectionMangaChapterItemMeta(ctx, allItems) })
+	availability := h.startSectionAvailability(ctx, &wg, timings, includeAvailability, viewerAccess, allItems)
 
 	wg.Wait()
 	h.resolveFallbackParentArtwork(ctx, withItems, episodeMeta, art, imageURLs)
@@ -1215,21 +1315,49 @@ func (h *SectionHandler) buildSectionsWithUserStates(ctx context.Context, withIt
 			Collections: s.Collections,
 			TitleKey:    s.TitleKey,
 			TitleArgs:   s.TitleArgs,
+			LibraryID:   s.SingleLibraryID(viewerAccess),
 		})
 	}
 	availability.attach(ctx, resp.Sections)
 	return resp
 }
 
+// uniqueSectionContentIDs lists each content ID on the rows once, in row order.
+func uniqueSectionContentIDs(withItems []sections.SectionWithItems) []string {
+	contentIDs := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, section := range withItems {
+		for _, item := range section.Items {
+			if item == nil || item.ContentID == "" {
+				continue
+			}
+			if _, ok := seen[item.ContentID]; ok {
+				continue
+			}
+			seen[item.ContentID] = struct{}{}
+			contentIDs = append(contentIDs, item.ContentID)
+		}
+	}
+	return contentIDs
+}
+
 // goSectionLookup runs one of buildSectionsWithUserStates' card lookups on
 // wg. The lookups run on their own goroutines, out of reach of the request's
 // panic recovery, so a panic is logged and leaves the lookup's result empty,
-// as its errors do.
-func goSectionLookup(ctx context.Context, wg *sync.WaitGroup, lookup string, run func()) {
+// as its errors do. When requested, the duration covers the lookup itself.
+func goSectionLookup(ctx context.Context, wg *sync.WaitGroup, lookup sectionLookup, timings *sectionBuildTimings, run func()) {
 	wg.Go(func() {
+		var start time.Time
+		if timings != nil {
+			start = time.Now()
+		}
 		defer func() {
+			if timings != nil {
+				timings[lookup] = time.Since(start)
+			}
 			if rec := recover(); rec != nil {
-				slog.ErrorContext(ctx, "section card lookup panicked", "component", "api", "lookup", lookup,
+				name := strings.TrimSuffix(sectionLookupTimingKeys[lookup], "_ms")
+				slog.ErrorContext(ctx, "section card lookup panicked", "component", "api", "lookup", name,
 					"panic", logredact.SanitizeText(fmt.Sprint(rec)), "stack", string(debug.Stack()))
 			}
 		}()
@@ -1560,6 +1688,7 @@ func sectionItemFromMediaItem(item *models.MediaItem) sectionItemResponse {
 		AdvisorySource:         item.AdvisorySource,
 		Status:                 item.Status,
 		ShowStatus:             item.ShowStatus,
+		EpisodeLabels:          item.EpisodeLabels,
 		RatingIMDB:             item.RatingIMDB,
 		RatingTMDB:             item.RatingTMDB,
 		RatingRTCritic:         item.RatingRTCritic,
@@ -1580,6 +1709,12 @@ func sectionItemFromMediaItem(item *models.MediaItem) sectionItemResponse {
 	}
 	if resp.Keywords == nil {
 		resp.Keywords = []string{}
+	}
+	if item.Type == itemTypeEpisode && item.EpisodeLabels != "" && item.ReleaseDate != nil {
+		// An episode catalog row's release date is its air date. Rows from
+		// the episode-target query carry it in their meta instead
+		// (applyEpisodeCardMeta).
+		resp.AirDate = *item.ReleaseDate
 	}
 	return resp
 }
@@ -1730,11 +1865,15 @@ func sectionBackdropPath(sectionType sections.SectionType, path string) string {
 }
 
 func (h *SectionHandler) listSectionItemUserStates(ctx context.Context, items []*models.MediaItem) map[string]*itemUserStateResponse {
+	return h.listSectionItemUserStatesFor(ctx, apimw.GetUserID(ctx), apimw.GetProfileID(ctx), items)
+}
+
+// listSectionItemUserStatesFor is listSectionItemUserStates for the profile
+// profileID of account userID rather than the request's.
+func (h *SectionHandler) listSectionItemUserStatesFor(ctx context.Context, userID int, profileID string, items []*models.MediaItem) map[string]*itemUserStateResponse {
 	if h.StoreProvider == nil {
 		return map[string]*itemUserStateResponse{}
 	}
-	userID := apimw.GetUserID(ctx)
-	profileID := apimw.GetProfileID(ctx)
 	if userID == 0 || profileID == "" {
 		return map[string]*itemUserStateResponse{}
 	}

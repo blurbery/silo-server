@@ -326,13 +326,19 @@ type itemListResponse struct {
 	// item's advisory, identity, and logo to the v2 card renderer. json:"-"
 	// because /api/v1 is frozen: the fields exist on the Go struct only, and
 	// apiv2 emits them under its own names.
-	AdvisoryAge            *int     `json:"-"`
-	AdvisorySource         string   `json:"-"`
-	ImdbID                 string   `json:"-"`
-	TmdbID                 string   `json:"-"`
-	TvdbID                 string   `json:"-"`
-	Status                 string   `json:"status"`
-	ShowStatus             string   `json:"show_status,omitempty"`
+	AdvisoryAge    *int   `json:"-"`
+	AdvisorySource string `json:"-"`
+	ImdbID         string `json:"-"`
+	TmdbID         string `json:"-"`
+	TvdbID         string `json:"-"`
+	Status         string `json:"status"`
+	ShowStatus     string `json:"show_status,omitempty"`
+	// EpisodeLabels is a date-labeled series' choice (see
+	// models.EpisodeLabelsAirDate), on the series card and its episode cards;
+	// AirDate is an episode card's air date. json:"-" because /api/v1 is
+	// frozen; apiv2 emits both.
+	EpisodeLabels          string   `json:"-"`
+	AirDate                string   `json:"-"`
 	RatingIMDB             *float64 `json:"rating_imdb,omitempty"`
 	RatingTMDB             *float64 `json:"rating_tmdb,omitempty"`
 	RatingRTCritic         *int     `json:"rating_rt_critic,omitempty"`
@@ -436,6 +442,16 @@ type episodeFileResponse struct {
 	Unreadable bool `json:"-"`
 }
 
+// spannedEpisodeResponse is an episode listed as a part of the multi-episode
+// row that plays it instead of under a row of its own.
+type spannedEpisodeResponse struct {
+	ContentID               string
+	EpisodeNumber           int
+	Title                   string
+	Overview                string
+	MachineTranslatedFields []string
+}
+
 // episodeResponse is the shape of an episode in API responses.
 type episodeResponse struct {
 	StillIsEpisodeStill *bool                   `json:"-"`
@@ -462,6 +478,11 @@ type episodeResponse struct {
 	MachineTranslatedFields []string `json:"-"`
 	// PendingTranslationLanguage reaches the v2 episode row only; v1 is frozen.
 	PendingTranslationLanguage string `json:"-"`
+	// EpisodeNumberEnd and SpannedEpisodes describe a multi-episode row: the
+	// last episode number its video plays and the later episodes folded into
+	// it. They reach the v2 episode row only; v1 is frozen.
+	EpisodeNumberEnd int                      `json:"-"`
+	SpannedEpisodes  []spannedEpisodeResponse `json:"-"`
 }
 
 type episodeImageFallback struct {
@@ -612,9 +633,9 @@ func (h *ItemsHandler) resolvePlayableTargets(ctx context.Context, v ItemViewer,
 	if h == nil || h.playableTargets == nil || len(inputs) == 0 {
 		return map[string]catalog.PlayableTarget{}
 	}
-	store, _, _ := h.viewerUserStore(ctx, v.ProfileID)
+	store, _, _ := h.viewerUserStore(ctx, v)
 	targets, err := h.playableTargets.ResolveTargets(ctx, catalog.PlayableTargetQuery{
-		UserID:        apimw.GetUserID(ctx),
+		UserID:        v.accountID(ctx),
 		ProfileID:     v.ProfileID,
 		LibraryIDs:    libraryIDs,
 		Access:        filter,
@@ -699,6 +720,7 @@ func itemListResponseShell(item *models.MediaItem, overlaySummary *models.Overla
 	resp.MangaVolumeCount = item.MangaVolumeCount
 	resp.ReleaseDate = item.ReleaseDate
 	resp.LastAirDate = item.LastAirDate
+	resp.EpisodeLabels = item.EpisodeLabels
 	if resp.Genres == nil {
 		resp.Genres = []string{}
 	}
@@ -840,13 +862,29 @@ type episodeBrowseMetadata struct {
 	SeasonNumber  *int
 	EpisodeNumber *int
 	ParentArtwork *models.EpisodeParentArtwork
+	EpisodeLabels string
+	AirDate       string
 }
 
 func (h *ItemsHandler) listEpisodeBrowseMetadata(
 	ctx context.Context,
 	items []*models.MediaItem,
 ) map[string]episodeBrowseMetadata {
-	if h == nil || h.episodeRepo == nil {
+	if h == nil {
+		return map[string]episodeBrowseMetadata{}
+	}
+	return listEpisodeCardMetadata(ctx, h.episodeRepo, items)
+}
+
+// listEpisodeCardMetadata loads what the episode cards among items need
+// beyond their catalog row, in one query, keyed by episode content ID. Other
+// types are not looked up; a nil repo or a failed read answers an empty map.
+func listEpisodeCardMetadata(
+	ctx context.Context,
+	episodeRepo *catalog.EpisodeRepository,
+	items []*models.MediaItem,
+) map[string]episodeBrowseMetadata {
+	if episodeRepo == nil {
 		return map[string]episodeBrowseMetadata{}
 	}
 
@@ -861,7 +899,7 @@ func (h *ItemsHandler) listEpisodeBrowseMetadata(
 		return map[string]episodeBrowseMetadata{}
 	}
 
-	contexts, err := h.episodeRepo.ListCardContexts(ctx, episodeIDs)
+	contexts, err := episodeRepo.ListCardContexts(ctx, episodeIDs)
 	if err != nil || len(contexts) == 0 {
 		return map[string]episodeBrowseMetadata{}
 	}
@@ -876,18 +914,20 @@ func (h *ItemsHandler) listEpisodeBrowseMetadata(
 			SeasonNumber:  &c.SeasonNumber,
 			EpisodeNumber: &c.EpisodeNumber,
 			ParentArtwork: &parent,
+			EpisodeLabels: c.EpisodeLabels,
+			AirDate:       c.AirDate,
 		}
 	}
 	return result
 }
 
 func (h *ItemsHandler) listItemUserStates(ctx context.Context, v ItemViewer, items []*models.MediaItem) map[string]*itemUserStateResponse {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return map[string]*itemUserStateResponse{}
 	}
 	states, err := resolveItemUserStatesWithOptions(ctx, store, profileID, h.episodeRepo, items, itemUserStateOptions{
-		UserID:             apimw.GetUserID(ctx),
+		UserID:             v.accountID(ctx),
 		EbookProgressStore: h.ebookProgressStore,
 	})
 	if err != nil {
@@ -928,7 +968,7 @@ func (h *ItemsHandler) listBookAuthors(ctx context.Context, items []*models.Medi
 // Series, seasons, and ebooks have no playback position of their own and are
 // not looked up. The caller still drops items user_state reports played.
 func (h *ItemsHandler) listInProgressPositions(ctx context.Context, v ItemViewer, items []*models.MediaItem) map[string]userstore.WatchProgress {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil
 	}
@@ -1049,8 +1089,12 @@ func (h *ItemsHandler) buildEpisodeResponses(ctx context.Context, v ItemViewer, 
 		stillURLs = h.detailSvc.PresignURLsWithExpiry(ctx, stillPaths, requestVariantHint("card", size))
 	}
 	hasCeiling := access.NormalizePlaybackQuality(filter.MaxPlaybackQuality) != ""
+	parts, folded := catalog.FoldSpannedEpisodes(episodes, filesByEpisode, filter)
 	kept := resp[:0]
 	for i := range resp {
+		if folded[resp[i].ContentID] {
+			continue
+		}
 		served := filesByEpisode[resp[i].ContentID]
 		if hasCeiling && len(served) > 0 && !anyFileAllowed(served, filter) {
 			// Every version exceeds the viewer's quality ceiling, so there is
@@ -1063,6 +1107,15 @@ func (h *ItemsHandler) buildEpisodeResponses(ctx context.Context, v ItemViewer, 
 		ep.Files = episodeFileResponses(files, filter)
 		ep.UserData = userData[ep.ContentID]
 		ep.OverlaySummary = overlays.BuildSummary(files)
+		for _, part := range parts[ep.ContentID] {
+			ep.SpannedEpisodes = append(ep.SpannedEpisodes, spannedEpisodeResponse{
+				ContentID: part.ContentID, EpisodeNumber: part.EpisodeNumber, Title: part.Title, Overview: part.Overview,
+				MachineTranslatedFields: part.MachineTranslatedFields,
+			})
+		}
+		if n := len(ep.SpannedEpisodes); n > 0 {
+			ep.EpisodeNumberEnd = ep.SpannedEpisodes[n-1].EpisodeNumber
+		}
 		kept = append(kept, ep)
 	}
 	return kept
@@ -1086,8 +1139,8 @@ func (h *ItemsHandler) listEpisodeFiles(ctx context.Context, episodeIDs []string
 	if h.fileRepo == nil || len(episodeIDs) == 0 {
 		return nil
 	}
-	if batchProvider, ok := h.fileRepo.(batchEpisodeFileProvider); ok {
-		files, err := batchProvider.ListByEpisodeIDs(ctx, episodeIDs)
+	if _, ok := h.fileRepo.(batchEpisodeFileProvider); ok {
+		files, err := h.listEpisodeFilesStrict(ctx, episodeIDs)
 		if err != nil {
 			return nil
 		}
@@ -1100,6 +1153,26 @@ func (h *ItemsHandler) listEpisodeFiles(ctx context.Context, episodeIDs []string
 		}
 	}
 	return files
+}
+
+// listEpisodeFilesStrict is listEpisodeFiles for callers that must not act on
+// a partial answer: any failed lookup is returned.
+func (h *ItemsHandler) listEpisodeFilesStrict(ctx context.Context, episodeIDs []string) (map[string][]*models.MediaFile, error) {
+	if h.fileRepo == nil || len(episodeIDs) == 0 {
+		return nil, nil
+	}
+	if batchProvider, ok := h.fileRepo.(batchEpisodeFileProvider); ok {
+		return batchProvider.ListByEpisodeIDs(ctx, episodeIDs)
+	}
+	files := make(map[string][]*models.MediaFile, len(episodeIDs))
+	for _, id := range episodeIDs {
+		list, err := h.fileRepo.GetByEpisodeID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		files[id] = list
+	}
+	return files, nil
 }
 
 // listEpisodeListFiles fetches the file fields the episode list renders,
@@ -1391,57 +1464,102 @@ func (h *ItemsHandler) listUserSortMetrics(
 			ratio := ebookProgress.Progress
 			metrics[item.ContentID] = &sortMetricsResponse{ProgressRatio: &ratio}
 		}
-	case "date_viewed", "plays":
+	case "date_viewed":
+		h.listViewedAtSortMetrics(ctx, items, contentIDs, store, profileID, progressMap, ebookProgressMap, metrics)
+	case "plays":
 		history, err := listCompletedHistoryForItems(ctx, store, profileID, contentIDs)
 		if err != nil {
 			return
 		}
 		historyCounts := make(map[string]int, len(contentIDs))
-		historyViewedAt := make(map[string]string, len(contentIDs))
 		for _, entry := range history {
 			if entry.MediaItemID == "" {
 				continue
 			}
 			historyCounts[entry.MediaItemID]++
-			if entry.WatchedAt > historyViewedAt[entry.MediaItemID] {
-				historyViewedAt[entry.MediaItemID] = entry.WatchedAt
-			}
 		}
 		for _, item := range items {
 			if item == nil || item.ContentID == "" {
 				continue
 			}
-			resp := &sortMetricsResponse{}
-			if sortField == "date_viewed" {
-				viewedAt := historyViewedAt[item.ContentID]
-				if progress, ok := progressMap[item.ContentID]; ok && progress.Completed && progress.UpdatedAt > viewedAt {
-					viewedAt = progress.UpdatedAt
-				}
-				if progress, ok := ebookProgressMap[item.ContentID]; ok && progress.Progress >= models.EbookFinishedProgressThreshold {
-					ebookViewedAt := progress.UpdatedAt.UTC().Format(time.RFC3339)
-					if ebookViewedAt > viewedAt {
-						viewedAt = ebookViewedAt
-					}
-				}
-				if viewedAt == "" {
-					continue
-				}
-				resp.ViewedAt = viewedAt
-			} else {
-				playCount := historyCounts[item.ContentID]
-				if progress, ok := progressMap[item.ContentID]; ok && progress.Completed && playCount < 1 {
-					playCount = 1
-				}
-				if progress, ok := ebookProgressMap[item.ContentID]; ok && progress.Progress >= models.EbookFinishedProgressThreshold && playCount < 1 {
-					playCount = 1
-				}
-				if playCount <= 0 {
-					continue
-				}
-				resp.PlayCount = &playCount
+			playCount := historyCounts[item.ContentID]
+			if progress, ok := progressMap[item.ContentID]; ok && progress.Completed && playCount < 1 {
+				playCount = 1
 			}
-			metrics[item.ContentID] = resp
+			if progress, ok := ebookProgressMap[item.ContentID]; ok && progress.Progress >= models.EbookFinishedProgressThreshold && playCount < 1 {
+				playCount = 1
+			}
+			if playCount <= 0 {
+				continue
+			}
+			metrics[item.ContentID] = &sortMetricsResponse{PlayCount: &playCount}
 		}
+	}
+}
+
+// listSeriesViewedAt returns when the profile last finished an episode of
+// each series in items. Without the store's rollup, or when it fails, series
+// go undated but other titles still are.
+func listSeriesViewedAt(ctx context.Context, items []*models.MediaItem, store userstore.UserStore, profileID string) map[string]string {
+	seriesIDs := seriesItemIDs(items)
+	rollup, ok := store.(userstore.SeriesEpisodeRollupStore)
+	if len(seriesIDs) == 0 || !ok {
+		return nil
+	}
+	viewed, err := rollup.SeriesLatestViewedAt(ctx, profileID, seriesIDs)
+	if err != nil {
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "listing series viewed times", "component", "api", "error", err)
+		return nil
+	}
+	return viewed
+}
+
+// listViewedAtSortMetrics sets each item's latest finished play for a date
+// viewed sort. Plays are recorded against episodes, so a series takes the
+// latest of its episodes' plays, as the sort does (#4638).
+func (h *ItemsHandler) listViewedAtSortMetrics(
+	ctx context.Context,
+	items []*models.MediaItem,
+	contentIDs []string,
+	store userstore.UserStore,
+	profileID string,
+	progressMap map[string]userstore.WatchProgress,
+	ebookProgressMap map[string]EbookReaderProgress,
+	metrics map[string]*sortMetricsResponse,
+) {
+	seriesViewedAt := listSeriesViewedAt(ctx, items, store, profileID)
+	// One grouped read gives each item's latest visible play.
+	history, err := store.ListCompletedHistoryItems(ctx, userstore.CompletedHistoryItemQuery{
+		ProfileID:    profileID,
+		MediaItemIDs: contentIDs,
+	})
+	if err != nil {
+		return
+	}
+	historyViewedAt := make(map[string]string, len(history))
+	for _, entry := range history {
+		historyViewedAt[entry.MediaItemID] = entry.WatchedAt
+	}
+	for _, item := range items {
+		if item == nil || item.ContentID == "" {
+			continue
+		}
+		latest := historyViewedAt[item.ContentID]
+		if progress, ok := progressMap[item.ContentID]; ok && progress.Completed && progress.UpdatedAt > latest {
+			latest = progress.UpdatedAt
+		}
+		if seriesLatest := seriesViewedAt[item.ContentID]; seriesLatest > latest {
+			latest = seriesLatest
+		}
+		if progress, ok := ebookProgressMap[item.ContentID]; ok && progress.Progress >= models.EbookFinishedProgressThreshold {
+			if ebookViewedAt := progress.UpdatedAt.UTC().Format(time.RFC3339); ebookViewedAt > latest {
+				latest = ebookViewedAt
+			}
+		}
+		if latest == "" {
+			continue
+		}
+		metrics[item.ContentID] = &sortMetricsResponse{ViewedAt: latest}
 	}
 }
 
@@ -1657,7 +1775,7 @@ func (h *ItemsHandler) getLeafUserData(ctx context.Context, v ItemViewer, conten
 	if len(itemType) > 0 {
 		kind = itemType[0]
 	}
-	return h.leafUserData(ctx, apimw.GetUserID(ctx), v.ProfileID, contentID, kind)
+	return h.leafUserData(ctx, v.accountID(ctx), v.ProfileID, contentID, kind)
 }
 
 // leafUserData is getLeafUserData without the request: the viewer's progress
@@ -1694,15 +1812,20 @@ func (h *ItemsHandler) leafUserData(ctx context.Context, userID int, profileID, 
 // marking watched or clearing the resume point moves the progress timestamp
 // without a new version being played. A Jellyfin-protocol play records no
 // choice, so its file shows only for a movie never started natively.
+// A restored choice without a local file ID can supply the edition hint.
 func applyVersionChoice(userData *catalog.SeasonUserData, choice *userstore.SeriesPlaybackPreference) *catalog.SeasonUserData {
-	if choice == nil || choice.FileID == 0 {
+	if choice == nil {
+		return userData
+	}
+	if choice.FileID <= 0 && (choice.EditionKey == "" || userData != nil && userData.LastFileID != nil && *userData.LastFileID > 0) {
 		return userData
 	}
 	if userData == nil {
 		userData = &catalog.SeasonUserData{}
 	}
-	fileID := choice.FileID
-	userData.LastFileID = &fileID
+	if choice.FileID > 0 {
+		userData.LastFileID = new(choice.FileID)
+	}
 	userData.LastResolution = stringPtrOrNil(choice.Resolution)
 	hdr := choice.HDR
 	userData.LastHDR = &hdr
@@ -1721,7 +1844,7 @@ func stringPtrOrNil(v string) *string {
 // listLeafUserData batch-fetches watch progress for the given content IDs in a
 // single query; the result only holds entries for items with progress rows.
 func (h *ItemsHandler) listLeafUserData(ctx context.Context, v ItemViewer, contentIDs []string) map[string]*catalog.SeasonUserData {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok || len(contentIDs) == 0 {
 		return nil
 	}
@@ -1795,12 +1918,27 @@ func applyEffectiveEditionPreference(userData *catalog.SeasonUserData, target **
 	}
 }
 
+func projectEditionPreference(aliases catalog.EditionAliases, userData *catalog.SeasonUserData, effective **string) {
+	if userData != nil && userData.LastEditionKey != nil {
+		key := *userData.LastEditionKey
+		if grouped := aliases.Key(key); grouped != key {
+			userData.LastEditionKey = new(grouped)
+		}
+	}
+	if *effective != nil {
+		key := **effective
+		if grouped := aliases.Key(key); grouped != key {
+			*effective = new(grouped)
+		}
+	}
+}
+
 func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, episodes []*models.Episode) *catalog.SeasonUserData {
 	if len(episodes) == 0 {
 		return nil
 	}
 
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil
 	}
@@ -1816,7 +1954,7 @@ func (h *ItemsHandler) getAggregateUserData(ctx context.Context, v ItemViewer, e
 // watch state in SQL (the Postgres backend). Other stores fold per-episode
 // progress instead.
 func (h *ItemsHandler) episodeRollupStore(ctx context.Context, v ItemViewer) (userstore.SeriesEpisodeRollupStore, bool) {
-	store, _, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, _, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil, false
 	}
@@ -1893,7 +2031,7 @@ func (h *ItemsHandler) seriesSeasonRollups(ctx context.Context, v ItemViewer, se
 }
 
 func (h *ItemsHandler) progressMapForEpisodes(ctx context.Context, v ItemViewer, episodes []*models.Episode) (map[string]userstore.WatchProgress, bool) {
-	store, profileID, ok := h.viewerUserStore(ctx, v.ProfileID)
+	store, profileID, ok := h.viewerUserStore(ctx, v)
 	if !ok {
 		return nil, false
 	}
@@ -1952,10 +2090,11 @@ func flattenEpisodeGroups(groups map[int][]*models.Episode) []*models.Episode {
 	return flattened
 }
 
-// viewerUserStore resolves a declared profile against the authenticated account.
-func (h *ItemsHandler) viewerUserStore(ctx context.Context, profileID string) (userstore.UserStore, string, bool) {
-	store, ok := h.userStoreFor(ctx, apimw.GetUserID(ctx), profileID)
-	return store, profileID, ok
+// viewerUserStore resolves the viewer's profile against the account the read
+// answers for (ItemViewer.accountID).
+func (h *ItemsHandler) viewerUserStore(ctx context.Context, v ItemViewer) (userstore.UserStore, string, bool) {
+	store, ok := h.userStoreFor(ctx, v.accountID(ctx), v.ProfileID)
+	return store, v.ProfileID, ok
 }
 
 // userStoreFor opens the account's store for a profile; false when either
@@ -2112,12 +2251,46 @@ func (h *ItemsHandler) ContextAccessFilter(ctx context.Context, opts AccessFilte
 type ItemViewer struct {
 	Access    catalog.AccessFilter
 	ProfileID string
+	// UserID is the account whose view the read answers when it is not the
+	// caller's own: an administrator reading one profile of another account
+	// sets it, with Access built from that profile's scope. Watch state,
+	// marks, ratings and file-path visibility then come from that account,
+	// never from the identity on the context. Zero answers for the caller.
+	UserID int
 	// IncludeCardAvailability runs the season/series presence lookup for
 	// poster badges. Only /api/v2 sets it, and only for a profile that draws
 	// the availability badge (access.Scope.CardAvailability): Availability is
 	// json:"-" on the frozen v1 card and season shapes, and nobody else shows
 	// the counts, so neither pays for the aggregation.
 	IncludeCardAvailability bool
+	// SkipWatchlistPromotion keeps the read from moving the profile's
+	// watchlist title entries onto its library watchlist, which item detail
+	// and a watchlist-source browse otherwise do first. An administrator
+	// reading another account's profile sets it, since a read must not
+	// change the profile's watchlist; in_watchlist and the watchlist source
+	// then report the stored library watchlist only. Browse carries it onto
+	// the catalog request (catalog.CatalogRequest.SkipWatchlistPromotion).
+	SkipWatchlistPromotion bool
+}
+
+// accountID is the account whose per-viewer state the read reports: UserID
+// when set, otherwise the authenticated account.
+func (v ItemViewer) accountID(ctx context.Context) int {
+	if v.UserID != 0 {
+		return v.UserID
+	}
+	return apimw.GetUserID(ctx)
+}
+
+// canViewFilePaths is CanViewFilePaths for the account the read answers
+// for: another account (ItemViewer.UserID) sees paths only when its own
+// permissions include metadata curation, as for any caller that is not the
+// acting admin.
+func (h *ItemsHandler) canViewFilePaths(ctx context.Context, v ItemViewer) bool {
+	if v.UserID == 0 {
+		return h.CanViewFilePaths(ctx)
+	}
+	return h.accountCuratesMetadata(ctx, v.UserID)
 }
 
 func (h *ItemsHandler) ensurePresentationLibraryAccess(ctx context.Context, contentID string, filter catalog.AccessFilter) error {
@@ -2266,11 +2439,73 @@ func (h *ItemsHandler) resolveWatchedTargets(ctx context.Context, contentID stri
 		}
 		return "season", seriesID, h.episodeTargets(ctx, episodes), nil
 	default:
-		return itemTypeEpisode, seriesID, []watchedLeafTarget{{
+		var files []*models.MediaFile
+		if h.fileRepo != nil {
+			// These files also decide whether the episode's row plays later
+			// episodes, so a failed lookup fails the update.
+			var err error
+			if files, err = h.fileRepo.GetByEpisodeID(ctx, target.Episode.ContentID); err != nil {
+				return "", "", nil, err
+			}
+		}
+		targets := []watchedLeafTarget{{
 			ContentID:       target.Episode.ContentID,
-			DurationSeconds: h.contentDurationSeconds(ctx, "", target.Episode.ContentID, target.Episode.Runtime),
-		}}, nil
+			DurationSeconds: mediaFileDurationSeconds(files, target.Episode.ContentID, target.Episode.Runtime),
+		}}
+		folded, err := h.foldedEpisodeTargets(ctx, target.Episode, files, filter)
+		if err != nil {
+			return "", "", nil, err
+		}
+		return itemTypeEpisode, seriesID, append(targets, folded...), nil
 	}
+}
+
+// foldedEpisodeTargets returns the watched targets of the episodes a season
+// list folds into episode's row (catalog.FoldSpannedEpisodes): marking a
+// multi-episode row covers every episode its video plays. files are the
+// episode's own files; an episode with no multi-episode file among them folds
+// nothing, so only such a row costs further lookups.
+func (h *ItemsHandler) foldedEpisodeTargets(ctx context.Context, episode *models.Episode, files []*models.MediaFile, filter catalog.AccessFilter) ([]watchedLeafTarget, error) {
+	hasMulti := false
+	for _, f := range files {
+		if f != nil && f.EpisodeID == episode.ContentID && f.MultiEpisodeEnd > f.MultiEpisodeStart {
+			hasMulti = true
+			break
+		}
+	}
+	if !hasMulti || h.episodeRepo == nil {
+		return nil, nil
+	}
+	season, err := h.episodeRepo.ListBySeason(ctx, episode.SeriesID, episode.SeasonNumber)
+	if err != nil {
+		return nil, err
+	}
+	// A multi-episode file covers at most catalog.MaxEpisodeSpan episodes past
+	// its anchor, and folding advances consecutively in display order; bounding
+	// by display episode number also handles renumbered orders where
+	// MultiEpisodeEnd is in file numbers rather than display numbers.
+	last := episode.EpisodeNumber + catalog.MaxEpisodeSpan
+	var candidates []*models.Episode
+	for _, ep := range season {
+		if ep.ContentID == episode.ContentID || (ep.EpisodeNumber > episode.EpisodeNumber && ep.EpisodeNumber <= last) {
+			candidates = append(candidates, ep)
+		}
+	}
+	// A failed lookup fails the update: treating it as "no files" would mark
+	// the row's first episode and silently skip the episodes it plays.
+	served, err := h.listEpisodeFilesStrict(ctx, episodeContentIDs(candidates))
+	if err != nil {
+		return nil, err
+	}
+	parts, _ := catalog.FoldSpannedEpisodes(candidates, served, filter)
+	targets := make([]watchedLeafTarget, 0, len(parts[episode.ContentID]))
+	for _, part := range parts[episode.ContentID] {
+		targets = append(targets, watchedLeafTarget{
+			ContentID:       part.ContentID,
+			DurationSeconds: mediaFileDurationSeconds(served[part.ContentID], part.ContentID, part.Runtime),
+		})
+	}
+	return targets, nil
 }
 
 // episodeTargets resolves the watched leaf targets for a season or series.
@@ -2403,12 +2638,18 @@ func (h *ItemsHandler) CanViewFilePaths(ctx context.Context) bool {
 			return true
 		}
 	}
+	return h.accountCuratesMetadata(ctx, claims.UserID)
+}
+
+// accountCuratesMetadata reports whether account userID holds metadata
+// curation after its access group's mask; a failed lookup fails closed.
+func (h *ItemsHandler) accountCuratesMetadata(ctx context.Context, userID int) bool {
 	if h == nil || h.UserRepo == nil {
 		return false
 	}
-	user, err := h.UserRepo.GetByID(ctx, claims.UserID)
+	user, err := h.UserRepo.GetByID(ctx, userID)
 	if err != nil {
-		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "checking file path visibility permissions", "component", "api", "user_id", claims.UserID, "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "checking file path visibility permissions", "component", "api", "user_id", userID, "error", err)
 		return false
 	}
 	return hasMaskedMetadataCuration(ctx, user, h.AccessGroups)

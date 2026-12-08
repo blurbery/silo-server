@@ -38,22 +38,22 @@ import {
 } from "@/hooks/queries/notifications";
 import { toast } from "sonner";
 import {
-  RealtimeEventsContext,
+  RealtimeConnectionStateContext,
+  RealtimeEventsActionsContext,
   type EventChannelHandlers,
   type RealtimeConnectionState,
-  type RealtimeEventsContextValue,
+  type RealtimeEventsActionsContextValue,
 } from "@/components/realtimeEventsContext";
 import {
   createCatalogInvalidationScheduler,
   invalidateAccessDependentState,
   invalidateCatalogState,
-  scheduleProgressHomeRefresh,
   userStateChangeAffectsSectionMembership,
 } from "@/components/realtimeCatalogInvalidation";
 import { jobCancelledError, jobFailedError } from "@/lib/adminJobErrors";
 import { bumpHomeRefreshSignal } from "@/pages/homeSurfaceRefresh";
 import { createRealtimeQueryRefreshScheduler } from "@/components/realtimeQueryRefresh";
-import { adminSessionsKey } from "@/api/v2/adminSessionsCache";
+import { adminSessionsKey, applyAdminSessionPauseEvent } from "@/api/v2/adminSessionsCache";
 import {
   adminDownloadPreparationsKey,
   applyDownloadPreparationProgress,
@@ -62,6 +62,7 @@ import {
 } from "@/api/v2/adminDownloadPreparations";
 import { adminDownloadStorageRootKey } from "@/api/v2/adminDownloadStorageCache";
 import { adminStatsKey } from "@/hooks/queries/admin/stats";
+import { adminImportRunsPollInterval } from "@/hooks/queries/admin/history-import-admin";
 import { useAuth } from "@/hooks/useAuth";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
 import { usePageActivity } from "@/hooks/usePageActivity";
@@ -94,6 +95,7 @@ interface UserStatePayload {
   profile_id: string;
   content_id?: string;
   series_id?: string;
+  playback_stopped?: boolean;
   change:
     | "progress"
     | "favorite"
@@ -134,6 +136,38 @@ function isRequestNotification(notification: Pick<AppNotification, "type">) {
  * frame. The client refetches access-dependent data and reconnects at once.
  */
 export const EVENTS_ACCESS_CHANGED_CLOSE_CODE = 4001;
+
+/**
+ * Close code for a login session, account or profile that is gone or
+ * disabled. Reconnecting with it cannot succeed: refresh the account (which
+ * signs out a revoked session) and wait before trying again.
+ */
+export const EVENTS_CREDENTIAL_INVALID_CLOSE_CODE = 4002;
+
+/** Close code for a server that could not recheck the credential: back off. */
+export const EVENTS_AUTHORITY_UNAVAILABLE_CLOSE_CODE = 4004;
+
+const CREDENTIAL_INVALID_RECONNECT_DELAY_MS = 30_000;
+const AUTHORITY_UNAVAILABLE_RECONNECT_DELAY_MS = 5_000;
+
+/** The first reconnect wait; it doubles with each failure in a row. */
+const RECONNECT_BASE_DELAY_MS = 1_000;
+/** The longest reconnect wait; with jitter, a long outage costs two to four requests a minute. */
+const RECONNECT_MAX_DELAY_MS = 30_000;
+/** The longest a refused mint's Retry-After holds back the next one. */
+const RECONNECT_MAX_RETRY_AFTER_MS = 60_000;
+
+/**
+ * How long to wait before reconnecting after `failures` failed attempts in a
+ * row: 1, 2, 4, 8, 16, then 30 seconds, each less up to half at random so
+ * the tabs a restart dropped do not all come back in the same second. Never
+ * sooner than `retryAfterMs`, capped at a minute.
+ */
+function reconnectDelayMs(failures: number, retryAfterMs: number) {
+  const step = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** failures, RECONNECT_MAX_DELAY_MS);
+  const jittered = step * (1 - Math.random() / 2);
+  return Math.max(jittered, Math.min(retryAfterMs, RECONNECT_MAX_RETRY_AFTER_MS));
+}
 
 /**
  * How long the events socket stays open after the page is hidden. Its frames
@@ -250,7 +284,7 @@ function upsertJob(existing: AdminJob[] | undefined, nextJob: AdminJob, limit = 
   return sortJobs(jobs).slice(0, limit);
 }
 
-export function applyJellyfinCompatOperationUpdate(
+function applyJellyfinCompatOperationUpdate(
   queryClient: QueryClient,
   operation: JellyfinCompatOperationStatus,
   authority: ProfileRequestContextSnapshot | null,
@@ -345,8 +379,13 @@ function catalogEventLibraryID(data: unknown) {
   if (!data || typeof data !== "object" || !("library_id" in data)) {
     return undefined;
   }
+  // The server sends v2 string IDs; the query keys hold the library's number.
+  // A node still on an older build sends the number itself.
   const value = (data as { library_id?: unknown }).library_id;
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  let id = NaN;
+  if (typeof value === "number") id = value;
+  else if (typeof value === "string" && /^[1-9][0-9]*$/.test(value)) id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
 function catalogEventContentID(data: unknown) {
@@ -409,30 +448,40 @@ function applyScanUpdate(queryClient: QueryClient, scan: ScanRun, eventName: str
   }
 }
 
-function updateHistoryImportCaches(queryClient: QueryClient, run?: HistoryImportRun) {
+/**
+ * Refreshes the history import run lists after a run event. A bulk import
+ * sends many events a second and the admin runs list reads each active run,
+ * so the lists go through the coalescing refresh (one read now, then at
+ * most one per window), not one refetch per event. The per-run entries the
+ * admin list caches are skipped, and the scheduler leaves a list that is
+ * polling its active runs to that poll. Mappings carry no run state, so a
+ * run event leaves them alone (#5261).
+ */
+function updateHistoryImportCaches(
+  queryClient: QueryClient,
+  refreshQueries: (...filters: QueryFilters[]) => void,
+  run?: HistoryImportRun,
+) {
   if (run) {
     queryClient.setQueryData(historyImportKeys.run(run.id), run);
     queryClient.setQueryData(adminKeys.historyImportAdminRun(run.id), run);
   }
 
-  void queryClient.invalidateQueries({
-    predicate: (query) =>
-      Array.isArray(query.queryKey) &&
-      query.queryKey[0] === historyImportKeys.all[0] &&
-      query.queryKey[1] === "runs",
-  });
-  void queryClient.invalidateQueries({
-    predicate: (query) =>
-      Array.isArray(query.queryKey) &&
-      query.queryKey[0] === adminKeys.historyImportAdminRuns({})[0] &&
-      query.queryKey[1] === adminKeys.historyImportAdminRuns({})[1],
-  });
-  void queryClient.invalidateQueries({
-    predicate: (query) =>
-      Array.isArray(query.queryKey) &&
-      query.queryKey[0] === adminKeys.historyImportMappings(undefined)[0] &&
-      query.queryKey[1] === adminKeys.historyImportMappings(undefined)[1],
-  });
+  refreshQueries(
+    {
+      predicate: (query) =>
+        Array.isArray(query.queryKey) &&
+        query.queryKey[0] === historyImportKeys.all[0] &&
+        query.queryKey[1] === "runs",
+    },
+    {
+      predicate: (query) =>
+        Array.isArray(query.queryKey) &&
+        query.queryKey[0] === adminKeys.historyImportAdminRuns({})[0] &&
+        query.queryKey[1] === adminKeys.historyImportAdminRuns({})[1] &&
+        query.queryKey[2] !== "detail",
+    },
+  );
 }
 
 function handleUserStateEvent(
@@ -440,6 +489,7 @@ function handleUserStateEvent(
   payload: UserStatePayload,
   activeProfileID: string | null | undefined,
   allowDashboardRefetch: boolean,
+  scheduleHomeProgress: (playbackStopped: boolean) => void,
 ) {
   if (payload.profile_id && activeProfileID && payload.profile_id !== activeProfileID) {
     return;
@@ -507,20 +557,18 @@ function handleUserStateEvent(
           // A mark changes which titles More like this lists.
           skipSimilarItems: payload.change !== "not_interested",
           knownRelatedIds,
+          skipHomeRefresh: payload.change === "progress",
         }
-      : { skipSimilarItems: true },
+      : { skipSimilarItems: true, skipHomeRefresh: payload.change === "progress" },
   );
-  // Resetting home's load queue re-runs every section fetch. Membership
-  // changes do it immediately; progress ticks coalesce into one trailing
-  // refresh per window so an open home still catches another client's
-  // playback without a per-tick storm. Mark the home sections stale before
-  // an immediate reset because the surface invalidation above is debounced.
-  if (userStateChangeAffectsSectionMembership(payload.change)) {
+  // Bulk progress sync can emit one event per title. Keep one Home refresh
+  // for the whole burst, while finalized playback can advance its deadline.
+  if (payload.change === "progress") {
+    scheduleHomeProgress(payload.playback_stopped === true);
+  } else if (userStateChangeAffectsSectionMembership(payload.change)) {
     void queryClient
       .invalidateQueries({ queryKey: sectionKeys.home(), refetchType: "none" })
       .then(() => bumpHomeRefreshSignal(queryClient));
-  } else {
-    scheduleProgressHomeRefresh(queryClient);
   }
   void queryClient.invalidateQueries({
     queryKey: adminKeys.stats(),
@@ -540,6 +588,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
   const isDashboardRoute = location.pathname === "/admin" || location.pathname === "/admin/";
   const allowDashboardRealtimeUpdates = !isDashboardRoute || pageActivity.canPollDashboard;
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>("connecting");
+  const connectionStateRef = useRef<RealtimeConnectionState>(connectionState);
   const catalogInvalidation = useMemo(
     () => createCatalogInvalidationScheduler(queryClient),
     [queryClient],
@@ -562,6 +611,16 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
   // An unexpected drop on a visible page is not caught up at once, but the
   // next return from a hide catches up the frames it lost.
   const droppedSinceCatchUpRef = useRef(false);
+  const watchStateCatchUpRef = useRef<ProfileRequestContextSnapshot | null>(null);
+  const homeProgressRefreshRef = useRef<{
+    timer: number;
+    authority: ProfileRequestContextSnapshot;
+    playbackStopped: boolean;
+  } | null>(null);
+  const watchStateScopeRef = useRef<ProfileRequestContextSnapshot | null>(null);
+  // A focus read can land before a connection comes back. It cannot see a
+  // stop later in that gap, so only the subscription clears this obligation.
+  const watchStateMissedFramesRef = useRef(false);
   const [hiddenGraceExpired, setHiddenGraceExpired] = useState(false);
   // Bumping these replaces the socket, or runs a catch-up while the page is visible.
   const [socketGeneration, setSocketGeneration] = useState(0);
@@ -688,6 +747,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     message: EventsSnapshotMessage,
     refreshSessions: () => void,
     refreshQueries: (...filters: QueryFilters[]) => void,
+    refreshHistoryImports: (run?: HistoryImportRun) => void,
     refreshDownloadPreparations: () => void,
     refreshDownloadStorage: () => void,
   ) {
@@ -696,6 +756,11 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         // The channel sends no snapshot body; a (re)subscription means events
         // may have been missed, so re-read the list and the storage views.
         refreshDownloadPreparations();
+        refreshDownloadStorage();
+        break;
+      case "downloads":
+        // A null snapshot: events may have been missed, so re-read the
+        // device copies and entries the storage views list.
         refreshDownloadStorage();
         break;
       case "jobs":
@@ -723,7 +788,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         hydrateScans(queryClient, (message.data as ScanRun[]) ?? []);
         break;
       case "history_import":
-        updateHistoryImportCaches(queryClient);
+        refreshHistoryImports();
         break;
       case "notifications":
         if (Array.isArray(message.data)) {
@@ -775,6 +840,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     realtimeAuthority: ProfileRequestContextSnapshot | null,
     refreshSessions: () => void,
     refreshQueries: (...filters: QueryFilters[]) => void,
+    refreshHistoryImports: (run?: HistoryImportRun) => void,
     refreshDownloadPreparations: () => void,
     refreshDownloadStorage: () => void,
   ) {
@@ -793,6 +859,10 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           break;
         }
         refreshDownloadPreparations();
+        break;
+      case "downloads":
+        // A device download was registered, changed status or was removed.
+        refreshDownloadStorage();
         break;
       case "catalog":
         {
@@ -820,6 +890,8 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       case "sessions":
         if (message.event === "sessions.replaced") {
           refreshSessions();
+        } else if (message.event === "session.paused" || message.event === "session.resumed") {
+          applyAdminSessionPauseEvent(queryClient, realtimeAuthority, message.data);
         }
         break;
       case "tasks":
@@ -850,7 +922,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         applyScanUpdate(queryClient, message.data as ScanRun, message.event);
         break;
       case "history_import":
-        updateHistoryImportCaches(queryClient, message.data as HistoryImportRun);
+        refreshHistoryImports(message.data as HistoryImportRun);
         break;
       case "settings":
         if (message.event === "jellyfin_compat.web_operation.updated") {
@@ -867,6 +939,32 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           message.data as UserStatePayload,
           activeProfileIDRef.current,
           allowDashboardRealtimeUpdatesRef.current,
+          (playbackStopped) => {
+            if (!realtimeAuthority?.profileId) return;
+            const pending = homeProgressRefreshRef.current;
+            if (pending) {
+              if (
+                isEventsAuthorityActive(pending.authority) &&
+                (!playbackStopped || pending.playbackStopped)
+              ) {
+                return;
+              }
+              window.clearTimeout(pending.timer);
+            }
+            homeProgressRefreshRef.current = {
+              authority: realtimeAuthority,
+              playbackStopped,
+              timer: window.setTimeout(
+                () => {
+                  homeProgressRefreshRef.current = null;
+                  if (!isEventsAuthorityActive(realtimeAuthority)) return;
+                  watchStateCatchUpRef.current = realtimeAuthority;
+                  setCatchUpSignal((signal) => signal + 1);
+                },
+                playbackStopped ? 600 : 30_000,
+              ),
+            };
+          },
         );
         break;
       case "notifications":
@@ -902,6 +1000,9 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     hiddenAtRef.current = null;
     if (!authenticatedUserID) {
       shouldCatchUpOnFocusRef.current = false;
+      watchStateCatchUpRef.current = null;
+      watchStateScopeRef.current = null;
+      watchStateMissedFramesRef.current = false;
       return;
     }
     // A suspended page (a phone browser in the background) runs no timers, so
@@ -910,13 +1011,18 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     if (hiddenAt !== null && Date.now() - hiddenAt >= HIDDEN_EVENTS_SOCKET_GRACE_MS) {
       shouldCatchUpOnFocusRef.current = true;
       if (socketRef.current) {
+        watchStateMissedFramesRef.current = true;
         setSocketGeneration((generation) => generation + 1);
       }
     }
     if (hiddenAt !== null && droppedSinceCatchUpRef.current) {
       shouldCatchUpOnFocusRef.current = true;
     }
-    if (!shouldCatchUpOnFocusRef.current) {
+    const watchStateAuthority = watchStateCatchUpRef.current;
+    const catchUpWatchState =
+      watchStateAuthority !== null && isEventsAuthorityActive(watchStateAuthority);
+    const catchUpOnFocus = shouldCatchUpOnFocusRef.current;
+    if (!catchUpOnFocus && !catchUpWatchState) {
       return;
     }
     // The foreground player covers the routed app and owns everything it
@@ -929,6 +1035,35 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const homeAuthority = catchUpWatchState ? watchStateAuthority : captureEventsAuthority();
+    watchStateCatchUpRef.current = null;
+    if (homeAuthority?.profileId) {
+      if (homeProgressRefreshRef.current) {
+        window.clearTimeout(homeProgressRefreshRef.current.timer);
+        homeProgressRefreshRef.current = null;
+      }
+      watchStateScopeRef.current = homeAuthority;
+      // Home's row queries have no live observers. Mark them stale before
+      // restarting its load queue, including a first read that raced the gap.
+      const homeQueries = { queryKey: sectionKeys.home() };
+      void queryClient
+        .cancelQueries(homeQueries)
+        .then(() => {
+          if (isEventsAuthorityActive(homeAuthority)) {
+            // The focus catch-up already refetches the active layout query.
+            return queryClient.invalidateQueries({
+              ...homeQueries,
+              refetchType: catchUpOnFocus ? "none" : "active",
+            });
+          }
+        })
+        .then(() => {
+          if (isEventsAuthorityActive(homeAuthority)) bumpHomeRefreshSignal(queryClient);
+        });
+    }
+    if (!catchUpOnFocus) {
+      return;
+    }
     shouldCatchUpOnFocusRef.current = false;
     droppedSinceCatchUpRef.current = false;
     void queryClient.refetchQueries({
@@ -948,21 +1083,35 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     refreshAccount,
   ]);
 
+  useEffect(
+    () => () => {
+      const pending = homeProgressRefreshRef.current;
+      if (pending) window.clearTimeout(pending.timer);
+    },
+    [],
+  );
+
   useEffect(() => {
+    const updateConnectionState = (next: RealtimeConnectionState) => {
+      connectionStateRef.current = next;
+      setConnectionState(next);
+    };
+
     if (!authenticatedUserID) {
-      setConnectionState("disconnected");
+      updateConnectionState("disconnected");
       return;
     }
     if (!keepSocketOpen) {
       // Frames sent from now on are missed; catch up when the page returns.
       shouldCatchUpOnFocusRef.current = true;
-      setConnectionState("disconnected");
+      watchStateMissedFramesRef.current = true;
+      updateConnectionState("disconnected");
       return;
     }
 
     const authority = captureEventsAuthority();
     if (!authority) {
-      setConnectionState("disconnected");
+      updateConnectionState("disconnected");
       return;
     }
     const authorityActive = () => isEventsAuthorityActive(authority);
@@ -971,6 +1120,27 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       authorityActive,
       (queryKey) => !isDashboardQueryKey(queryKey) || allowDashboardRealtimeUpdatesRef.current,
     );
+    // History imports get their own window: a bulk import's runs list reads
+    // one run per request, and that read must not hold back the session,
+    // task and request refreshes sharing adminRefresh. A runs list polling
+    // its active runs is left to that poll, checked when the refresh runs;
+    // one that is mid-read is still caught up after it, in case it fails.
+    const historyImportRefresh = createRealtimeQueryRefreshScheduler(
+      queryClient,
+      authorityActive,
+      (queryKey) => {
+        const state = queryClient.getQueryState(queryKey);
+        return (
+          !state ||
+          state.fetchStatus === "fetching" ||
+          adminImportRunsPollInterval(
+            state as Parameters<typeof adminImportRunsPollInterval>[0],
+          ) === false
+        );
+      },
+    );
+    const refreshHistoryImports = (run?: HistoryImportRun) =>
+      updateHistoryImportCaches(queryClient, historyImportRefresh.schedule, run);
     const refreshSessions = () => {
       if (!authority.profileId) return;
       adminRefresh.schedule(
@@ -988,6 +1158,8 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     };
     let closedByEffect = false;
     let activeSocket: WebSocket | null = null;
+    // Reconnects since a socket last got its hello; the wait grows with it.
+    let reconnectFailures = 0;
 
     const clearReconnect = () => {
       if (reconnectTimerRef.current !== undefined) {
@@ -996,14 +1168,17 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    const scheduleReconnect = () => {
+    // retryAfterMs is a refused mint's Retry-After, when it sent one.
+    const scheduleReconnect = (retryAfterMs = 0) => {
       if (closedByEffect || reconnectTimerRef.current !== undefined) {
         return;
       }
-      // The profile-rebind path stretches the delay so a persistently failing
-      // ticket mint cannot turn into a tight reconnect loop.
-      const delay = nextReconnectDelayRef.current ?? 1_000;
+      // A close code that says how long to wait (an access change, a revoked
+      // credential, a profile rebind) sets the delay; otherwise it backs off.
+      const delay =
+        nextReconnectDelayRef.current ?? reconnectDelayMs(reconnectFailures, retryAfterMs);
       nextReconnectDelayRef.current = null;
+      reconnectFailures += 1;
       reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = undefined;
         if (closedByEffect) {
@@ -1017,7 +1192,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       if (closedByEffect) {
         return;
       }
-      setConnectionState("connecting");
+      updateConnectionState("connecting");
       helloReceivedRef.current = false;
 
       void mintEventsSocketTicket(authority)
@@ -1025,10 +1200,10 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           if (closedByEffect || !authorityActive()) return;
           openSocket(ticket.ticket);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (closedByEffect || !authorityActive()) return;
-          setConnectionState("disconnected");
-          scheduleReconnect();
+          updateConnectionState("disconnected");
+          scheduleReconnect(v2RetryDelayMs(error, 0));
         });
     };
 
@@ -1041,7 +1216,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           `silo.ticket.${ticket}`,
         ]);
       } catch {
-        setConnectionState("disconnected");
+        updateConnectionState("disconnected");
         scheduleReconnect();
         return;
       }
@@ -1052,6 +1227,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       // The server sends access_changed and then closes with
       // EVENTS_ACCESS_CHANGED_CLOSE_CODE; whichever arrives first refreshes.
       let accessChangeHandled = false;
+      let watchStateSubscribed = false;
       const handleAccessChanged = () => {
         if (accessChangeHandled) return;
         accessChangeHandled = true;
@@ -1067,7 +1243,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         if (closedByEffect || socketRef.current !== socket || !authorityActive()) {
           return;
         }
-        setConnectionState("live");
+        updateConnectionState("live");
       };
 
       socket.onmessage = (event) => {
@@ -1082,9 +1258,29 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         switch (message.type) {
           case "hello":
             helloReceivedRef.current = true;
+            reconnectFailures = 0;
             sendSubscribe();
             return;
           case "subscribed": {
+            if (
+              !watchStateSubscribed &&
+              authority.profileId &&
+              Array.isArray(message.channels) &&
+              message.channels.includes("user_state")
+            ) {
+              watchStateSubscribed = true;
+              const priorScope = watchStateScopeRef.current;
+              watchStateScopeRef.current = authority;
+              const firstSubscription = !priorScope || !isEventsAuthorityActive(priorScope);
+              const cachedHome = queryClient
+                .getQueriesData({ queryKey: sectionKeys.home() })
+                .some(([, data]) => data !== undefined);
+              if (watchStateMissedFramesRef.current || (firstSubscription && cachedHome)) {
+                watchStateMissedFramesRef.current = false;
+                watchStateCatchUpRef.current = authority;
+                setCatchUpSignal((signal) => signal + 1);
+              }
+            }
             // A profile_required rejection means the profile binding was lost
             // (the ticket mint failed or the ticket was not honored). Left
             // alone, this socket would stay healthy for hours while silently
@@ -1114,6 +1310,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
               message,
               refreshSessions,
               adminRefresh.schedule,
+              refreshHistoryImports,
               refreshDownloadPreparations,
               refreshDownloadStorage,
             );
@@ -1124,6 +1321,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
               authority,
               refreshSessions,
               adminRefresh.schedule,
+              refreshHistoryImports,
               refreshDownloadPreparations,
               refreshDownloadStorage,
             );
@@ -1140,7 +1338,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         if (closedByEffect || socketRef.current !== socket || !authorityActive()) {
           return;
         }
-        setConnectionState("disconnected");
+        updateConnectionState("disconnected");
       };
 
       socket.onclose = (event: CloseEvent) => {
@@ -1155,6 +1353,15 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           handleAccessChanged();
         } else if (!closedByEffect) {
           droppedSinceCatchUpRef.current = true;
+          watchStateMissedFramesRef.current = true;
+        }
+        if (!closedByEffect && event.code === EVENTS_CREDENTIAL_INVALID_CLOSE_CODE) {
+          // A revoked session fails the refresh and signs out, which ends
+          // this effect; the long delay keeps a lingering one from looping.
+          void refreshAccount().catch(() => {});
+          nextReconnectDelayRef.current = CREDENTIAL_INVALID_RECONNECT_DELAY_MS;
+        } else if (!closedByEffect && event.code === EVENTS_AUTHORITY_UNAVAILABLE_CLOSE_CODE) {
+          nextReconnectDelayRef.current = AUTHORITY_UNAVAILABLE_RECONNECT_DELAY_MS;
         }
         if (
           event.code !== EVENTS_ACCESS_CHANGED_CLOSE_CODE &&
@@ -1171,7 +1378,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         socketRef.current = null;
         activeSocket = null;
         helloReceivedRef.current = false;
-        setConnectionState("disconnected");
+        updateConnectionState("disconnected");
         if (!closedByEffect) {
           scheduleReconnect();
         }
@@ -1182,7 +1389,9 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
 
     return () => {
       closedByEffect = true;
+      connectionStateRef.current = "disconnected";
       adminRefresh.cancel();
+      historyImportRefresh.cancel();
       clearReconnect();
       // The server job outlives this socket: keep waiting on it by polling.
       for (const waiter of waitersRef.current.values()) {
@@ -1237,7 +1446,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       // Must match the gate on AdminRealtimeEventChannels: when the jobs
       // channel isn't subscribed (not acting as admin), waiting on a live
       // event would hang until the fallback timeout — poll instead.
-      if (!actingAdmin || connectionState !== "live") {
+      if (!actingAdmin || connectionStateRef.current !== "live") {
         return pollAdminJobUntilTerminal(jobId, session);
       }
 
@@ -1256,19 +1465,24 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         waitersRef.current.set(jobId, { timeoutId, resolve, reject, poll });
       });
     },
-    [actingAdmin, connectionState, queryClient],
+    [actingAdmin, queryClient],
   );
 
-  const value = useMemo<RealtimeEventsContextValue>(
+  const actionsValue = useMemo<RealtimeEventsActionsContextValue>(
     () => ({
-      connectionState,
       awaitAdminJob,
       subscribeChannel,
     }),
-    [awaitAdminJob, connectionState, subscribeChannel],
+    [awaitAdminJob, subscribeChannel],
   );
 
-  return <RealtimeEventsContext.Provider value={value}>{children}</RealtimeEventsContext.Provider>;
+  return (
+    <RealtimeEventsActionsContext.Provider value={actionsValue}>
+      <RealtimeConnectionStateContext.Provider value={connectionState}>
+        {children}
+      </RealtimeConnectionStateContext.Provider>
+    </RealtimeEventsActionsContext.Provider>
+  );
 }
 
 export { buildEventsUrl };

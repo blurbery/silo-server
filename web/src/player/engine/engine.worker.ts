@@ -42,6 +42,7 @@ import {
 } from "./ffmpegAudioDecoder";
 import { avcLengthSize } from "./h264";
 import { type HevcPreparation, prepareHevcAccessUnit, prepareHevcTrack } from "./hevc";
+import { createMeteredFetch } from "./mediaFetch";
 import { IMPORT_COLOR_TAG, pictureColorOf } from "./pictureColor";
 import {
   ENGINE_READ_FAILED,
@@ -51,6 +52,8 @@ import {
   type WorkerToWorkletMessage,
   type WorkletToWorkerMessage,
 } from "./protocol";
+import { RangeReader } from "./rangeReader";
+import { openReaderSource } from "./readerSource";
 import { redactStreamUrls, type EngineSourceSpec } from "./source";
 import { copyPlanes, planePool, RAW_PLANE_FORMATS } from "./planeCopy";
 import { videoStarts, type VideoStart } from "./videoStart";
@@ -69,10 +72,8 @@ const AUDIO_AHEAD_SECONDS = 1.5;
  */
 const FFMPEG_PREROLL_SECONDS = 0.5;
 const URL_CACHE_BYTES = 96 * 1024 * 1024;
-/** How long a read's newest data may wait before the page hears of it. */
-const MEDIA_DATA_REPORT_MS = 250;
 /** Audio sent to the worklet before the page may report the position playable. */
-const AUDIO_BUFFERED_SECONDS = 0.25;
+const AUDIO_BUFFERED_SECONDS = 0.08;
 
 export const ENGINE_FAILURES = {
   open: "browser_engine_open_failed",
@@ -119,6 +120,10 @@ interface AudioDecoderAdapter {
 }
 
 let source: EngineSourceSpec | null = null;
+/** The range reader, when the page named a stripe URL and the server serves ranges; else null. */
+let reader: RangeReader | null = null;
+/** The `start` messages seen; the first is the initial one, a later one a seek. */
+let startsSeen = 0;
 let input: Input | null = null;
 let videoTrack: InputVideoTrack | null = null;
 let audioTrack: InputAudioTrack | null = null;
@@ -150,40 +155,7 @@ function post(message: WorkerToPageMessage, transfer: Transferable[] = []): void
   scope.postMessage(message, transfer);
 }
 
-let nextMediaRequest = 0;
-
-/**
- * Fetches for the source and tells the page what each response body
- * receives, so it can tell a slow link, whose data keeps arriving, from a
- * silent one, and measure the plan's throughput.
- */
-async function meteredFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const response = await fetch(input, init);
-  if (!response.body) return response;
-  const request = nextMediaRequest++;
-  let bytes = 0;
-  let first = 0;
-  let last = 0;
-  let report: ReturnType<typeof setTimeout> | null = null;
-  const counted = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        last = performance.timeOrigin + performance.now();
-        if (bytes === 0) first = last;
-        bytes += chunk.byteLength;
-        report ??= setTimeout(() => {
-          report = null;
-          post({ type: "media-data", request, bytes, first, last });
-        }, MEDIA_DATA_REPORT_MS);
-        controller.enqueue(chunk);
-      },
-    }),
-  );
-  // Mediabunny also reads the response's url, type and redirect flag, which a
-  // new Response around the counted body would lose.
-  Object.defineProperty(response, "body", { value: counted });
-  return response;
-}
+const metered = createMeteredFetch(post);
 
 function fail(run: number | null, error: unknown, fallback: string): void {
   if (run !== null && run !== generation) return;
@@ -214,21 +186,36 @@ async function serverAudioCodec(track: InputAudioTrack): Promise<string> {
 
 async function open(spec: EngineSourceSpec): Promise<void> {
   source = spec;
-  input = new Input({
-    formats: ALL_FORMATS,
-    source: new UrlSource(spec.url, {
-      requestInit: { headers: spec.headers },
-      maxCacheSize: URL_CACHE_BYTES,
-      fetchFn: meteredFetch,
-      getRetryDelay: (attempts) => {
-        // A failed read is the transport failing; the page treats it as an
-        // outage rather than a slow link.
-        post({ type: "read-failed" });
-        return attempts < 4 ? Math.min(4, 0.5 * 2 ** attempts) : null;
-      },
-    }),
-  });
+  const options = {
+    // Mediabunny's cache or the range reader's store keeps what was read, and
+    // each play gets a new stream URL, so the HTTP cache cannot serve a later play.
+    requestInit: { headers: spec.headers, cache: "no-store" as const },
+    maxCacheSize: URL_CACHE_BYTES,
+    getRetryDelay: (attempts: number, _error?: unknown, _url?: unknown, quiet?: boolean) => {
+      // A failed read is the transport failing; the page treats it as an outage rather than a
+      // slow link, unless the range no longer serves the current position (only the reader says).
+      if (!quiet) post({ type: "read-failed" });
+      return attempts < 4 ? Math.min(4, 0.5 * 2 ** attempts) : null;
+    },
+  };
+  reader = spec.parallelRangeUrl
+    ? new RangeReader({
+        url: spec.url,
+        stripeUrl: spec.parallelRangeUrl,
+        requestInit: options.requestInit,
+        storeBytes: URL_CACHE_BYTES,
+        getRetryDelay: options.getRetryDelay,
+        metered,
+      })
+    : null;
   try {
+    const ranged = reader && (await openReaderSource(reader));
+    // No stripe URL, or the reader disposed itself: the server ignores Range.
+    if (!ranged) reader = null;
+    input = new Input({
+      formats: ALL_FORMATS,
+      source: ranged ?? new UrlSource(spec.url, { ...options, fetchFn: metered.fetch }),
+    });
     videoTrack = await input.getPrimaryVideoTrack();
   } catch (error) {
     throw new EngineFailure(ENGINE_FAILURES.open, `Could not read the file: ${String(error)}`);
@@ -341,13 +328,28 @@ function stopRun(): void {
   audio?.close();
 }
 
-function start(run: number, position: number): void {
+/**
+ * Starts run `run` at `position`, in the message handler, so a throw reaches the page as a worker
+ * error. A seek on the range reader publishes the run first, so the old run's reads, which
+ * `reader.seek()` makes fail, are dropped as stale; the pumps start once the reads Mediabunny
+ * restarts from its queue have failed too, unless a newer run or `close` came.
+ */
+function start(run: number, position: number, seek: boolean): void {
   stopRun();
   generation = run;
   framesInFlight = 0;
   audioPostedSeconds = 0;
   audioConsumedSeconds = 0;
   waker.wake();
+  if (seek && reader) {
+    void reader.seek().then(() => run === generation && startPumps(run, position));
+    return;
+  }
+  startPumps(run, position);
+}
+
+/** Starts the decode pumps; each reports its own failure. */
+function startPumps(run: number, position: number): void {
   void runVideo(run, position).catch((error: unknown) =>
     fail(run, error, ENGINE_FAILURES.videoDecode),
   );
@@ -772,7 +774,8 @@ scope.onmessage = (event: MessageEvent<PageToWorkerMessage>) => {
       };
       return;
     case "start":
-      start(message.generation, message.position);
+      // The first start follows the open; a later one is a seek.
+      start(message.generation, message.position, startsSeen++ > 0);
       return;
     case "frame-released":
       if (message.generation === generation && framesInFlight > 0) {
@@ -787,8 +790,10 @@ scope.onmessage = (event: MessageEvent<PageToWorkerMessage>) => {
       generation += 1;
       stopRun();
       waker.wake();
+      // Disposing the Input disposes the reader it reads; this covers a reader no Input owns yet.
       input?.dispose();
       input = null;
+      reader?.dispose();
       scope.close();
       return;
   }

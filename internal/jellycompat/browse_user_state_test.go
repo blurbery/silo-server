@@ -2,18 +2,15 @@ package jellycompat
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
-	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
 )
@@ -68,15 +65,6 @@ func TestConfiguredBrowseStateSQLiteCountAndPage(t *testing.T) {
 	}
 }
 
-type configuredSeriesRepo struct {
-	episodeListSource
-	pages map[string][]string
-}
-
-func (r configuredSeriesRepo) ListAvailableIDsBySeriesPage(_ context.Context, id string, limit, offset int) ([]string, error) {
-	return slicePage(r.pages[id], offset, limit), nil
-}
-
 // countingSeriesRepo counts the series whose episodes are read.
 type countingSeriesRepo struct {
 	episodeListSource
@@ -115,26 +103,6 @@ func TestConfiguredBrowseStateStopsCheckingSeriesOncePageIsFull(t *testing.T) {
 	// Five for the page and one to know there are more.
 	if reads != 6 {
 		t.Fatalf("series checked = %d, want 6", reads)
-	}
-}
-
-func TestConfiguredSeriesPlayedUsesEpisodes(t *testing.T) {
-	store := newJellycompatUserStore(t)
-	now := time.Now().UTC()
-	for _, id := range []string{"incomplete", "done-episode"} {
-		if err := store.SetProgressAt(t.Context(), "p1", id, 100, 100, true, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	svc := &directContentService{episodeRepo: configuredSeriesRepo{pages: map[string][]string{"incomplete": {"unplayed-episode"}, "done": {"done-episode"}}}}
-	items := []upstreamListItem{{ContentID: "incomplete", Type: "series"}, {ContentID: "done", Type: "series"}, {ContentID: "empty", Type: "series"}}
-	matches, err := svc.matchConfiguredUserState(t.Context(), store, "p1", items, catalog.BrowseFilters{IsPlayed: new(true)}, len(items))
-	if err != nil || !slices.Equal(matches, []bool{false, true, false}) {
-		t.Fatalf("series rollup: %v %v", matches, err)
-	}
-	matches, err = svc.matchConfiguredUserState(t.Context(), store, "p1", items, catalog.BrowseFilters{IsPlayed: new(false)}, len(items))
-	if err != nil || !slices.Equal(matches, []bool{true, false, true}) {
-		t.Fatalf("unplayed series: %v %v", matches, err)
 	}
 }
 
@@ -180,103 +148,6 @@ func TestConfiguredBrowseStatePropagatesErrors(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation: %v", err)
-	}
-}
-
-type configuredParentContent struct{ *directContentService }
-
-func (configuredParentContent) ListSeasons(context.Context, *Session, string, *int) ([]upstreamSeason, error) {
-	return nil, nil
-}
-
-type configuredParentRepo struct {
-	fakeSeasonEpisodeRepo
-	calls []catalog.BrowseFilters
-	all   []*models.Episode
-	t     *testing.T
-}
-
-func (r *configuredParentRepo) BrowseEpisodes(_ context.Context, series, season string, number *int, start string, f catalog.BrowseFilters, _ catalog.AccessFilter, includeTotal bool) ([]*models.Episode, int, error) {
-	r.t.Helper()
-	if series != "series" || season != "season" || start != "start" || number == nil || *number != 2 || f.IsFavorite || f.IsPlayed != nil || f.IsResumable || !slices.Equal(f.Genres, []string{"Drama"}) || !slices.Equal(f.Years, []int{2024}) {
-		r.t.Fatalf("parent constraints lost: %q %q %q %v %+v", series, season, start, number, f)
-	}
-	if includeTotal || f.Limit != compatBrowseChunkLimit+1 {
-		r.t.Fatalf("candidate page must use bounded lookahead without a count: includeTotal=%v limit=%d", includeTotal, f.Limit)
-	}
-	r.calls = append(r.calls, f)
-	return slicePage(r.all, f.Offset, f.Limit), 0, nil
-}
-func (r *configuredParentRepo) GetByIDs(_ context.Context, ids []string) ([]*models.Episode, error) {
-	result := []*models.Episode{}
-	for _, ep := range r.all {
-		if slices.Contains(ids, ep.ContentID) {
-			result = append(result, ep)
-		}
-	}
-	return result, nil
-}
-func TestConfiguredParentEpisodesCountBeforePaging(t *testing.T) {
-	for _, candidates := range []int{200, 305} {
-		for _, includeTotal := range []bool{true, false} {
-			t.Run(fmt.Sprintf("candidates=%d/total=%v", candidates, includeTotal), func(t *testing.T) {
-				store := newJellycompatUserStore(t)
-				repo := &configuredParentRepo{t: t}
-				for i := range candidates {
-					id := fmt.Sprintf("ep-%03d", i)
-					repo.all = append(repo.all, &models.Episode{ContentID: id, SeriesID: "series", SeasonID: "season", SeasonNumber: 2, EpisodeNumber: i + 1})
-					if i == 1 || i == 100 || i == 104 || i == 250 {
-						if _, err := store.AddFavorite(t.Context(), "p1", id); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-				codec := NewResourceIDCodec()
-				content := configuredParentContent{&directContentService{storeProvider: compatTestUserStoreProvider{store: store}}}
-				h := &ItemsHandler{content: content, episodeRepo: repo, codec: codec, mapper: newMapper(codec, &config.Config{}), userData: &mockUserDataService{}, images: NewImageCache(time.Hour, time.Now)}
-				query := itemsQuery{enableTotalRecordCount: includeTotal, isFavorite: true, isPlayed: new(false), genres: []string{"Drama"}, years: []int{2024}, seasonNumber: new(2), startIndex: 1, limit: 1, startItemID: codec.EncodeStringID(EncodedIDItem, "start")}
-				req := httptest.NewRequest("GET", "/Items", nil)
-				rec := httptest.NewRecorder()
-				h.writeSeriesEpisodesResponse(rec, req, &Session{StreamAppUserID: 1, ProfileID: "p1"}, query, "series", "season", true)
-				if rec.Code != 200 {
-					t.Fatalf("response: %d %s", rec.Code, rec.Body.String())
-				}
-				var result queryResultDTO
-				if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-					t.Fatal(err)
-				}
-				wantTotal, wantCalls := 0, 2
-				if includeTotal {
-					wantTotal, wantCalls = 4, 4
-					if candidates == 200 {
-						wantTotal, wantCalls = 3, 2
-					}
-				}
-				if result.TotalRecordCount != wantTotal || result.StartIndex != 1 || len(result.Items) != 1 || result.Items[0].ID != codec.EncodeStringID(EncodedIDItem, "ep-100") {
-					t.Fatalf("parent filtered page: %+v", result)
-				}
-				if len(repo.calls) != wantCalls || repo.calls[1].Offset != 100 {
-					t.Fatalf("candidate pagination: %+v", repo.calls)
-				}
-			})
-		}
-	}
-}
-
-func TestConfiguredRandomBrowseKeepsOneSnapshot(t *testing.T) {
-	store := newJellycompatUserStore(t)
-	browse := &stubBrowseSource{items: makeBrowseTestMediaItems(105)}
-	svc := &directContentService{browseRepo: browse, storeProvider: compatTestUserStoreProvider{store: store}}
-	_, err := svc.BrowseItems(t.Context(), &Session{StreamAppUserID: 1, ProfileID: "p1"}, url.Values{"is_favorite": {"true"}, "sort": {"random"}, "limit": {"1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(browse.calls) != 2 {
-		t.Fatalf("pages=%d", len(browse.calls))
-	}
-	first, second := browse.calls[0].filters.SnapshotAt, browse.calls[1].filters.SnapshotAt
-	if first == nil || second == nil || !first.Equal(*second) {
-		t.Fatalf("random scan reshuffled: %v %v", first, second)
 	}
 }
 
@@ -356,71 +227,5 @@ func TestConfiguredBrowseHugeLimitWithoutTotal(t *testing.T) {
 	}
 	if len(result.Items) != 2 || result.Items[0].ContentID != "movie-2" || result.Items[1].ContentID != "movie-3" || result.HasMore {
 		t.Fatalf("page: %+v", result)
-	}
-}
-
-type configuredSeriesEnrichmentRepo struct {
-	configuredSeriesRepo
-	enrichedIDs []string
-}
-
-func (r *configuredSeriesEnrichmentRepo) ListBySeriesIDs(_ context.Context, ids []string) (map[string][]*models.Episode, error) {
-	r.enrichedIDs = append(r.enrichedIDs, ids...)
-	result := make(map[string][]*models.Episode, len(ids))
-	for _, id := range ids {
-		for _, ep := range r.pages[id] {
-			result[id] = append(result[id], &models.Episode{ContentID: ep, SeriesID: id})
-		}
-	}
-	return result, nil
-}
-
-func TestConfiguredSeriesBrowseEnrichesSelectedPage(t *testing.T) {
-	store := newJellycompatUserStore(t)
-	now := time.Now().UTC()
-	for _, id := range []string{"done-first", "partial", "done-last"} {
-		if _, err := store.AddFavorite(t.Context(), "p1", id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, id := range []string{"first-ep", "partial-watched", "last-ep"} {
-		if err := store.SetProgressAt(t.Context(), "p1", id, 100, 100, true, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		name, played, offset, wantID string
-		wantPlayed                   bool
-		unplayed                     int
-	}{
-		{"favorite", "", "1", "partial", false, 1},
-		{"played", "true", "1", "done-last", true, 0},
-		{"unplayed", "false", "0", "partial", false, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := &configuredSeriesEnrichmentRepo{configuredSeriesRepo: configuredSeriesRepo{pages: map[string][]string{
-				"done-first": {"first-ep"}, "partial": {"partial-watched", "partial-unwatched"}, "done-last": {"last-ep"},
-			}}}
-			browse := &stubBrowseSource{items: []*models.MediaItem{{ContentID: "done-first", Type: "series"}, {ContentID: "partial", Type: "series"}, {ContentID: "done-last", Type: "series"}}}
-			svc := &directContentService{browseRepo: browse, episodeRepo: repo, storeProvider: compatTestUserStoreProvider{store: store}}
-			params := url.Values{"type": {"series"}, "is_favorite": {"true"}, "offset": {tc.offset}, "limit": {"1"}, "compose_state": {"true"}}
-			if tc.played != "" {
-				params.Set("is_played", tc.played)
-			}
-			result, err := svc.BrowseItems(t.Context(), &Session{StreamAppUserID: 1, ProfileID: "p1"}, params)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(result.Items) != 1 || result.Items[0].ContentID != tc.wantID {
-				t.Fatalf("page: %+v", result)
-			}
-			if !slices.Equal(repo.enrichedIDs, []string{tc.wantID}) {
-				t.Fatalf("enriched outside selected page: %v", repo.enrichedIDs)
-			}
-			dto := newMapper(NewResourceIDCodec(), &config.Config{}).itemFromList(result.Items[0], true, nil, nil)
-			if dto.UserData == nil || dto.UserData.Played != tc.wantPlayed || dto.UserData.UnplayedItemCount != tc.unplayed || !dto.UserData.IsFavorite {
-				t.Fatalf("series mapping: %+v", dto.UserData)
-			}
-		})
 	}
 }

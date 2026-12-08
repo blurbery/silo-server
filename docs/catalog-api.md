@@ -60,8 +60,9 @@ collection:
 ```
 
 The list holds 1 to 30 entries with no collection twice. An administrator row
-(`createAdminSection`, `updateAdminSection`, `bulkCreateAdminSections`) lists server collections
-only and answers `422` for a `user_collection_id`; a profile's own row may mix its visible personal
+(`createAdminSection`, `updateAdminSection`, `bulkCreateAdminSections`, and the preview
+`previewAdminSection`) lists server collections only and answers `422` for a
+`user_collection_id`; a profile's own row may mix its visible personal
 collections with server collections. A row of collections can't be the hero banner: saving one
 with `featured: true` stores it as not featured.
 
@@ -203,7 +204,7 @@ as a view: when the person's metadata is incomplete or stale and no provider loo
 ran recently, the server queues a background refresh.
 
 Person detail and `POST /api/v2/catalog/people/{id}/refresh` (`refreshPerson`)
-apply the same visibility rule as a v2 people search without `media_scope`: the
+apply the same visibility rule as a people search without `media_scope`: the
 viewer must be able to see at least one of the person's credits. Otherwise both
 answer `404`, exactly as for an unknown ID, so these routes do not return the
 name, biography, or photo of someone who appears only in titles the viewer cannot
@@ -224,11 +225,13 @@ parameters, so an older server answers a prefetch read with `422`.
 `GET /api/v2/catalog/filters` (`getCatalogFilters`) lists the facet values of a
 scope. The `technical` lists (resolutions, audio languages, and subtitle
 languages) come from the scope's files, and building them reads every present
-file in the scope. Each node keeps them for five minutes, keyed by the scope's
-full SQL and arguments like the typeahead lists below, so viewers with
-different access never share them. A value that only a newly added or removed
-file brings or takes away can take up to five minutes to appear in or leave
-`technical`. The other lists are read on every request. Pass
+file in the scope. Resolutions are listed highest first (4320p, 2160p, 1080p,
+720p, 480p). Labels that share a rank, such as 2160p and 4k, are in text
+order, and labels with no rank come last. Each node keeps them for five
+minutes, keyed by the scope's full SQL and arguments like the typeahead lists
+below, so viewers with different access never share them. A value that only a
+newly added or removed file brings or takes away can take up to five minutes to
+appear in or leave `technical`. The other lists are read on every request. Pass
 `skip_technical=true` when a screen does not show the technical lists. The
 audio and subtitle language lists of the Jellyfin-compatible `/Items/Filters2`
 share these cached lists.
@@ -313,10 +316,23 @@ sorts. An empty `field` pins the profile to list source order.
 Collection kinds also require `collection_id` on DELETE.
 
 When a catalog request has no explicit sort, its saved preference is applied
-before the source default. `GET /api/v2/catalog` reports an applied saved/default
+before the source default, unless the preference sorts by a rating the
+administrator hides, which is skipped (see "Ratings on title pages").
+`GET /api/v2/catalog` reports an applied saved/default
 sort as `effective_sort`; source order omits that field. `effective_sort` is
 reported the same way for `group=work` requests, and `sort_metrics` on each item
 describes the effective sort rather than the (possibly empty) requested one.
+
+The catalog's `date_viewed` sort dates each title by the profile's latest finished
+play: a completed history event or a completed progress row, whichever is newer,
+ignoring plays from before the profile hid the item from its history. Plays are
+recorded against episodes, so a series takes the latest finished play of any of
+its episodes. An ebook counts once its reading progress passes the finished
+threshold. A title the profile never finished sorts after the watched ones in
+both directions, then by title. `sort_metrics.viewed_at` reports the same date on
+each card, and is absent for a title with none. This differs from
+[history ordering](#history-ordering), which uses the latest visible event whether
+or not it was a finished watch.
 
 ## Feature detection
 
@@ -362,15 +378,60 @@ Both collection capability documents, `getCollectionCapabilities` and
   storing it. A cron `sync_schedule` with a `TZ=` or `CRON_TZ=` prefix runs in the zone
   the prefix names instead.
 
+`getCollectionCapabilities` also reports `mdblist_account_lists`; see
+[Private MDBList lists](#private-mdblist-lists).
+
 `getCollectionCapabilities` also reports `sync_schedule_editable`, `true` when `updateCollection`
 accepts `sync_schedule`; see [Personal sync schedules](#personal-sync-schedules).
 
 `getCollectionCapabilities` also reports `contains_item`, `true` when `listCollections` accepts
 `contains_item`; see [Collections that hold a title](#collections-that-hold-a-title).
 
+`getAdminCollectionCapabilities` also reports `mdblist_account_lists`; see
+[Private MDBList lists](#private-mdblist-lists).
+
 `getAdminCollectionCapabilities` also reports `section_references`, `true` when
 `listAdminCollectionSections` is available and `listAdminCollections` items carry row counts; see
 [Rows that show a server collection](#rows-that-show-a-server-collection).
+
+## Private MDBList lists
+
+A server collection can follow a private MDBList list that the server's MDBList API key can
+read: one the key's account owns. `mdblist_account_lists` in the
+`getAdminCollectionCapabilities` document is `true` when the server has a key.
+
+- **Sync.** A sync reads the list's public feed first, so a public list costs no API quota.
+  The feed gets the stored link's query, so a link with `?sort=usort` follows the list owner's
+  Custom Order; a link without a `sort` gets the feed's rank order.
+  When the feed refuses the list with its error object, as it does for a private list, the
+  sync reads the list through the MDBList API with the server's key: it looks up the list's
+  IDs from its `/lists/{user}/{slug}` URL (a movie list and a show list sharing one name have
+  two), reads each, and keeps MDBList's rank order, even when the link asks for Custom Order.
+  A link by numeric ID (`/lists/{id}`) skips the lookup. Other paths, such as an external
+  list's, keep the feed's refusal. When this read fails, the stored sync message says why and
+  what to change: no key, a key MDBList rejected, a key that can't read the list, or the key's
+  daily limit.
+- **Picking a list.** `listAdminMDBListLists` (`GET /api/v2/admin/collections/mdblist/lists`)
+  returns the lists of the account that owns the key: its own, private ones included, then the
+  ones it liked. Each item's `url` is what an import stores; a movie list and a show list that
+  share a name are one item with both `media_types`. External lists are left out. Without a
+  key it answers `configured: false` with no items. It reads the account's private lists, so
+  only administrators can call it.
+
+A personal collection follows a private MDBList list through its owner profile's own
+MDBList watch provider connection, never the server's key: a profile can read only the
+private lists of the MDBList account it connected. `mdblist_account_lists` in the
+`getCollectionCapabilities` document is `true` when the acting profile has that
+connection and the installed MDBList plugin reads lists.
+
+- **Sync.** As for a server collection, the public feed answers first. A refused list
+  is read with the connection of the collection's creator profile. Without one, the
+  stored sync message says to connect MDBList under Watch providers; an MDBList plugin
+  too old to read lists says to update it. A rate limit on the read also defers the
+  connection's watch sync, which shares the key.
+- **Picking a list.** `listMyMDBListLists` (`GET /api/v2/collections/import/mdblist/mine`)
+  returns the acting profile's own and liked MDBList lists in the same shape as
+  `listAdminMDBListLists`, or `configured: false` with no items.
 
 ## Personal collection descriptions
 
@@ -491,9 +552,14 @@ parameter as unknown.
 
 `library_id` on `getCatalogItem`, `listCatalogItemVersions`, `listCatalogItemEpisodes`,
 `listSeriesSeasons`, `getSeriesSeason`, and `listSeasonEpisodes` names the library the
-viewer opened the item from. It always validates that the item is a member of that
-library and picks the library's metadata language as the presentation fallback. A
-season, and the season and episode lists, are members through their series. On these
+viewer opened the item from. When the item is a member of that library, the read is
+presented from it: the library's metadata language is the presentation fallback. A
+season, and the season and episode lists, are members through their series. When the
+item is not a member, the read answers as if no `library_id` were sent rather than
+`404`: a server collection can hold titles from several libraries, and a client
+browsing it sends the library it opened the collection from. The viewer's library
+access still applies, so an item outside the viewer's libraries is `404` under any
+`library_id`. On these
 native reads an episode is a member when it or its series is in the library: the
 series' lists name every episode under any library that holds the series, so an
 episode with no file in that library still opens from it. Native v2
@@ -504,11 +570,22 @@ and "Movies 4K" split still shows both files from either library.
 
 The administrator setting `catalog.scope_versions_to_library` (default `false`)
 makes those reads answer only the versions stored in the named library, so an
-episode with no file there lists no versions. A read without `library_id` is
+episode with no file there lists no versions. An item that is not a member of the
+named library is read as if no `library_id` were sent, so it lists every accessible
+version. A read without `library_id` is
 unaffected, and so is `getWatchState`, watch-together selection, and the Jellyfin
 compatibility surface: an item always plays from its full accessible version list.
 No client change is needed: the setting only changes what an existing `library_id`
 request returns.
+
+A `Section` whose filter names exactly one library the viewer can open carries
+that library as `library_id` (`listHomeSections`, `getHomeLayout`'s `included_sections`,
+`getHomeSectionItems`, and the library section reads). A client sends it as
+`library_id` when it opens one of the section's cards, so a Home row such as
+"Recently Added in Movies 4K" opens its titles in that library, as the library
+page does. A section over no library or several, such as Continue Watching or a
+Home row over every movie library, carries none, and its cards open without a
+library. So does a section whose one library is outside the viewer's access.
 
 The web app keeps the library on links from a series to its seasons and episodes,
 but not on Play links. An episode card whose list entry has no file keeps no library,
@@ -526,8 +603,31 @@ unknown), then HDR before SDR, then the larger file. Files that start playback (
 file, or a multipart presentation's first part) all come before any later part, which
 follows in the same order, so `versions[0]` is a later part only when the list holds
 no starting file (for example, when the viewer may access only a later part). `playback_variants`
-keeps its own order: a variant comes before another when its lowest file ID is lower.
-Audiobook and ebook versions keep their part and file order.
+is ordered by the server for the acting viewer so `playback_variants[0]` is the recommended
+default edition: a variant holding an explicitly scoped `file_id` comes first; then the first
+available remembered edition from `effective_version_edition_key`, `user_data.last_edition_key`,
+or the variant holding `user_data.last_file_id`; then standard/unnamed editions before theatrical
+editions before other named cuts; then first-part default version quality (higher resolution,
+then HDR); and finally the variant's lowest file ID on ties. Watch Together room defaults reuse
+this canonical edition ordering without personal watch history, preferring an opening part over
+later-part-only variants. Audiobook and ebook versions keep their part and file order.
+
+For standalone movies and individual episodes, the server can group recognized
+spellings of a named edition. Every present file the profile may access in the
+family must have a credible catalog duration within five seconds of the others.
+The server resolves the group across authorized files before applying the
+optional catalog-only library scope. When a group qualifies, its files and
+playback variants share the resolved `edition_key`. The `variant_id` uses that
+key, and each file still reports its original `edition_raw`. Resume hints are
+projected to the same edition key. Untagged files and other cuts keep their
+own editions.
+
+Clients open a detail page or direct play on the server's order without re-ranking
+editions or versions on the client. An explicit user pick wins; otherwise the client
+opens on `playback_variants[0]` (or its remembered edition key) and chooses the first
+version in that variant's active part that fits the client's local quality cap, falling
+back to the variant's first version when none fits. Clients always send a concrete
+`file_id` to `POST /api/v2/playback/start`.
 
 ## Device-scoped playback answers
 
@@ -579,6 +679,34 @@ replaced and a scan or playback attempt probes it successfully. The web client
 marks an episode only when every one of its files is unreadable, since any
 readable version still plays.
 
+## Multi-episode files
+
+A file that holds several consecutive episodes (named like `S01E04-E05`) links
+to its first episode, and every episode in its range plays it. In
+`listSeasonEpisodes` and `listCatalogItemEpisodes` that file's first episode
+carries `episode_number_end` (the last episode the file plays) and
+`spanned_episodes` (the later episodes, each with `content_id`,
+`episode_number`, `title`, `overview`, and `machine_translated_fields` when AI
+translated its description), and those later episodes are not listed as rows of
+their own. Both fields are absent on a single episode, so their presence is
+the feature check.
+
+An episode folds into the earlier row only when the two always play the same
+video: every present file serving it that the viewer may play is a
+multi-episode file linked to that first episode, and every such file of the
+first episode spans it. Libraries the viewer can't open and versions above
+their quality ceiling don't count, so two viewers can see different rows.
+Folding stops at the first episode in the range that keeps its row, for example
+one with a file of its own, so `episode_number_end` is always the last entry of
+`spanned_episodes`. The folding rule lives in `catalog.FoldSpannedEpisodes`.
+
+Marking the first episode watched or unwatched also marks the episodes folded
+into its row, and finishing playback of the file marks them all watched. The
+folded episodes keep their own detail pages (`GET /api/v2/catalog/items/{id}`),
+which carry no range fields; a client finds the row that plays one by looking
+for its `content_id` in a row's `spanned_episodes`. jellycompat lists every
+episode separately.
+
 ## Episode ratings
 
 Each episode in `listSeasonEpisodes` and `listCatalogItemEpisodes` carries
@@ -587,6 +715,38 @@ page's `ratings` uses: a 0-100 `score`, the source's own `display`, and the
 source's `name`. They are built from the episode's stored rating columns by the
 same rules as a title page, so a stored 0 (unrated) or a value off the 0-10
 scale is left out, and an episode with no rating omits the field.
+
+## Episodes labeled by air date
+
+Some series number their episodes only so they sort: Sportarr gives a league's
+games `S2026E296`. Such a series carries `episode_labels: "air_date"`, and a
+client shows the episode's `air_date` (a calendar date, no time zone) where it
+would show the season and episode numbers. Sorting, next up and playback still
+use the numbers. An undated episode keeps its numbers, and an absent
+`episode_labels` means numbers, so a client needs no capability check. Later
+releases may add values; a client treats a value it doesn't know as absent and
+shows the numbers.
+
+The value comes from the series' metadata provider: a plugin's series
+`MetadataItem.metadata` sets `episode_labels` (`air_date` is the only value; any
+other is ignored). It is stored on the series. Identify, Reset to Provider and
+a Complete Refresh take it from the new answer, so matching a Sportarr league
+to a numbered show brings the numbers back. Other refreshes, "Replace all
+metadata" included, keep it when the providers send none, as they keep any
+other value the providers leave out. A refresh fills only empty episode dates, so
+an episode date a provider has since corrected takes "Replace all metadata".
+
+`episode_labels` appears on:
+
+- item detail of the series, and of its seasons and episodes (the series' value)
+- series and episode cards of home and library sections, Watch Tonight and
+  recommendation rows, catalog browse and search, library and personal
+  collections, favorites, the watchlist, watch history, Watch Together pickers
+  and the shuffle `next` card; their episode cards also carry `air_date`.
+  Season cards don't carry it.
+- watch detail (`getWatchDetail`) of an episode, with its `air_date`
+
+`/api/v1` and the Jellyfin-compatible API are unchanged.
 
 ## External IDs on cards
 
@@ -718,28 +878,48 @@ clients can update. See
 The household's primary profile can let a limited profile watch specific movies
 and series above its rating or advisory-age limit. Detect support with
 `GET /api/v2/capabilities/title-allowances`; it reports `unsupported` on a
-server whose user store is not PostgreSQL. Every operation below needs the
+server whose user store is not PostgreSQL, and `server_collections: true` when
+visible server collections can be allowed live. Every operation below needs the
 acting profile to manage the household (the verified primary profile) and
 answers `403` otherwise.
 
 - `GET /api/v2/catalog/items/{id}/title-allowances` lists every other profile
   on the account with its `state` for the movie or series: `within_limits`,
   `allowed`, `allowed_by_collection`, `above_limit` (can be allowed), or
-  `no_library_access`.
+  `no_library_access`. An episode or season answers `422` with the field code
+  `not_a_title`.
 - `PUT` and `DELETE /api/v2/profiles/{id}/allowed-titles/{item_id}` add and
-  remove one allowance; both answer `204` and repeat safely. `PUT` answers `422`
-  for an episode or season (allow the series), for a profile with no limit
-  (`no_maturity_limits`), and for a title in a library the profile cannot see
-  (`no_library_access`). `GET /api/v2/profiles/{id}/allowed-titles` lists the
+  remove one allowance; both answer `204` and repeat safely. `PUT` refuses with
+  `422 validation_failed` and one field error whose `code` names the reason:
+  `not_a_title` at `path.item_id` for an episode or season (allow the series),
+  `no_maturity_limits` at `path.id` for a profile with no limit, and
+  `no_library_access` at `path.item_id` for a title in a library the profile
+  cannot see. `GET /api/v2/profiles/{id}/allowed-titles` lists the
   profile's own allowances as catalog cards, newest first, paged with `limit`
   and `cursor`. Cards for titles the acting profile cannot see are left out, so
   a page can hold fewer cards than its limit while `page.has_more` is true.
 - `PUT` and `DELETE /api/v2/profiles/{id}/allowed-collections/{collection_id}`
   allow a personal collection as it changes: titles added to it later are
   allowed too. Only a manual collection the acting primary profile created can
-  be allowed this way; any other answers `422` (`collection_not_live`).
+  be allowed this way: `PUT` answers `422 validation_failed` with the field code
+  `collection_not_live` at `path.collection_id` for any other, and
+  `no_maturity_limits` at `path.id` for a profile with no limit, as copying
+  below does. `DELETE` runs neither check, so it removes an allowance even
+  after the profile's limits are cleared.
   `GET /api/v2/profiles/{id}/allowed-collections` lists them, with `live: false`
   for a collection that no longer qualifies and so allows nothing.
+- `PUT` and `DELETE /api/v2/profiles/{id}/allowed-server-collections/{collection_id}`
+  allow a visible server collection the account can access as it changes:
+  manual edits, synced list updates (MDBList, TMDb), and smart server
+  collection refreshes all update what the profile sees (smart memberships
+  refresh on allow, rule edit, after library scans, and hourly). `PUT` refuses
+  a profile with no limit with `422 validation_failed` (`no_maturity_limits` at
+  `path.id`), and answers `404 not_found` for a missing, hidden, or
+  out-of-scope server collection. `DELETE` runs neither check, so it removes an
+  allowance even after the collection is hidden or the profile's limits are
+  cleared. `GET /api/v2/profiles/{id}/allowed-server-collections` lists them
+  newest first, with `live: false` while the collection is hidden or outside
+  the account's libraries.
 - `POST /api/v2/profiles/{id}/allowed-titles/copy-collection` with
   `{"collection_id": ...}` allows the movies and series a personal collection
   holds now, in libraries the profile can reach (for a smart collection, what its query matches for the acting
@@ -763,11 +943,10 @@ rating override, or a stricter `MaxOfficialRating` a Jellyfin client sends. See
 
 ## Episodes left on a series card
 
-On a series or season card the profile has not finished, v2 `user_state` adds
+On a series or season card the profile has not finished, `user_state` adds
 `watched_count` (episodes the profile watched) and `unplayed_count` (available
 episodes it has not). Both are absent on a finished series or season, on movies
-and episodes, and when the user store has no episode rollup; the frozen v1 card
-never carries them. "Available" and "watched" follow `played`: an episode counts
+and episodes, and when the user store has no episode rollup. "Available" and "watched" follow `played`: an episode counts
 while it belongs to a library, and is watched when its visible progress or a
 visible completed history row says so. Clients draw the episodes-left mark in a
 card's top-right status corner from the pair (see
@@ -917,7 +1096,9 @@ show's newest episode with a file in a library, so movies never match them. An
 episode the metadata provider lists but no library has a file for does not count,
 even after its air date. The `last_air_date` sort follows the same rule. A show's
 `last_air_date` response field still reports its newest aired episode, with or
-without a file, so it can be later than the date the rule and sort use. An episode row never matches
+without a file, and skips specials (season 0) unless no regular episode has aired,
+so a special that aired after the finale does not extend the show's run. The rule and sort still count a special with
+a file, so the field can differ from the date they use. An episode row never matches
 `latest_episode_added`, and in the `episode` scope `last_air_date` is the
 episode's own air date. Rules on `rating_rt_critic` and `rating_rt_audience`
 still apply when an administrator hides that rating source, so a saved collection
@@ -967,7 +1148,8 @@ flag and send `video` when it is absent.
 responding server's current ranking-availability checks and, for
 Meilisearch, `result_window_limit`, `session_ttl_seconds`, and
 `max_sessions_per_account`. While Meilisearch is configured but its index is
-unbuilt, unreachable, or on an incompatible schema, searches fall back to
+unbuilt, missing from Meilisearch, unreachable, or on an incompatible schema,
+searches fall back to
 PostgreSQL and the read reports `provider: postgres` without the Meilisearch
 limits. These provider and limit fields are an explicit exception to the usual
 configuration-only capability contract: changes in availability affect the
@@ -993,6 +1175,9 @@ returns `invalid_cursor` after a restart or when another replica handles it.
 The configured window must be between 1 and 1,000 candidates; a larger runtime
 index setting returns `capability_unsupported` before serving a partial ranking.
 This is the provider's reachable window, not an exact global match count.
+Keyword matches in it stop at the first one that matches the search worse than
+its best keyword match, so a search can return far fewer candidates than the
+window holds.
 At most 16 ranking sessions are retained per account; starting another discards
 the oldest retained session. Session requests do not extend expiry.
 
@@ -1113,6 +1298,43 @@ Search finds it by either form ("harry potter box set" or "harry potter
 collection"), but "box", "set" or "collection" alone matches only names that
 contain the word themselves.
 
+## Collections on a title's page
+
+`GET /api/v2/catalog/items/{id}/collections?library_id=` (`listCatalogItemCollections`) answers
+the collections a movie or series page lists under "Also in": the collections that store the
+title and that the viewer may see. `items` holds the same `SectionCollectionCard` a row of
+collections carries (see "Rows of collections"), server collections first and then personal
+ones, each group by title. It is empty, never null, when no collection the viewer sees holds the
+title. `getCatalogSearchCapabilities` reports `item_collections: true` on a server that answers it.
+
+- A server collection is listed when it is visible, stores the title, sits in an enabled library
+  the viewer can open, and has members the viewer can see, as on a row of collections. A hidden
+  collection is never listed.
+- A personal collection is listed when it stores the title and the acting profile can see it:
+  its own, or another profile's shared on the same login when that profile may see the title too,
+  since the collection's page lists only what its owner can see.
+- Smart collections are not listed, server or personal, including a server collection made smart
+  that still holds the rows it stored as a manual one.
+- A server collection synced from a TMDB collection (`source_config.mode` `tmdb_collection`) is
+  left out when it is the TMDB collection of the box set `getCatalogItemBoxSet` answers for the
+  same `library_id`, so the page does not show the same franchise twice.
+
+When `items` holds exactly one collection, `preview_items` carries up to 6 of that collection's
+other titles as `CatalogItem` cards: the first page `listCatalogItems` answers for the collection,
+so the same order, Show only filter and access rules apply (for another profile's collection, only
+titles its owner can see too, and for a server collection, only titles in the library its card's
+`library_id` names). The title itself is never among them. A failure reading them leaves
+`preview_items` empty and still returns `items`. A page shows these titles under the
+collection's name, with a link to the collection, in place of the "Also in" row. It falls back to
+the row when `preview_items` is empty, as for a collection that holds only this title. With
+several collections `preview_items` is empty and the page shows every card. `preview_items` is
+empty, never null.
+
+`library_id` is the library the page was opened from; it only picks the box set, as on
+`getCatalogItemBoxSet`. A title that is missing or that the viewer cannot see answers `404`, whatever collections hold it, and so does an
+episode or season ID. The Jellyfin surface's `GET /Items/{id}/Collections` lists server
+collections only (see the Jellyfin compatibility notes).
+
 ## History ordering
 
 History defaults to chronological watch-event order. Explicit `date_viewed`
@@ -1124,7 +1346,7 @@ before pagination. History does not currently support saved sort preferences.
 
 ## Series and season completion
 
-A v2 catalog item and a v2 season can carry `availability`, with `have` and
+A catalog item and a season can carry `availability`, with `have` and
 `total`. On a series, `have` is released seasons whose known episodes are all
 playable for this viewer, and `total` is released seasons: those with an aired
 episode, and those with no air dates at all once an episode is in the library.
@@ -1138,7 +1360,7 @@ with nothing aired and nothing in the library, and when the episode list is
 incomplete: episode metadata still owes a refresh, or a season that has aired,
 or that precedes a season with episodes, lists none. A trailing season with no
 air date or a future one and no episodes yet, as a provider lists a renewal,
-does not count as incomplete. `/api/v1` does not send it.
+does not count as incomplete.
 
 Home and library section cards, catalog listings and search, box sets, and the
 season list and season detail carry the field. Item detail, favorites,
@@ -1194,7 +1416,7 @@ for each image and its widths.
 
 ## Play target season
 
-A v2 item detail whose `play_content_id` names an episode also carries
+An item detail whose `play_content_id` names an episode also carries
 `play_season_number`, that episode's season (`0` for specials). A client that
 opens a series or season on its play target can request that season's episode
 list without fetching the episode first. The season comes from the same query
@@ -1216,7 +1438,7 @@ profiles. Clients apply the settings. An episode counts as unwatched while its
 artwork and overviews are not affected. Detect support from the settings contract
 capabilities (`manifest_revision` 17 or later).
 
-The v2 API reports image provenance after artwork fallback selection:
+The API reports image provenance after artwork fallback selection:
 `poster_is_episode_still` and `backdrop_is_episode_still` on catalog cards and
 details, and `still_is_episode_still` on episode rows. `true` identifies an episode
 still; `false` identifies other artwork (or no image). An absent field means the
@@ -1253,12 +1475,12 @@ none of its titles from any of these reads, as its page refuses them. A row on o
 still lists only that library's titles.
 `previewAdminCollection` previews the same rules with no viewer limits.
 
-Before this, reads narrowed the rules to the collection's `library_ids`, and rules naming no library
-took them. A migration wrote that effective list into each existing collection's rules, so none of
-them changed titles, and restoring a backup made before this change (restore set version 4 or older)
-does the same for the collections it creates. Rules naming only libraries outside the collection's
-own libraries matched nothing before; they now draw from the libraries they name, which is what the
-admin preview already showed.
+Servers before #3711 narrowed the rules to the collection's `library_ids`, and rules naming no
+library took them. A migration wrote that effective list into each existing collection's rules, so
+none of them changed titles. Restoring a restore set of format version 4 or older, the versions
+those servers wrote, does the same for the collections it creates. Rules that named only libraries
+outside the collection's own matched nothing on those servers; they now draw from the libraries
+they name, as the admin preview always showed.
 
 ## Admin template list
 
@@ -1283,7 +1505,7 @@ Check `template_summaries` in the `getAdminCollectionCapabilities` document befo
 
 `featured` is the pinned-first flag a collection created from the template starts with.
 `needs_setup` is true for a template whose collection is created empty and cannot sync until an
-administrator sets its source; today that is the `tmdb_franchise_placeholder` template, which has
+administrator sets its source: the `tmdb_franchise_placeholder` template, which has
 no TMDB collection ID. Applying the bundle still creates that collection.
 
 The route requires acting administrator access.
@@ -1322,14 +1544,11 @@ dates, each the earliest in any country. A theatrical release never reaches a
 media server, so the calendar does not use `release_date` for movies, and a
 movie with no home release date yet is not listed. The event carries a
 `digital` or `physical` badge naming the release it is listed on; when both
-fall on the same day, it is `digital`. The frozen `/api/v1/calendar` lists
-movies on the same dates, because both read the same events, but never sends
-these two badges.
+fall on the same day, it is `digital`.
 
 The home release dates pick only the calendar day. The upcoming titles in the
 For You discover row follow the same day, and their `upcoming_event.badges`
-carry the same `digital` or `physical` badge on `/api/v2` (never on
-`/api/v1/recommendations/discover`). Item detail, sorting, filters and the year
+carry the same `digital` or `physical` badge. Item detail, sorting, filters and the year
 still use `release_date`, and no item response carries the home release dates.
 
 Metadata providers supply them as `digital_release_date` and
@@ -1414,9 +1633,9 @@ discovery with `requests_allowed` (boolean, default `true`); see
 
 ## Ratings on title pages
 
-Every client shows a title's external ratings the same way: the v2 item detail
+Every client shows a title's external ratings the same way: the item detail
 carries `ratings`, the list to render, already chosen and formatted by the
-server. It is present on every v2 item detail, as an empty array when there is
+server. It is present on every item detail, as an empty array when there is
 nothing to show. Each entry has:
 
 - `source`: `imdb`, `tmdb`, or a name a metadata plugin declared (see "Rating
@@ -1443,7 +1662,7 @@ IMDb, TMDB and Rotten Tomatoes come from the `rating_*` members, the same
 numbers poster badges and browse sorting use; the other sources come from
 `rating_sources`.
 
-Cards follow the same choice: every v2 card leaves out `rating_rt_critic` and
+Cards follow the same choice: every card leaves out `rating_rt_critic` and
 `rating_rt_audience` unless a plugin declares that source and the
 administrator turned it on, so poster
 badges show a Rotten Tomatoes score only where title pages do. Item detail
@@ -1453,10 +1672,22 @@ account with the metadata curation permission): their item detail, and the
 detail `updateAdminItemMetadata` returns, keep every stored value for the
 metadata editor.
 
-Browse follows the choice too. A v2 catalog browse sorted by
+Browse follows the choice too. A catalog browse sorted by
 `rating_rt_critic` or `rating_rt_audience` while that source is hidden orders
 as if no sort was given: the saved or default order, reported as
 `effective_sort`.
+
+A hidden rating never orders a list that is not a browse request either. A
+collection skips a saved sort, or a creator default, that is by a hidden
+rating and lists by the next choice. Where no earlier choice applies, a smart
+collection whose own query sorts by a hidden rating lists the members that
+query selects by date added, newest first, and reports that order as
+`effective_sort`; a stored collection keeps its stored order. A watchlist or
+favorites list skips a saved sort by a hidden rating and keeps its list order.
+A custom filter or genre row, its See all page, and a smart collection row on
+the home screen list by date added, newest first, when their own sort is by a
+hidden rating. A query's own limit still picks the same titles; only their
+order changes. The sorts return when the administrator shows the source.
 
 `GET /api/v2/capabilities/ratings` (`getRatingsCapability`) is the feature
 check. It answers `state: available` on a server whose item detail carries
@@ -1472,7 +1703,7 @@ server's `display` does: a stored IMDb 7.35 reads `7.4`.
 
 ## Rating sources
 
-The v2 item detail of a movie or series may carry `rating_sources`, a list of
+The item detail of a movie or series may carry `rating_sources`, a list of
 per-source ratings metadata providers reported, limited to the sources title
 pages show. Each entry has:
 
@@ -1553,7 +1784,7 @@ administrator can show, with the plugin that declared it;
 `GET /api/v2/admin/rating-sources/capabilities` reports
 `plugin_declared_sources: true` on a server that has that list.
 
-## Local theme songs, V2
+## Local theme songs
 
 Movies, series, and seasons can own local theme audio. Place `theme.mp3`
 (or `.m4a`, `.m4b`, `.flac`, `.ogg`, `.opus`, `.wav`, `.aac`) in the item's directory,
@@ -1671,7 +1902,7 @@ ordinary localized fields; these members describe it:
 - On-view translation covers what the page shows: a movie or series its own
   overview and tagline, a season its overview and its episodes' overviews, an
   episode itself. A season's `pending_translation_language` is therefore also
-  set while any of its episodes lacks the language, and v2 episode rows carry
+  set while any of its episodes lacks the language, and episode rows carry
   their own `pending_translation_language`, so a client that lists episodes
   inline (a single-season series) can translate that season. Children whose
   source text is already in the target language are skipped.

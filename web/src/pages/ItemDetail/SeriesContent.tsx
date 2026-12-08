@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
+import { episodeSubtitle } from "@/lib/episodeCardLabels";
 import { useLocation, useNavigate } from "react-router";
 import type { ItemDetail } from "@/api/types";
+import { buildFieldFilterHref } from "@/pages/catalogSearchParams";
 import { useStartShuffle } from "@/hooks/queries/shuffles";
 import { useRefreshItemMetadata } from "@/hooks/queries/items";
 import { useSimilarItems } from "@/hooks/queries/recommendations";
@@ -14,11 +16,13 @@ import { useMissingSeasonsRequestable } from "@/hooks/useCanRequest";
 import { RequestSeasonsDialog } from "@/components/RequestSeasonsDialog";
 import CastCarousel from "@/components/CastCarousel";
 import { buildCrewGroups } from "@/components/castCrewGroups";
-import EditMetadataDialog from "@/components/EditMetadataDialog";
+import EpisodeOrderDialog from "@/components/EpisodeOrderDialog";
+import EpisodeOrderSummary from "@/components/EpisodeOrderSummary";
 import MatchItemDialog from "@/components/MatchItemDialog";
 import SplitItemDialog from "@/components/SplitItemDialog";
 import PageBack from "@/components/PageBack";
 import RecommendationGrid from "@/components/RecommendationGrid";
+import ItemCollectionsRow from "@/components/collections/ItemCollectionsRow";
 import DetailHero from "./DetailHero";
 import DetailLayout, { DetailSection } from "./DetailLayout";
 import { useDetailWatchTogether } from "@/pages/watchtogether/DetailWatchTogether";
@@ -40,6 +44,7 @@ import { cn } from "@/lib/utils";
 import { hasMachineTranslation } from "./components/machineTranslation";
 import EpisodesTranslationAction from "./components/EpisodesTranslationAction";
 import { useT } from "@/i18n";
+import { ItemMetadataDialogLoader } from "@/components/admin/libraries/metadata/ItemMetadataDialogLoader";
 
 /** Series lead with their creators; one without Creator credits keeps showing its directors. */
 const SERIES_LEAD_JOBS = ["Creator", "Director"] as const;
@@ -86,6 +91,7 @@ export default function SeriesContent({
   const [editOpen, setEditOpen] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
+  const [orderOpen, setOrderOpen] = useState(false);
   const [requestSeasonsOpen, setRequestSeasonsOpen] = useState(false);
   const tmdbID = Number(item.tmdb_id) || 0;
   const canRequestSeasons = useMissingSeasonsRequestable(Boolean(currentProfile?.id) && tmdbID > 0);
@@ -140,20 +146,29 @@ export default function SeriesContent({
   // The party's default episode is the one the play button starts. The server
   // resolves each season's target with the same rule as the series target, so
   // the season holding it is the one whose own target matches. Its episode
-  // list (shared with the grid on single-season shows) names the episode.
+  // list (shared with the grid on single-season shows) names the episode, or
+  // the multi-episode row that plays it when the list folds it into one.
   const nextUpSeason = item.play_content_id
     ? seasons.find((season) => season.play_content_id === item.play_content_id)
     : undefined;
   const nextUpEpisode = useItemEpisodes(nextUpSeason?.content_id, libraryId).data?.episodes.find(
-    (episode) => episode.content_id === item.play_content_id,
+    (episode) =>
+      episode.content_id === item.play_content_id ||
+      episode.spanned_episodes?.some((part) => part.content_id === item.play_content_id),
   );
   const watchTogether = useDetailWatchTogether({
     item,
     target: nextUpEpisode
       ? {
-          content_id: nextUpEpisode.content_id,
+          content_id: item.play_content_id ?? nextUpEpisode.content_id,
           title: nextUpEpisode.title,
-          subtitle: `S${nextUpEpisode.season_number} E${nextUpEpisode.episode_number}`,
+          subtitle: episodeSubtitle(
+            item.episode_labels,
+            nextUpEpisode.air_date,
+            nextUpEpisode.season_number,
+            nextUpEpisode.episode_number,
+            nextUpEpisode.episode_number_end,
+          ),
           poster_url: item.poster_url,
           poster_thumbhash: item.poster_thumbhash,
         }
@@ -172,6 +187,11 @@ export default function SeriesContent({
             topNav={<PageBack />}
             context={t("web.detail.hero.typeSeries")}
             studioLabel={firstNetwork}
+            studioHref={
+              firstNetwork
+                ? buildFieldFilterHref("network", firstNetwork, { libraryId, mediaType: "series" })
+                : undefined
+            }
             backdropUrl={item.backdrop_url}
             backdropThumbhash={item.backdrop_thumbhash}
             posterUrl={item.poster_url}
@@ -210,6 +230,7 @@ export default function SeriesContent({
                 compactMobile
                 item={item}
                 contentId={item.content_id}
+                reportKind="series"
                 watchTogether={watchTogether.menu}
                 playHref={primaryAction.href}
                 playLabel={primaryAction.label}
@@ -230,6 +251,7 @@ export default function SeriesContent({
                 onEditMetadata={canCurateMetadata ? () => setEditOpen(true) : undefined}
                 onMatchItem={canCurateMetadata ? () => setMatchOpen(true) : undefined}
                 onSplitItem={canCurateMetadata ? () => setSplitOpen(true) : undefined}
+                onArrangeSeries={canCurateMetadata ? () => setOrderOpen(true) : undefined}
                 onRequestSeasons={canRequestSeasons ? () => setRequestSeasonsOpen(true) : undefined}
                 onShuffle={
                   episodeCount > 1
@@ -283,10 +305,19 @@ export default function SeriesContent({
                     isLoading={singleSeasonEpisodesQuery.isLoading}
                     episodeLinkState={singleSeasonEpisodeLinkState}
                     libraryId={libraryId}
+                    episodeLabels={item.episode_labels}
                   />
                 </section>
               ) : (
                 <SeasonCarousel seasons={seasons} libraryId={libraryId} />
+              )}
+              {canCurateMetadata && !seasonsLoading && (
+                <div className="mt-4">
+                  <EpisodeOrderSummary
+                    contentId={item.content_id}
+                    onChange={() => setOrderOpen(true)}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -294,8 +325,8 @@ export default function SeriesContent({
       }
       overlays={
         <>
-          {canCurateMetadata && (
-            <EditMetadataDialog item={item} open={editOpen} onOpenChange={setEditOpen} />
+          {canCurateMetadata && editOpen && (
+            <ItemMetadataDialogLoader item={item} onClose={() => setEditOpen(false)} />
           )}
           {canCurateMetadata && (
             <MatchItemDialog
@@ -304,6 +335,14 @@ export default function SeriesContent({
               open={matchOpen}
               onOpenChange={setMatchOpen}
               onReplaced={followReplacedItem}
+            />
+          )}
+          {canCurateMetadata && (
+            <EpisodeOrderDialog
+              contentId={item.content_id}
+              title={title}
+              open={orderOpen}
+              onOpenChange={setOrderOpen}
             />
           )}
           {canCurateMetadata && (
@@ -328,6 +367,8 @@ export default function SeriesContent({
           <CastCarousel cast={item.cast ?? []} crewGroups={crewGroups} limit={12} prefetchPeople />
         </DetailSection>
       )}
+
+      <ItemCollectionsRow contentId={item.content_id} libraryId={libraryId} />
 
       {similarLoading ? (
         <RecommendationGridSkeleton />

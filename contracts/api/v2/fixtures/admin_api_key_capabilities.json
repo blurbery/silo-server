@@ -1,5 +1,5 @@
 {
-  "revision": "356ede7264f1d74ab65c8df94b0b5a16bf873c392ee55923c1b34a7b26912fad",
+  "revision": "71b99943b8a9564ed553b0b37cb53d10d621f48692b396b8bacb2e09b17bf871",
   "state": "available",
   "allowed": true,
   "available": true,
@@ -52,7 +52,12 @@
     },
     {
       "name": "admin:monitor:read",
-      "description": "Monitor the server read-only: live sessions, playback history, activity stats, accounts, devices, downloads, node and host health, and the catalog listing. Never exposes filesystem paths, node addresses, storage keys, setting values or credentials.",
+      "description": "Monitor the server read-only: live sessions, playback history, activity stats, accounts, devices, downloads, node and host health, the catalog listing, and media requests. Never exposes filesystem paths, node addresses, storage keys, setting values or credentials.",
+      "audience": "admin"
+    },
+    {
+      "name": "admin:catalog:paths",
+      "description": "Read the catalog listing with each file's path on the server, to mirror the library and match its files. Nothing else.",
       "audience": "admin"
     },
     {

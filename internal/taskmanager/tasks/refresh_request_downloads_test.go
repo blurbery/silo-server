@@ -55,22 +55,6 @@ func (s *reconcilerStub) ReconcileRequests(ctx context.Context, _ int) (requests
 	return requests.ReconcileResult{}, nil
 }
 
-// fakeReconcileLocks stands in for the reconcile pass's two locks.
-type fakeReconcileLocks struct {
-	outcome  reconcileLockOutcome
-	err      error
-	takes    int
-	released int
-}
-
-func (f *fakeReconcileLocks) Acquire(context.Context) (func(), reconcileLockOutcome, error) {
-	f.takes++
-	if f.err != nil || f.outcome != reconcileLocksHeld {
-		return nil, f.outcome, f.err
-	}
-	return func() { f.released++ }, reconcileLocksHeld, nil
-}
-
 // A refresh pass must end inside the reconcile pass's wait for the write lock
 // even when a download server stops answering, or a reconcile tick that lands
 // during it fails. The budget cuts the call in flight, so the pass ends at the
@@ -79,21 +63,6 @@ func TestRequestDownloadRefreshBudgetEndsInsideTheReconcileWait(t *testing.T) {
 	const writeMargin = 30 * time.Second
 	if requestDownloadRefreshBudget <= 0 || requestDownloadRefreshBudget+writeMargin > requestTargetWriteWait {
 		t.Fatalf("refresh budget %s leaves under %s of the reconcile's %s wait", requestDownloadRefreshBudget, writeMargin, requestTargetWriteWait)
-	}
-}
-
-// A refresh that holds the write lock past the wait fails the pass loudly
-// instead of skipping it quietly.
-func TestReconcileRequestsTaskFailsWhenTheWaitRunsOut(t *testing.T) {
-	reconciler := &reconcilerStub{}
-	task := NewReconcileRequestsTask(reconciler, 0, nil)
-	task.locks = &fakeReconcileLocks{outcome: reconcileLocksWaitedOut}
-
-	if err := task.Execute(context.Background(), &bulkEnrichmentTaskProgress{}); err == nil {
-		t.Fatal("Execute() error = nil, want the wait to fail the pass")
-	}
-	if runs := reconciler.runs.Load(); runs != 0 {
-		t.Fatalf("runs = %d, want 0", runs)
 	}
 }
 

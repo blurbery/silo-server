@@ -30,7 +30,7 @@ export async function invalidateUserCollectionQueries(
   ]);
 }
 
-export async function invalidateLibraryCollectionQueries(queryClient: QueryClient) {
+async function invalidateLibraryCollectionQueries(queryClient: QueryClient) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: libraryCollectionKeys.all }),
     // After the lists, so a pinned-title read joins an open tab's refetch.
@@ -38,6 +38,8 @@ export async function invalidateLibraryCollectionQueries(queryClient: QueryClien
     // The Collections page's Server collections list, which the grid there
     // reads beside each library's list.
     queryClient.invalidateQueries({ queryKey: collectionKeys.server() }),
+    // The collections rows on title pages.
+    queryClient.invalidateQueries({ queryKey: collectionKeys.onTitles() }),
     queryClient.invalidateQueries({ queryKey: catalogKeys.all }),
     markRowsStale(queryClient),
   ]);

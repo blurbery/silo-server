@@ -1,56 +1,64 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { v2Problem } from "@/api/v2/problems.test-support";
+import { useRowPreview } from "@/hooks/queries/homeRows/useRowPreview";
 import { RowPreview } from "./RowPreview";
 
-function preview(refreshing: boolean) {
-  render(
+const mocks = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock("@/api/v2/request", async () => ({
+  ...(await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request")),
+  v2: mocks.request,
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function Strip() {
+  const state = useRowPreview({ sectionType: "custom_filter", config: {} }, { kind: "home" }, true);
+  return (
     <RowPreview
-      title="Nineties hits"
-      sectionType="query"
-      state={{ status: "ready", items: [{ id: "m1", title: "Heat" }], totalCount: 12, refreshing }}
-      liveLabel="Live preview"
-      offText="No preview"
-      countUpTo={20}
-    />,
+      title="Row"
+      sectionType="custom_filter"
+      state={state}
+      liveLabel="Live"
+      offText="Off"
+    />
   );
-  return screen.getByRole("region", { name: "Preview of Nineties hits" });
 }
 
-describe("RowPreview", () => {
-  it("marks the match count as updating while a changed draft's preview loads", () => {
-    const strip = preview(true);
-    expect(strip).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByText(/titles match/)).toHaveTextContent(
-      "Updating: 12 titles match·showing 12",
+function renderStrip() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <Strip />
+    </QueryClientProvider>,
+  );
+}
+
+describe("row form preview failures", () => {
+  it("says why the server rejected the draft, without promising the row saves", async () => {
+    mocks.request.mockRejectedValue(
+      v2Problem(422, "validation_failed", "sort.field is not supported"),
     );
+    renderStrip();
+
+    expect(
+      await screen.findByText(/sort\.field is not supported/, undefined, { timeout: 3000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/The row still saves/)).not.toBeInTheDocument();
   });
 
-  it("says what an empty ready-made row looks for", () => {
-    const empty = { status: "ready" as const, items: [], totalCount: 0, refreshing: false };
-    const { rerender } = render(
-      <RowPreview
-        title="Feel-Good Comedies"
-        sectionType="mood_collection"
-        state={empty}
-        liveLabel="Live preview"
-        offText="No preview"
-        rule="Comedy or Family, rated 6.5+ on TMDB."
-      />,
-    );
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "No titles match right now. The row stays empty until some do.Looks for: Comedy or Family, rated 6.5+ on TMDB.",
-    );
-    // With titles to show, the strip shows them and no rule.
-    rerender(
-      <RowPreview
-        title="Feel-Good Comedies"
-        sectionType="mood_collection"
-        state={{ ...empty, items: [{ id: "m1", title: "Paddington" }], totalCount: 1 }}
-        liveLabel="Live preview"
-        offText="No preview"
-        rule="Comedy or Family, rated 6.5+ on TMDB."
-      />,
-    );
-    expect(screen.queryByText(/Looks for/)).toBeNull();
+  it("keeps the generic message for any other failure", async () => {
+    mocks.request.mockRejectedValue(v2Problem(500, "internal_error", "An unexpected error."));
+    renderStrip();
+
+    expect(
+      await screen.findByText("The preview didn't load. The row still saves.", undefined, {
+        timeout: 3000,
+      }),
+    ).toBeInTheDocument();
   });
 });

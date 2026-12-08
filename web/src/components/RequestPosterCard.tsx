@@ -262,7 +262,7 @@ function ExternalTitleCard({
         ) : null}
       </div>
       <div className={MEDIA_CARD_CAPTION_CLASS}>
-        <ViewTransitionLink to={href} className={MEDIA_CARD_TITLE_CLASS}>
+        <ViewTransitionLink to={href} dir="auto" className={MEDIA_CARD_TITLE_CLASS}>
           {title}
         </ViewTransitionLink>
         <ViewTransitionLink to={href} className={MEDIA_CARD_META_CLASS}>
@@ -361,7 +361,7 @@ export function WatchlistAction({
       )}
     >
       <Icon
-        className={cn(mediaItemMenuIconClassName("poster"), inWatchlist && "fill-primary/20")}
+        className={cn(mediaItemMenuIconClassName("poster"), inWatchlist && "fill-current/20")}
         aria-hidden
       />
     </button>

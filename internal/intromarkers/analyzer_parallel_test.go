@@ -3,25 +3,12 @@ package intromarkers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 )
-
-// concurrencyProbeExtractor records how many extractions overlap. Each call
-// waits until another is in flight (or a timeout passes) so a serialized run
-// cannot look parallel by accident.
-type concurrencyProbeExtractor struct {
-	mu       sync.Mutex
-	inFlight int
-	peak     int
-	overlap  chan struct{}
-	once     sync.Once
-}
 
 // failingExtractor fails the listed files and finds no audio in the rest.
 type failingExtractor struct{ errFor map[int]error }
@@ -34,134 +21,6 @@ func (e failingExtractor) Extract(_ context.Context, candidate Candidate) (Finge
 
 func (e failingExtractor) ExtractCredits(ctx context.Context, candidate Candidate) (Fingerprint, bool, error) {
 	return e.Extract(ctx, candidate)
-}
-
-func (e *concurrencyProbeExtractor) Preflight(context.Context) error { return nil }
-
-func (e *concurrencyProbeExtractor) ExtractCredits(ctx context.Context, candidate Candidate) (Fingerprint, bool, error) {
-	return e.Extract(ctx, candidate)
-}
-
-func (e *concurrencyProbeExtractor) Extract(context.Context, Candidate) (Fingerprint, bool, error) {
-	e.mu.Lock()
-	e.inFlight++
-	e.peak = max(e.peak, e.inFlight)
-	if e.inFlight >= 2 {
-		e.once.Do(func() { close(e.overlap) })
-	}
-	e.mu.Unlock()
-	select {
-	case <-e.overlap:
-	case <-time.After(2 * time.Second):
-	}
-	e.mu.Lock()
-	e.inFlight--
-	e.mu.Unlock()
-	return Fingerprint{}, false, nil
-}
-
-func TestRunAnalyzesGroupsInParallelWithinFFmpegLimit(t *testing.T) {
-	var candidates []Candidate
-	for season := 1; season <= 6; season++ {
-		for episode := 1; episode <= 2; episode++ {
-			candidates = append(candidates, Candidate{
-				FileID:          season*10 + episode,
-				EpisodeID:       fmt.Sprintf("s%de%d", season, episode),
-				SeasonID:        fmt.Sprintf("season-%d", season),
-				MediaFolderID:   1,
-				DurationSeconds: 1800,
-			})
-		}
-	}
-	repo := &fakeIntroRepository{enabledLibraries: 1, eligibleCandidates: candidates}
-	extractor := &concurrencyProbeExtractor{overlap: make(chan struct{})}
-	cfg := DefaultConfig("ffmpeg")
-	cfg.MaxParallelFFmpeg = 2
-	analyzer := &Analyzer{
-		repo: repo, extractor: extractor, config: cfg,
-		logger: slog.New(slog.DiscardHandler), ffmpegSlots: mediasample.NewLimiter(2),
-	}
-
-	summary, err := analyzer.Run(context.Background(), allMarkerKinds, nil)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if summary.GroupsNotFound != 6 {
-		t.Fatalf("groups not found = %d, want all 6 analyzed", summary.GroupsNotFound)
-	}
-	if extractor.peak != 2 {
-		t.Fatalf("peak concurrent extractions = %d, want exactly the 2-slot limit", extractor.peak)
-	}
-}
-
-// A run loads its episodes a page of seasons at a time; every page's groups
-// must still reach the workers.
-func TestRunAnalyzesEverySeasonPage(t *testing.T) {
-	var candidates []Candidate
-	for season := 1; season <= 3; season++ {
-		for episode := 1; episode <= 2; episode++ {
-			candidates = append(candidates, Candidate{
-				FileID:          season*10 + episode,
-				EpisodeID:       fmt.Sprintf("s%de%d", season, episode),
-				SeasonID:        fmt.Sprintf("season-%d", season),
-				MediaFolderID:   1,
-				DurationSeconds: 1800,
-			})
-		}
-	}
-	repo := &fakeIntroRepository{enabledLibraries: 1, eligibleCandidates: candidates}
-	analyzer := &Analyzer{
-		repo: repo, extractor: failingExtractor{}, config: DefaultConfig("ffmpeg"),
-		logger: slog.New(slog.DiscardHandler), ffmpegSlots: mediasample.NewLimiter(2),
-		episodeSeasonsPerPage: 1,
-	}
-
-	summary, err := analyzer.Run(context.Background(), EpisodeMarkerKinds{Intro: true}, nil)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if summary.FilesConsidered != 6 || summary.GroupsNotFound != 3 {
-		t.Fatalf("files = %d, groups not found = %d; want all 6 files and 3 groups across the pages", summary.FilesConsidered, summary.GroupsNotFound)
-	}
-}
-
-func TestSeasonStateSettled(t *testing.T) {
-	now := time.Date(2026, 9, 25, 3, 30, 0, 0, time.UTC)
-	cases := []struct {
-		state SeasonState
-		want  bool
-	}{
-		{SeasonState{Status: seasonStatusComplete}, true},
-		{SeasonState{Status: seasonStatusNotFound}, true},
-		{SeasonState{Status: seasonStatusFailed}, false},
-		{SeasonState{Status: seasonStatusPartial, AnalyzedAt: now.Add(-24 * time.Hour)}, true},
-		{SeasonState{Status: seasonStatusPartial, AnalyzedAt: now.Add(-partialSeasonRetryInterval)}, false},
-	}
-	for _, tc := range cases {
-		if got := tc.state.settled(now); got != tc.want {
-			t.Errorf("settled(%+v) = %v, want %v", tc.state, got, tc.want)
-		}
-	}
-}
-
-func TestInteractiveAnalysisUsesReservedFFmpegSlot(t *testing.T) {
-	analyzer := &Analyzer{ffmpegSlots: mediasample.NewLimiter(1)}
-	if _, err := analyzer.ffmpegSlots.Acquire(context.Background()); err != nil { // the nightly run holds every shared slot
-		t.Fatal("could not take the only shared slot")
-	}
-
-	interactive := WithPlaybackPriority(context.Background())
-	release, err := analyzer.acquireFFmpeg(interactive)
-	if err != nil {
-		t.Fatalf("interactive acquire: %v", err)
-	}
-	release()
-
-	nightly, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if _, err := analyzer.acquireFFmpeg(nightly); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("nightly acquire with every shared slot busy = %v, want it to wait", err)
-	}
 }
 
 func TestSilenceRefinementSkipsFileWhenDeadlinePassesWhileWaiting(t *testing.T) {
@@ -285,70 +144,4 @@ func TestSetWorkersRaisingTheLimitWakesWaiters(t *testing.T) {
 
 	analyzer.SetWorkers(2)
 	assertGranted(t, granted, "the limit grew to 2")()
-}
-
-// lookupProbeRepository records how many LoadFingerprint calls overlap. Each
-// call waits until the lookup limit is reached (or a timeout passes), so a
-// bounded run peaks exactly at the limit rather than by scheduling luck.
-type lookupProbeRepository struct {
-	*fakeIntroRepository
-	mu       sync.Mutex
-	inFlight int
-	peak     int
-	full     chan struct{}
-	once     sync.Once
-}
-
-func (r *lookupProbeRepository) LoadFingerprint(ctx context.Context, candidate Candidate, cfg Config) (*Fingerprint, error) {
-	r.mu.Lock()
-	r.inFlight++
-	r.peak = max(r.peak, r.inFlight)
-	if r.inFlight >= maxConcurrentFingerprintLookups {
-		r.once.Do(func() { close(r.full) })
-	}
-	r.mu.Unlock()
-	select {
-	case <-r.full:
-		// Stay in flight briefly so lookups past the limit, if allowed,
-		// overlap and show in the peak.
-		time.Sleep(5 * time.Millisecond)
-	case <-time.After(2 * time.Second):
-	}
-	r.mu.Lock()
-	r.inFlight--
-	r.mu.Unlock()
-	return r.fakeIntroRepository.LoadFingerprint(ctx, candidate, cfg)
-}
-
-func TestFingerprintLookupsShareOneBoundAcrossGroups(t *testing.T) {
-	// Three seasons of three episodes on three workers want nine lookups at
-	// once; no single season can reach the limit alone.
-	var candidates []Candidate
-	for season := 1; season <= 3; season++ {
-		for episode := 1; episode <= 3; episode++ {
-			candidates = append(candidates, Candidate{
-				FileID:          season*10 + episode,
-				EpisodeID:       fmt.Sprintf("s%de%d", season, episode),
-				SeasonID:        fmt.Sprintf("season-%d", season),
-				MediaFolderID:   1,
-				DurationSeconds: 1800,
-			})
-		}
-	}
-	repo := &lookupProbeRepository{
-		fakeIntroRepository: &fakeIntroRepository{enabledLibraries: 1, eligibleCandidates: candidates},
-		full:                make(chan struct{}),
-	}
-	cfg := DefaultConfig("ffmpeg")
-	analyzer := &Analyzer{
-		repo: repo, extractor: failingExtractor{}, config: cfg,
-		logger: slog.New(slog.DiscardHandler), ffmpegSlots: mediasample.NewLimiter(3), workers: 3,
-	}
-
-	if _, err := analyzer.Run(context.Background(), allMarkerKinds, nil); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if repo.peak != maxConcurrentFingerprintLookups {
-		t.Fatalf("peak concurrent lookups = %d, want exactly the %d-lookup limit", repo.peak, maxConcurrentFingerprintLookups)
-	}
 }

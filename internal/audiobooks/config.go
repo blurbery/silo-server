@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
-	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/serversettings"
 )
 
+// The token lifetimes are Audiobookshelf 2.38's defaults (TokenManager):
+// clients refresh the access token when it expires.
 const (
 	absJWTSecretKey      = "audiobooks.abs.jwt_secret"
-	absDefaultAccessTTL  = 24 * time.Hour
+	absDefaultAccessTTL  = time.Hour
 	absDefaultRefreshTTL = 30 * 24 * time.Hour
 )
 
@@ -26,7 +28,7 @@ type ABSConfigProvider struct {
 	// JWT secret (a SensitiveSettingKey) rests as ciphertext and is transparently
 	// decrypted here. Typed as the interface so both the raw repo and the
 	// decorator satisfy it.
-	Settings catalog.SettingsStore
+	Settings serversettings.SettingsStore
 
 	// secretCache holds the generated secret so we only hit the DB once per
 	// process lifetime. Protected by mu.

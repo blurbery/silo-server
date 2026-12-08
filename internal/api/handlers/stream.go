@@ -74,12 +74,6 @@ type StreamHandler struct {
 	// PlaybackConfig returns the current playback config; read it through
 	// ffmpegPath(). May be nil (tests).
 	PlaybackConfig func() config.PlaybackConfig
-	// CopySafetyRacer gates and covers a revived progressive remux: it answers
-	// whether this replica already condemns a video stream-copy of the source,
-	// and re-engages the copy-safety race for one whose verdict is still open.
-	// Optional — without it a revived remux is gated on the persisted row alone
-	// and no race is started here.
-	CopySafetyRacer PlaybackCopySafetyRacer
 	// SubtitleCache stores complete embedded subtitle extracts under the transcode
 	// dir so repeat selections skip the whole-file ffmpeg demux. May be nil
 	// (tests / minimal setups) — extraction then always streams uncached.
@@ -139,70 +133,35 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setPlaybackSessionLogContext(r, sessionID)
-	if h.StreamDeny.Denied(r.Context(), sessionID) {
-		writePlaybackSessionEnded(w)
-		return
-	}
 
-	// Look up the session, reconstructing it from the recipe card on a not-found
-	// miss (e.g. after a server restart) so a direct/remux stream resumes instead
-	// of 404-ing. The client re-supplies its position (HTTP Range for direct, the
-	// ?seek= query for remux), so no runtime beyond the Session needs rebuilding.
-	// Without a token (or signing secret) reconstruct is off, collapsing to a
-	// plain GetSession + ownership check.
-	card, claims := verifiedStreamCardFromToken(r.URL.Query().Get(streamTokenParam), sessionID, h.JWTSecret)
-	loadCard := card
-	if _, err := h.sessionMgr.GetSession(sessionID); err == nil {
-		// A live route may have been replanned since this token was issued. Do not
-		// let stale recipe routing override the current session, and do not revive
-		// the stale recipe if the live session disappears during this request.
-		loadCard = nil
-	} else if errors.Is(err, playback.ErrSessionNotFound) {
-		if loadCard == nil {
-			// A header-authenticated session carries no token; its recipe is the
-			// server-side recovery card.
-			var recipeErr error
-			if loadCard, recipeErr = h.storedSessionRecipeV3(r.Context(), sessionID, userID); recipeErr != nil {
-				writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load playback session")
-				return
-			}
-		}
-		if !requireNativeRecipeAPIEgressV3(w, loadCard) {
+	// Fast path for live sessions in memory: check GetSession once and overlap
+	// the Redis deny check with the Postgres media file lookup instead of
+	// running them serially or calling GetSession twice.
+	var (
+		session *playback.Session
+		claims  *streamtoken.Claims
+		file    *models.MediaFile
+		fileErr error
+	)
+	if rawToken := r.URL.Query().Get(streamTokenParam); rawToken != "" && h.JWTSecret != "" {
+		_, claims = verifiedStreamCardFromToken(rawToken, sessionID, h.JWTSecret)
+	}
+	if liveSession, getErr := h.sessionMgr.GetSession(sessionID); getErr == nil {
+		var ok bool
+		session, file, fileErr, ok = h.resolveLiveStreamSession(w, r, liveSession, sessionID, userID)
+		if !ok {
 			return
 		}
 	} else {
-		// Do not turn an inconsistent backend read into authority to reconstruct
-		// from a recipe whose route was never checked against a clean miss.
-		loadCard = nil
-	}
-	session, status, reconstructed := h.TM.LoadOrReconstructSessionDetail(r.Context(), h.sessionMgr.GetSession, sessionID, userID, loadCard)
-	switch status {
-	case playback.SessionMissing:
-		writePlaybackSessionNotFound(w)
-		return
-	case playback.SessionLoadFailed:
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load playback session")
-		return
-	case playback.SessionForbidden:
-		writeError(w, http.StatusForbidden, "forbidden", "Session belongs to another user")
-		return
-	case playback.SessionUnauthorized:
-		// Defensive against invariant drift, not a reachable path: this caller
-		// resolves a non-zero user before loading. Falling through would
-		// dereference the nil session the status carries.
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Authentication required")
-		return
-	}
-	if !requireNativeSessionAPIEgressV3(w, session) {
-		return
-	}
-	if !requireOwningProfile(w, r, session) {
-		return
+		var ok bool
+		session, claims, file, fileErr, ok = h.resolveReconstructedStreamSession(w, r, sessionID, userID, getErr, claims)
+		if !ok {
+			return
+		}
 	}
 
-	file, err := h.fileResolver.GetByID(r.Context(), session.MediaFileID)
-	if err != nil {
-		if isPlaybackFileLookupMissing(err) {
+	if fileErr != nil {
+		if isPlaybackFileLookupMissing(fileErr) {
 			h.abortPlaybackSession(r.Context(), session)
 			writeError(w, http.StatusNotFound, "not_found", "Media file not found")
 			return
@@ -223,22 +182,6 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attachPlaybackSession(r.Context(), session, claims)
-
-	// A reconstructed remux replays a recipe committed before the copy-safety
-	// verdict existed, and no notifier can reach it — see playback_copy_safety.go.
-	// One that the verdict does not condemn re-engages the race here, which is
-	// what gives the single long response below something able to withdraw it.
-	// Starting that race before the abort watcher is registered is safe: a
-	// verdict fast enough to stop the session first leaves WatchTransportStop
-	// with no session to watch, and it reports the stop it missed.
-	if reconstructed && session.PlayMethod == playback.PlayRemux &&
-		videoCopyRevivalRefused(r.Context(), h.CopySafetyRacer, file, sessionID) {
-		// The reconstruct already registered the session; tear it down again so
-		// the refusal leaves no half-live session behind the client's replan.
-		h.abortPlaybackSession(r.Context(), session)
-		writePlaybackSessionNotFound(w)
-		return
-	}
 
 	switch session.PlayMethod {
 	case playback.PlayDirect:
@@ -367,7 +310,7 @@ func (h *StreamHandler) handleSubtitle(w http.ResponseWriter, r *http.Request) {
 	}
 	setPlaybackSessionLogContext(r, sessionID)
 	if h.StreamDeny.Denied(r.Context(), sessionID) {
-		writePlaybackSessionEnded(w)
+		writeDeniedPlaybackSession(w, r, h.PlanStoreV3, sessionID)
 		return
 	}
 
@@ -737,7 +680,7 @@ func (h *StreamHandler) SubtitleFonts(ctx context.Context, in SubtitleFontReques
 		lc.PlaybackSessionID = in.SessionID
 	}
 	if h.StreamDeny.Denied(ctx, in.SessionID) {
-		return nil, apiError(http.StatusGone, playbackSessionEndedErrorCode, "Playback session has ended")
+		return nil, deniedPlaybackSessionError(ctx, h.PlanStoreV3, in.SessionID)
 	}
 	session, claims, err := h.loadSidecarSession(ctx, in.Query.Get(streamTokenParam), in.SessionID, userID)
 	if err != nil {
@@ -780,7 +723,7 @@ func (h *StreamHandler) SubtitleFonts(ctx context.Context, in SubtitleFontReques
 	if !playback.IsASS(file.SubtitleTracks[embeddedIndex].Codec) {
 		return nil, apiError(http.StatusBadRequest, "bad_request", "Subtitle font bundles are only available for ASS/SSA tracks")
 	}
-	fonts, err := playback.ExtractAttachedSubtitleFonts(ctx, file.FilePath, h.ffmpegPath())
+	fonts, err := playback.ExtractAttachedSubtitleFonts(ctx, file.FilePath, h.ffmpegPath(), embeddedIndex, h.SubtitleCache)
 	if err != nil {
 		slog.WarnContext(ctx, "subtitle font extraction failed", "component", "api",
 			"file_id", file.ID, "track", trackIndex, "error", err)
@@ -828,7 +771,7 @@ func (h *StreamHandler) abortPlaybackSession(ctx context.Context, session *playb
 	// An earlier stop that won the row and never finished is finished as
 	// that stop by the playback handler, which has its writers.
 	if claim.owned && !claim.ownEnd(abortStopID(session.ID)) && h.FinishOtherEnd != nil {
-		h.FinishOtherEnd(ctx, claim, session.ID)
+		h.FinishOtherEnd(withEndWatch(ctx, session), claim, session.ID)
 		deleteSessionRecipeV3(ctx, h.SessionRecipeStore, session.ID)
 		return
 	}

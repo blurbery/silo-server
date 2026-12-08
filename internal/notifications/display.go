@@ -94,9 +94,17 @@ func BuildNotificationDisplay(row DeliveryRow) NotificationDisplay {
 			display.Body = "Reason: " + truncateDisplayText(flags.Reason, displayBodyMaxLen)
 		}
 		display.ThreadID = requestThreadID(flags)
+	case DeliveryTypeIssueResolved, DeliveryTypeIssueDismissed, DeliveryTypeIssueReply:
+		display = issueDisplay(row, display)
 	case DeliveryTypeWebhookAutoDisabled:
 		display.Category = "webhook_auto_disabled"
 		display.Title = "A webhook stopped working"
+		display.Body = "Open notification settings to fix it."
+		display.ThreadID = "settings:notifications"
+		display.URL = "/settings/notifications"
+	case DeliveryTypePluginDestinationAutoDisabled:
+		display.Category = "plugin_destination_auto_disabled"
+		display.Title = "A notification destination stopped working"
 		display.Body = "Open notification settings to fix it."
 		display.ThreadID = "settings:notifications"
 		display.URL = "/settings/notifications"

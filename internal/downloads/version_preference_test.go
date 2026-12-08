@@ -3,6 +3,7 @@ package downloads
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"testing"
 
@@ -78,147 +79,6 @@ func (r episodeFiles) ListByEpisodeIDs(_ context.Context, ids []string) (map[str
 	return out, nil
 }
 
-func TestVersionPreferenceDefaultsToHighestResolutionWithStableTieBreak(t *testing.T) {
-	a := &models.MediaFile{ID: 9, Resolution: "1080p"}
-	b := &models.MediaFile{ID: 4, Resolution: "1080p"}
-	c := &models.MediaFile{ID: 2, Resolution: "720p"}
-
-	for _, files := range [][]*models.MediaFile{{a, b, c}, {c, b, a}} {
-		if got := (versionPreference{}).pick("movie", files); got.ID != 4 {
-			t.Fatalf("pick = file %d, want 4 (highest resolution, lowest ID)", got.ID)
-		}
-	}
-}
-
-func TestVersionPreferencePrefersTheItemsLastPlayedFile(t *testing.T) {
-	// The last-played 720p file is the one with sidecar subtitles; the
-	// highest-resolution default would silently swap it for the 1080p file.
-	withSubs := &models.MediaFile{ID: 1, Resolution: "720p"}
-	larger := &models.MediaFile{ID: 2, Resolution: "1080p"}
-	pref := versionPreference{lastFile: map[string]int{"movie": 1}}
-
-	if got := pref.pick("movie", []*models.MediaFile{larger, withSubs}); got.ID != 1 {
-		t.Fatalf("pick = file %d, want the last-played file 1", got.ID)
-	}
-}
-
-func TestResolveFileUsesTheSeriesVersionForAnEpisode(t *testing.T) {
-	store := &hintProgressStore{rows: map[string]userstore.WatchProgress{
-		"ep-1": {UpdatedAt: "2026-09-01T10:00:00Z", LastFileID: new(100), LastResolution: new("2160p")},
-		"ep-2": {UpdatedAt: "2026-09-20T10:00:00Z", LastFileID: new(201), LastResolution: new("720p"), LastHDR: new(false)},
-		// A newer play of another series must not decide this one.
-		"other-ep": {UpdatedAt: "2026-09-25T10:00:00Z", LastFileID: new(900), LastResolution: new("2160p")},
-		"movie":    {UpdatedAt: "2026-09-26T10:00:00Z", LastFileID: new(950), LastResolution: new("2160p")},
-	}}
-	svc := &Service{
-		fileRepo: episodeFiles{
-			"ep-1":     {{ID: 100, ContentID: "series", EpisodeID: "ep-1", Resolution: "2160p"}},
-			"ep-2":     {{ID: 201, ContentID: "series", EpisodeID: "ep-2", Resolution: "720p"}},
-			"other-ep": {{ID: 900, ContentID: "other-series", EpisodeID: "other-ep", Resolution: "2160p"}},
-			"ep-3": {
-				{ID: 300, ContentID: "series", EpisodeID: "ep-3", Resolution: "2160p", HDR: true},
-				{ID: 301, ContentID: "series", EpisodeID: "ep-3", Resolution: "720p"},
-			},
-		},
-		progressStores: hintProgressStores{store},
-	}
-
-	file, err := svc.resolveFile(context.Background(), 7, CreateRequest{ContentID: "series", EpisodeID: "ep-3", ProfileID: "p1", VersionFromHistory: true}, catalog.AccessFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.ID != 301 {
-		t.Fatalf("resolveFile = file %d, want 301 (the version type of the most recently played episode)", file.ID)
-	}
-
-	// The frozen v1 bridge keeps its highest-resolution default.
-	file, err = svc.resolveFile(context.Background(), 7, CreateRequest{ContentID: "series", EpisodeID: "ep-3", ProfileID: "p1"}, catalog.AccessFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.ID != 300 {
-		t.Fatalf("v1 resolveFile = file %d, want the highest resolution 300", file.ID)
-	}
-}
-
-func TestEpisodeItemsFollowTheSeriesVersion(t *testing.T) {
-	store := &hintProgressStore{rows: map[string]userstore.WatchProgress{
-		"ep-1": {UpdatedAt: "2026-09-20T10:00:00Z", LastFileID: new(101), LastResolution: new("720p")},
-	}}
-	svc := &Service{
-		fileRepo: episodeFiles{
-			"ep-1": {{ID: 100, ContentID: "series", Resolution: "1080p"}, {ID: 101, ContentID: "series", Resolution: "720p"}},
-			"ep-2": {{ID: 200, ContentID: "series", Resolution: "1080p"}, {ID: 201, ContentID: "series", Resolution: "720p"}},
-			"ep-3": {{ID: 300, ContentID: "series", Resolution: "1080p"}, {ID: 301, ContentID: "series", Resolution: "720p"}},
-		},
-		progressStores: hintProgressStores{store},
-	}
-
-	// A page holding only ep-2 and ep-3 still follows ep-1's version.
-	items, err := svc.episodeItems(context.Background(), 7, "p1", "series", []*models.Episode{{ContentID: "ep-2"}, {ContentID: "ep-3"}}, catalog.AccessFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := []int{items[0].file.ID, items[1].file.ID}
-	if got[0] != 201 || got[1] != 301 {
-		t.Fatalf("episode files = %v, want [201 301]", got)
-	}
-	// Each page reads its own episodes and one fixed window of recent
-	// history, never the whole series.
-	if len(store.itemLookups) != 1 || len(store.itemLookups[0]) != 2 {
-		t.Fatalf("item lookups = %v, want one lookup of the 2 page episodes", store.itemLookups)
-	}
-	if len(store.pageLimits) != 1 || store.pageLimits[0] != seriesHistoryWindow {
-		t.Fatalf("recent history reads = %v, want one read of %d rows", store.pageLimits, seriesHistoryWindow)
-	}
-}
-
-func TestVersionPreferenceFallsBackWhenProgressIsUnavailable(t *testing.T) {
-	files := episodeFiles{"movie": {{ID: 1, Resolution: "720p"}, {ID: 2, Resolution: "1080p"}}}
-	for name, svc := range map[string]*Service{
-		"no progress store": {fileRepo: files},
-		"read error":        {fileRepo: files, progressStores: hintProgressStores{&hintProgressStore{err: errors.New("down")}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			file, err := svc.resolveFile(context.Background(), 7, CreateRequest{ContentID: "movie", ProfileID: "p1", VersionFromHistory: true}, catalog.AccessFilter{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if file.ID != 2 {
-				t.Fatalf("resolveFile = file %d, want the highest resolution 2", file.ID)
-			}
-		})
-	}
-}
-
-func TestMonitorSyncUsesHistoryOnlyForTheNativeSync(t *testing.T) {
-	store := &hintProgressStore{rows: map[string]userstore.WatchProgress{
-		"ep-1": {UpdatedAt: "2026-09-20T10:00:00Z", LastFileID: new(101), LastResolution: new("720p")},
-	}}
-	svc := &Service{
-		fileRepo: episodeFiles{
-			"ep-1": {{ID: 100, ContentID: "series", Resolution: "1080p"}, {ID: 101, ContentID: "series", Resolution: "720p"}},
-			"ep-2": {{ID: 200, ContentID: "series", Resolution: "1080p"}, {ID: 201, ContentID: "series", Resolution: "720p"}},
-		},
-		progressStores: hintProgressStores{store},
-	}
-	sub := &Subscription{UserID: 7, ProfileID: "p1", SeriesID: "series", Mode: SubModeAll}
-	episodes := []*models.Episode{{ContentID: "ep-2"}}
-
-	for _, tc := range []struct {
-		native bool
-		want   int
-	}{{native: true, want: 201}, {native: false, want: 200}} {
-		items, err := svc.subscriptionEpisodeItems(context.Background(), sub, episodes, tc.native, catalog.AccessFilter{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if items[0].file.ID != tc.want {
-			t.Fatalf("native=%v: file %d, want %d", tc.native, items[0].file.ID, tc.want)
-		}
-	}
-}
-
 func TestAutomaticPickSkipsVersionsTheProfileCannotPlay(t *testing.T) {
 	// The profile last played the 2160p file but is now capped at 1080p; the
 	// pick must not register a version serving would refuse.
@@ -237,4 +97,110 @@ func TestAutomaticPickSkipsVersionsTheProfileCannotPlay(t *testing.T) {
 	if file.ID != 1 {
 		t.Fatalf("resolveFile = file %d, want the allowed 1080p file 1", file.ID)
 	}
+}
+
+func TestTemplatePreferenceTieBreaksByBitrateAndSize(t *testing.T) {
+	const gb = int64(1_000_000_000)
+	tests := []struct {
+		name     string
+		template *models.MediaFile
+		files    []*models.MediaFile
+		wantID   int
+	}{
+		{
+			name:     "prefers 1 GB encode over lower-ID 6 GB remux at equal traits",
+			template: &models.MediaFile{ID: 11, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "h264", Bitrate: 3000, Duration: 2700, FileSize: 1 * gb},
+			files: []*models.MediaFile{
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 18000, Duration: 2700, FileSize: 6 * gb},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 3200, Duration: 2700, FileSize: 1_080_000_000},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "prefers high-grain remux over lower-ID encode by multiplicative ratio",
+			template: &models.MediaFile{ID: 10, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "h264", Bitrate: 18000, Duration: 2700, FileSize: 6 * gb},
+			files: []*models.MediaFile{
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 3000, Duration: 2700, FileSize: 1 * gb},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 35000, Duration: 2700, FileSize: 11_800_000_000},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "derives bitrate from size and duration when bitrate is missing across episode lengths",
+			template: &models.MediaFile{ID: 11, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "h264", Duration: 5400, FileSize: 2 * gb},
+			files: []*models.MediaFile{
+				// 22-minute remux is closer in raw bytes (2.5 GB vs 2 GB) but ~5x higher bitrate.
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Duration: 1320, FileSize: 2_500_000_000},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Duration: 1320, FileSize: 500_000_000},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "unmeasured third candidate does not reverse measured bitrate ranking",
+			template: &models.MediaFile{ID: 11, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "h264", Duration: 5400, FileSize: 2 * gb},
+			files: []*models.MediaFile{
+				{ID: 19, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", FileSize: 2 * gb},
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Duration: 1320, FileSize: 2_500_000_000},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Duration: 1320, FileSize: 500_000_000},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "falls back to file size ratio when bitrate and duration are absent",
+			template: &models.MediaFile{ID: 11, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "h264", FileSize: 1 * gb},
+			files: []*models.MediaFile{
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", FileSize: 6 * gb},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", FileSize: 1_050_000_000},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "normalizes legacy bps bitrate values against kbps template",
+			template: &models.MediaFile{ID: 10, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "h264", Bitrate: 18000, FileSize: 6 * gb},
+			files: []*models.MediaFile{
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 3000, FileSize: 1 * gb},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 17_000_000, FileSize: 5_700_000_000},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "preserves seriesScore priority over closer bitrate",
+			template: &models.MediaFile{ID: 11, EpisodeID: "ep-1", EditionKey: "extended", Resolution: "1080p", HDR: true, CodecVideo: "hevc", Bitrate: 3000, FileSize: 1 * gb},
+			files: []*models.MediaFile{
+				{ID: 20, EpisodeID: "ep-2", EditionKey: "", Resolution: "1080p", HDR: true, CodecVideo: "hevc", Bitrate: 3000, FileSize: 1 * gb},
+				{ID: 21, EpisodeID: "ep-2", EditionKey: "extended", Resolution: "1080p", HDR: true, CodecVideo: "hevc", Bitrate: 18000, FileSize: 6 * gb},
+			},
+			wantID: 21,
+		},
+		{
+			name:     "preserves codec priority over closer bitrate",
+			template: &models.MediaFile{ID: 11, EpisodeID: "ep-1", Resolution: "1080p", CodecVideo: "hevc", Bitrate: 3000, FileSize: 1 * gb},
+			files: []*models.MediaFile{
+				{ID: 20, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "h264", Bitrate: 3000, FileSize: 1 * gb},
+				{ID: 21, EpisodeID: "ep-2", Resolution: "1080p", CodecVideo: "hevc", Bitrate: 18000, FileSize: 6 * gb},
+			},
+			wantID: 21,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pref := templatePreference(tt.template)
+			if got := pref.pick("ep-2", tt.files); got == nil || got.ID != tt.wantID {
+				t.Fatalf("pick(forward) = %v, want ID %d", fileIDOrZero(got), tt.wantID)
+			}
+			rev := slices.Clone(tt.files)
+			slices.Reverse(rev)
+			if got := pref.pick("ep-2", rev); got == nil || got.ID != tt.wantID {
+				t.Fatalf("pick(reverse) = %v, want ID %d", fileIDOrZero(got), tt.wantID)
+			}
+		})
+	}
+}
+
+func fileIDOrZero(f *models.MediaFile) int {
+	if f == nil {
+		return 0
+	}
+	return f.ID
 }

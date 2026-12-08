@@ -110,14 +110,12 @@ func TestDebounceScansReplacementAtSamePath(t *testing.T) {
 		state string // "" removes the file
 		scan  bool
 	}{
-		{name: "import", state: "file:100:1:10", scan: true},
-		{name: "duplicate import", state: "file:100:1:10", scan: false},
-		{name: "replacement with new size and mtime", state: "file:200:2:11", scan: true},
-		{name: "rewrite with new mtime only", state: "file:200:3:11", scan: true},
-		{name: "replacement with same size and mtime", state: "file:200:3:12", scan: true},
-		{name: "duplicate of the replacement", state: "file:200:3:12", scan: false},
+		{name: "import", state: "file:100:1", scan: true},
+		{name: "duplicate import", state: "file:100:1", scan: false},
+		{name: "replacement with new size and mtime", state: "file:200:2", scan: true},
+		{name: "rewrite with new mtime only", state: "file:200:3", scan: true},
 		{name: "delete", state: "", scan: true},
-		{name: "re-import of the original file", state: "file:100:1:10", scan: true},
+		{name: "re-import of the original file", state: "file:100:1", scan: true},
 	}
 	for _, step := range steps {
 		if step.state == "" {
@@ -258,53 +256,6 @@ func TestDebounceReleasesStateClaimWhenEnqueueFails(t *testing.T) {
 	}
 }
 
-func TestObservePathState(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "movie.mkv")
-
-	if state, ok := observePathState(path); !ok || state != stateAbsent {
-		t.Fatalf("missing file = (%q, %v), want (%q, true)", state, ok, stateAbsent)
-	}
-
-	if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mtime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	first, ok := observePathState(path)
-	if !ok || first == stateAbsent {
-		t.Fatalf("existing file = (%q, %v), want a file state", first, ok)
-	}
-	if again, _ := observePathState(path); again != first {
-		t.Fatalf("unchanged file state %q != %q", again, first)
-	}
-
-	if err := os.WriteFile(path, []byte("abcdef"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	resized, _ := observePathState(path)
-	if resized == first {
-		t.Fatalf("size change kept state %q", resized)
-	}
-
-	later := mtime.Add(time.Second)
-	if err := os.Chtimes(path, later, later); err != nil {
-		t.Fatal(err)
-	}
-	if touched, _ := observePathState(path); touched == resized {
-		t.Fatalf("mtime change kept state %q", touched)
-	}
-
-	if state, ok := observePathState(dir); ok {
-		t.Fatalf("directory = (%q, true), want never debounced", state)
-	}
-}
-
 func TestObservePathStateReplacementWithSameSizeAndMtime(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "movie.mkv")
@@ -320,18 +271,15 @@ func TestObservePathStateReplacementWithSameSizeAndMtime(t *testing.T) {
 	}
 
 	writeAt(path, "abc")
-	if info, err := os.Stat(path); err != nil {
-		t.Fatal(err)
-	} else if fileIdentity(info) == "" {
-		t.Skip("no file identity on this platform; the state is size and mtime only")
-	}
 	original, ok := observePathState(path)
 	if !ok || original == stateAbsent {
 		t.Fatalf("existing file = (%q, %v), want a file state", original, ok)
 	}
 
 	// An importer writes the new file beside the old one and renames it into
-	// place: same path, same size, same modification time, different file.
+	// place: same path, same size, same modification time, different file. The
+	// scan a report queues decides change by size and modification time, so
+	// this reads as the same state.
 	tmp := filepath.Join(dir, "movie.mkv.partial")
 	writeAt(tmp, "xyz")
 	if err := os.Rename(tmp, path); err != nil {
@@ -341,8 +289,8 @@ func TestObservePathStateReplacementWithSameSizeAndMtime(t *testing.T) {
 	if !ok {
 		t.Fatalf("replaced file = (%q, false), want debounceable", replaced)
 	}
-	if replaced == original {
-		t.Fatalf("replacement kept state %q", replaced)
+	if replaced != original {
+		t.Fatalf("same-size, same-mtime replacement state = %q, want the original state %q", replaced, original)
 	}
 	if again, _ := observePathState(path); again != replaced {
 		t.Fatalf("unchanged replacement state %q != %q", again, replaced)

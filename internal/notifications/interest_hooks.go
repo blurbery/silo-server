@@ -75,6 +75,15 @@ func (s *interestTrackingStore) ManualCollectionsHolding(ctx context.Context, cr
 	return reader.ManualCollectionsHolding(ctx, creatorProfileID, mediaItemID)
 }
 
+// CollectionsHolding preserves the title page's "Also in" membership read.
+func (s *interestTrackingStore) CollectionsHolding(ctx context.Context, mediaItemID string) ([]string, error) {
+	reader, ok := s.UserStore.(userstore.CollectionMembershipReader)
+	if !ok {
+		return nil, errors.New("collection membership reads are not supported")
+	}
+	return reader.CollectionsHolding(ctx, mediaItemID)
+}
+
 func (p *interestTrackingProvider) ForUser(ctx context.Context, userID int) (userstore.UserStore, error) {
 	store, err := p.inner.ForUser(ctx, userID)
 	if err != nil || store == nil {
@@ -228,6 +237,9 @@ var _ userstore.WatchedBatchWriter = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.VisibleHistoryAdder = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.HistoryVisibilityStore = (*interestTrackingStoreWithDevices)(nil)
 var _ userstore.ItemUserFlagStore = (*interestTrackingStore)(nil)
+var _ userstore.CollectionItemsAppender = (*interestTrackingStore)(nil)
+var _ userstore.CollectionSortPreferenceLister = (*interestTrackingStore)(nil)
+var _ userstore.AudioPreferenceBatchReader = (*interestTrackingStore)(nil)
 var _ userstore.SeriesEpisodeRollupStore = (*interestTrackingStoreWithRollup)(nil)
 var _ userstore.SeriesEpisodeRollupStore = (*interestTrackingStoreWithDevicesAndRollup)(nil)
 var _ userstore.DeviceRegistry = (*interestTrackingStoreWithDevicesAndRollup)(nil)
@@ -251,6 +263,26 @@ func (s *interestTrackingStore) WithPreferenceSettingsTransaction(
 		return fmt.Errorf("wrapped user store does not support atomic preference settings synchronization")
 	}
 	return transactioner.WithPreferenceSettingsTransaction(ctx, fn)
+}
+
+// AppendCollectionItems preserves the wrapped store's batch collection add.
+// Collection membership does not affect notification interests.
+func (s *interestTrackingStore) AppendCollectionItems(ctx context.Context, collectionID string, mediaItemIDs []string) ([]string, error) {
+	appender, ok := s.UserStore.(userstore.CollectionItemsAppender)
+	if !ok {
+		return nil, errors.New("wrapped user store does not support adding several collection items at once")
+	}
+	return appender.AppendCollectionItems(ctx, collectionID, mediaItemIDs)
+}
+
+// ListCollectionSortPreferences preserves the wrapped store's sort
+// preference list.
+func (s *interestTrackingStore) ListCollectionSortPreferences(ctx context.Context, profileID string) ([]userstore.CollectionSortPreference, error) {
+	lister, ok := s.UserStore.(userstore.CollectionSortPreferenceLister)
+	if !ok {
+		return nil, errors.New("wrapped user store does not list collection sort preferences")
+	}
+	return lister.ListCollectionSortPreferences(ctx, profileID)
 }
 
 // CompareAndSetSettingValue preserves the semantic-document CAS capability of
@@ -326,7 +358,7 @@ func (s *interestTrackingStore) currentProgressState(ctx context.Context, profil
 }
 
 func progressStateFromValues(position, duration float64, thresholds userstore.ProgressThresholds) progressState {
-	completed := duration > 0 && position/duration > userstore.WatchedFraction(thresholds.WatchedPct)
+	completed := thresholds.Watched(position, duration)
 	return progressState{
 		exists:     true,
 		inProgress: !completed && position > 0,
@@ -406,6 +438,33 @@ func (s *interestTrackingStore) UpdateProgress(ctx context.Context, profileID, m
 		s.queueOnTransition(profileID, mediaItemID, before, progressStateFromValues(position, duration, thresholds), time.Now())
 	}
 	return err
+}
+
+var _ userstore.SequencedPlaybackProgressWriter = (*interestTrackingStore)(nil)
+
+func (s *interestTrackingStore) WriteSequencedPlaybackProgress(
+	ctx context.Context, sessionID string, sequence int64, profileID, mediaItemID string,
+	position, duration float64, thresholds userstore.ProgressThresholds, hints userstore.VersionHints,
+) (written, completed bool, err error) {
+	before := s.currentProgressState(ctx, profileID, mediaItemID)
+	written, completed, err = userstore.WritePlaybackProgress(ctx, s.UserStore, sessionID, sequence, profileID, mediaItemID, position, duration, thresholds, hints)
+	if written {
+		s.queueOnTransition(profileID, mediaItemID, before, progressStateFromValues(position, duration, thresholds), time.Now())
+	}
+	return written, completed, err
+}
+
+var _ userstore.PlaybackStopWriter = (*interestTrackingStore)(nil)
+
+func (s *interestTrackingStore) CommitPlaybackStop(ctx context.Context, stop userstore.PlaybackStopWrite) ([]userstore.WatchHistoryEntry, bool, error) {
+	spanned, alreadyRecorded, err := userstore.CommitPlaybackStop(ctx, s.UserStore, stop)
+	if err == nil && !alreadyRecorded {
+		s.updater.QueueItemMutation(s.userID, stop.Entry.ProfileID, stop.Entry.MediaItemID)
+		if stop.Entry.Completed {
+			s.queueItemMutations(stop.Entry.ProfileID, spanned)
+		}
+	}
+	return spanned, alreadyRecorded, err
 }
 
 func (s *interestTrackingStore) SetProgress(ctx context.Context, profileID, mediaItemID string, position, duration float64, thresholds userstore.ProgressThresholds) error {
@@ -631,6 +690,16 @@ func (s *interestTrackingStore) ItemUserFlags(ctx context.Context, profileID str
 	return reader.ItemUserFlags(ctx, profileID, mediaItemIDs, playedIDs)
 }
 
+// ListAudioPreferences forwards the batched audio preference read, reporting
+// false when the backing store has none so callers read each preference.
+func (s *interestTrackingStore) ListAudioPreferences(ctx context.Context, profileID string, seriesIDs []string) (map[string]*userstore.AudioPreference, bool, error) {
+	reader, ok := s.UserStore.(userstore.AudioPreferenceBatchReader)
+	if !ok {
+		return nil, false, nil
+	}
+	return reader.ListAudioPreferences(ctx, profileID, seriesIDs)
+}
+
 func (s *interestTrackingStore) DeleteHistoryBySource(ctx context.Context, profileID string, mediaItemIDs []string, source userstore.WatchHistorySource) error {
 	err := s.UserStore.DeleteHistoryBySource(ctx, profileID, mediaItemIDs, source)
 	if err == nil {
@@ -742,12 +811,12 @@ func (p *interestTrackingProvider) StoresAccountsIn(pool *pgxpool.Pool) bool {
 	return ok && provider.StoresAccountsIn(pool)
 }
 
-func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
+func (s *interestTrackingStore) ListAdminSettingValuesPage(ctx context.Context, filter userstore.AdminSettingValueFilter, after userstore.SettingIdentity, limit int) ([]userstore.SettingValue, bool, error) {
 	pager, ok := s.UserStore.(userstore.AdminSettingValuePager)
 	if !ok {
 		return nil, false, fmt.Errorf("administrator setting pagination is unsupported")
 	}
-	return pager.ListAdminSettingValuesPage(ctx, after, limit)
+	return pager.ListAdminSettingValuesPage(ctx, filter, after, limit)
 }
 
 func preserveSupersededProgress(wrapped, inner userstore.UserStore) userstore.UserStore {

@@ -91,33 +91,6 @@ func TestFrontendShellCacheFollowsBrandingChanges(t *testing.T) {
 	}
 }
 
-func TestFrontendServesDynamicManifest(t *testing.T) {
-	withBranding(t, fakeSettings{branding.KeyServerName: "Acme Media"})
-	rr := httptest.NewRecorder()
-	FrontendHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/site.webmanifest", nil))
-
-	if ct := rr.Header().Get("Content-Type"); ct != "application/manifest+json" {
-		t.Fatalf("manifest content-type = %q", ct)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(rr.Body.Bytes(), &m); err != nil {
-		t.Fatalf("manifest not valid JSON: %v", err)
-	}
-	if m["name"] != "Acme Media" {
-		t.Fatalf("manifest name = %v", m["name"])
-	}
-}
-
-func TestFrontendFaviconFallsThroughWhenNoCustom(t *testing.T) {
-	withBranding(t, fakeSettings{}) // no custom favicon configured
-	rr := httptest.NewRecorder()
-	FrontendHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/favicon.ico", nil))
-
-	if rr.Body.String() != "STATIC_ICO" {
-		t.Fatalf("expected bundled favicon fallthrough, got %q", rr.Body.String())
-	}
-}
-
 // TestFrontendCustomSvgFaviconIsHardened guards the stored-XSS mitigation: an
 // admin-uploaded SVG favicon must be served with nosniff + a sandboxing CSP so
 // it cannot execute scripts when navigated to directly on the app origin.

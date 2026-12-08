@@ -193,7 +193,9 @@ type PlaybackProbeEnsurer struct {
 	ffmpegPath  string
 	livePaths   atomic.Pointer[probeBinaries]
 	timeout     time.Duration
-	// probeFile is the ffprobe entry point; nil means probeFileStreamsOnly.
+	// probeFile is the ffprobe entry point; nil means ProbeAudioFile for an
+	// audio file and probeFileStreamsOnly otherwise, or their marked variants
+	// for a row marked damaged (markedProbeLimits).
 	// Tests substitute it to drive the coalescing behavior deterministically.
 	probeFile func(context.Context, string, string) (*ProbeData, error)
 	// probeRepair collapses concurrent repairs of the same source revision so a
@@ -323,9 +325,9 @@ func (e *PlaybackProbeEnsurer) EnsureProbeOnly(ctx context.Context, file *models
 //
 // An unknown verdict is left unknown: VideoTrack.MultiplePPS stays nil and
 // VideoCopyUnsafe stays false, which the planner reads as "stream copy is
-// allowed". That is the optimistic half of the race — the caller is expected to
-// kick off ScanCopySafety asynchronously and switch live sessions off the copy
-// route if the scan comes back multi-PPS.
+// allowed". The caller is expected to kick off ScanCopySafety asynchronously so
+// the verdict reaches the row the download policy and the planner's strict web
+// decoder check read.
 func (e *PlaybackProbeEnsurer) EnsureCopySafetyCached(ctx context.Context, file *models.MediaFile) (*models.MediaFile, error) {
 	current, err := e.ensureProbeRepair(ctx, file)
 	if err != nil || current == nil || e == nil {
@@ -378,10 +380,8 @@ func (e *PlaybackProbeEnsurer) ScanCopySafety(ctx context.Context, file *models.
 //
 // It exists because "unknown" and "known but unpersisted" are different states
 // that the media_files row cannot tell apart. A verdict whose write failed is
-// authoritative on this replica and invisible everywhere else, so the paths
-// that gate a revived stream-copy — and the race that withdraws one — have to
-// be able to ask this process what it already knows rather than only asking the
-// row.
+// authoritative on this replica and invisible everywhere else, so the race
+// calls this to land that write on the row the replans read.
 func (e *PlaybackProbeEnsurer) KnownCopySafetyVerdict(ctx context.Context, file *models.MediaFile) (bool, bool) {
 	if e == nil || file == nil {
 		return false, false
@@ -484,7 +484,17 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
 		}
 		probeFile := e.probeFile
 		if probeFile == nil {
-			probeFile = probeFileStreamsOnly
+			marked := current.ProbeFailedAt != nil
+			switch audio := models.IsAudioBaseType(current.BaseType); {
+			case audio && marked:
+				probeFile = probeMarkedAudioFile
+			case audio:
+				probeFile = ProbeAudioFile
+			case marked:
+				probeFile = probeMarkedFileStreamsOnly
+			default:
+				probeFile = probeFileStreamsOnly
+			}
 		}
 		probe, err := probeFile(probeCtx, ffprobePath, current.FilePath)
 		if err != nil && IsProbeRejection(probeCtx, current.FilePath, err) {
@@ -497,7 +507,11 @@ func (e *PlaybackProbeEnsurer) ensureCriticalProbe(ctx context.Context, file *mo
 		applyProbeData(&updated, probe, "local")
 		carryCheckedHDR10Plus(current.VideoTracks, updated.VideoTracks)
 		carryUnprobedChapters(current.Chapters, &updated)
-		return e.fileRepo.Upsert(probeCtx, updated)
+		// The probe may have used all of probeCtx, its end read included;
+		// the write it earned gets its own deadline.
+		writeCtx, cancelWrite := context.WithTimeout(sharedCtx, lookupTimeout)
+		defer cancelWrite()
+		return e.fileRepo.Upsert(writeCtx, updated)
 	})
 	select {
 	case <-ctx.Done():
@@ -811,7 +825,7 @@ func reprobeMayScanPackets(file *models.MediaFile) bool {
 		return false
 	}
 	return file.Duration <= 0 ||
-		videoDurationImplausible(float64(file.Duration), file.FileSize, true)
+		models.VideoDurationImplausible(float64(file.Duration), file.FileSize, true)
 }
 
 // legacyProbeDurationFixTime marks the revision of the duration-validity rule
@@ -835,7 +849,7 @@ func needsLegacyDurationRepair(file *models.MediaFile) bool {
 }
 
 func legacyDurationRepairNeeded(duration int, sizeBytes int64, hasVideo bool, probeUpdatedAt *time.Time) bool {
-	if !videoDurationImplausible(float64(duration), sizeBytes, hasVideo) {
+	if !models.VideoDurationImplausible(float64(duration), sizeBytes, hasVideo) {
 		return false
 	}
 	return probeUpdatedAt == nil || probeUpdatedAt.Before(legacyProbeDurationFixTime)
