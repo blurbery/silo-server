@@ -2469,6 +2469,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/admin/insights/problems": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read closed playback sessions that failed to start, ended before a picture or buffered heavily, and the starts the server refused, grouped by client, platform, device, play method or adaptation reason. */
+    get: operations["getAdminInsightsProblems"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/admin/insights/titles": {
     parameters: {
       query?: never;
@@ -3804,6 +3821,41 @@ export interface paths {
     put?: never;
     post?: never;
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/admin/node-pairings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Start adding a Mac as a transcode node. Returns a one-time pairing: a Terminal command and the same pairing as one line for the Silo Node app, both shown only here. The Mac redeems it within an hour for a node, created disabled and reading media through the API servers; the server then checks the Mac's address, reads its capabilities, and enables it once they show VideoToolbox. Watch the result with getAdminNodePairing. */
+    post: operations["createAdminNodePairing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/admin/node-pairings/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read a pairing's state, for the Mac choice of Add Transcode Node: whether the Mac redeemed it, and whether the server reached the Mac and enabled its node. */
+    get: operations["getAdminNodePairing"];
+    put?: never;
+    post?: never;
+    /** Close an unconfirmed pairing so its command and pairing text stop working, and delete the disabled node it already created. A confirmed pairing is left as it is; remove its node in Admin like any node. */
+    delete: operations["revokeAdminNodePairing"];
     options?: never;
     head?: never;
     patch?: never;
@@ -6499,7 +6551,7 @@ export interface paths {
     post?: never;
     /**
      * Manage login accounts and their household configuration.
-     * @description Deleting the last usable break-glass admin while local password sign-in is off (auth.local_password_login) is 409 break_glass_required.
+     * @description Deleting the last usable break-glass admin while local password sign-in is off (auth.local_password_login) is 409 break_glass_required. On a server with an avatar store, the delete first takes the account's avatar lock: while an avatar write on the account holds it for 30 seconds, the account is not deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. Deleting the account also removes its uploaded avatar files, on a best-effort basis.
      */
     delete: operations["deleteAdminUser"];
     options?: never;
@@ -6765,14 +6817,14 @@ export interface paths {
     post?: never;
     /**
      * Delete one profile of an account.
-     * @description Removes the profile and its per-profile data, as deleteProfile does. The primary profile cannot be deleted (409 conflict); delete the account instead. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
+     * @description Removes the profile and its per-profile data, as deleteProfile does. The primary profile cannot be deleted (409 conflict); delete the account instead. The delete takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, nothing is deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
      */
     delete: operations["deleteAdminUserProfile"];
     options?: never;
     head?: never;
     /**
      * Update one profile of an account; omitted members are unchanged.
-     * @description Takes the updateProfile body, every member included. "pin": null removes the profile's PIN and a new value replaces it; either ends the profile tokens issued for the old PIN and clears its wrong-attempt lockout. A name another profile on the account uses is 409 conflict. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
+     * @description Takes the updateProfile body, every member included. "pin": null removes the profile's PIN and a new value replaces it; either ends the profile tokens issued for the old PIN and clears its wrong-attempt lockout. A name another profile on the account uses is 409 conflict. Only an update that changes avatar takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, the update changes nothing and answers 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise): a primary profile's PIN guards that account's admin access.
      */
     patch: operations["updateAdminUserProfile"];
     trace?: never;
@@ -6939,13 +6991,13 @@ export interface paths {
     get?: never;
     /**
      * Replace one profile's avatar with an uploaded image.
-     * @description Takes the uploadProfileAvatar multipart form (part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB) and answers the profile, as uploadProfileAvatar does for the signed-in account. An unsupported or unreadable image is 422 validation_failed at body.avatar, a larger file 413, and a server with no avatar store 503. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
+     * @description Takes the uploadProfileAvatar multipart form (part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB) and answers the profile, as uploadProfileAvatar does for the signed-in account. An unsupported or unreadable image is 422 validation_failed at body.avatar, a larger file 413, and a server with no avatar store 503 dependency_unavailable. The upload takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, the avatar is not changed and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. 404 not_found when the profile does not belong to the account, and for an upload that waited behind the deletion of the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
      */
     put: operations["uploadAdminUserProfileAvatar"];
     post?: never;
     /**
      * Remove one profile's uploaded avatar.
-     * @description Removes the profile's uploaded avatar, as deleteProfileAvatar does for the signed-in account; a preset avatar is left as is, and a profile with no upload is unchanged. Not retried automatically: a delayed retry would remove an avatar uploaded after the first success. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
+     * @description Removes the profile's uploaded avatar, as deleteProfileAvatar does for the signed-in account; a preset avatar is left as is, and a profile with no upload is unchanged. Not retried automatically: a delayed retry would remove an avatar uploaded after the first success. It takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, nothing changes and the answer is 503 dependency_unavailable with Retry-After: 30. Nothing changed, so a retry removes whatever upload is current when it runs, including one made after the 503. 404 not_found when the profile does not belong to the account. Only the server Owner may change the Owner's or another admin account's profiles (403 permission_denied otherwise).
      */
     delete: operations["deleteAdminUserProfileAvatar"];
     options?: never;
@@ -11670,6 +11722,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/node-pairings/{id}/binary": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Download the macOS node binary a pairing names, until the pairing expires or is revoked, when this server's binary has that SHA-256 (in either letter case). The pairing's public ID is the only credential: the binary is the same for every server on this build, and the command checks it against the digest Admin showed. Failures are problem documents. 409: an API server on another build answered; get a new command. 404: no such pairing, an expired or revoked one, another digest, or no binary on this build. 429: past the node_pairing budget. */
+    get: operations["downloadNodePairingBinary"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/node-pairings/{id}/redeem": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Trade a pairing's one-time secret for a transcode node and its key. The Mac's installer calls this; it is not for people. The first redeem claims the pairing for its install_id and creates the node, disabled, on a placeholder address. A client never repeats it on its own: a redeem with the same install_id before the node is confirmed returns the same node with a new key, and the key an earlier answer carried stops working. Running the installer again with that install_id is the recovery after a lost answer. Ten wrong secrets revoke the pairing. Refused while the server runs as a public demo. */
+    post: operations["redeemNodePairing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/not-interested": {
     parameters: {
       query?: never;
@@ -12819,6 +12905,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["getPlaybackManifestByReference"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head: operations["headPlaybackManifestByReference"];
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["getPlaybackSegmentByReference"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/plugin-content/capabilities": {
     parameters: {
       query?: never;
@@ -12985,11 +13103,17 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /** Delete a household profile; the primary profile cannot be deleted. */
+    /**
+     * Delete a household profile; the primary profile cannot be deleted.
+     * @description The delete takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, nothing is deleted and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then.
+     */
     delete: operations["deleteProfile"];
     options?: never;
     head?: never;
-    /** Update a household profile; omitted members are unchanged. */
+    /**
+     * Update a household profile; omitted members are unchanged.
+     * @description Only an update that changes avatar takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, the update changes nothing and answers 503 dependency_unavailable with Retry-After: 30; repeat it then.
+     */
     patch: operations["updateProfile"];
     trace?: never;
   };
@@ -13123,10 +13247,16 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Replace a profile's avatar with an uploaded image (multipart form, part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB). */
+    /**
+     * Replace a profile's avatar with an uploaded image (multipart form, part `avatar`: JPEG, PNG or WebP, at most 10 MiB; the whole request, framing included, at most 11 MiB).
+     * @description Whoever may manage the household in updateProfile (the verified primary profile, or a server administrator acting as no profile where updateProfile accepts that) may replace any profile's avatar. Any other profile may replace only its own, and a request acting as no profile may replace the avatar of an account's only profile. Other callers get 403 permission_denied, or 403 profile_verification_required when the acting primary profile has a PIN that this request has not verified. A server with no avatar store answers 503 dependency_unavailable. The upload takes the account's avatar lock: while another write on the account's avatars holds it for 30 seconds, the avatar is not changed and the answer is 503 dependency_unavailable with Retry-After: 30; repeat it then. An upload that waited behind the deletion of its account is 404 not_found.
+     */
     put: operations["uploadProfileAvatar"];
     post?: never;
-    /** Remove a profile's uploaded avatar; a preset avatar is left as is. */
+    /**
+     * Remove a profile's uploaded avatar; a preset avatar is left as is.
+     * @description Whoever may manage the household in updateProfile (the verified primary profile, or a server administrator acting as no profile where updateProfile accepts that) may remove any profile's avatar. Any other profile may remove only its own, and a request acting as no profile may remove the avatar of an account's only profile. Other callers get 403 permission_denied, or 403 profile_verification_required when the acting primary profile has a PIN that this request has not verified. Takes the account's avatar lock. While another write on the account's avatars holds it for 30 seconds, nothing changes and the answer is 503 dependency_unavailable with Retry-After: 30. Nothing changed, so a retry removes whatever upload is current when it runs, including one made after the 503.
+     */
     delete: operations["deleteProfileAvatar"];
     options?: never;
     head?: never;
@@ -16095,7 +16225,7 @@ export interface components {
     AdminAccountProfile: {
       /**
        * @description Avatar reference; empty when none
-       * @example preset:fox
+       * @example preset:farm-cow
        */
       avatar: string;
       /**
@@ -16106,7 +16236,7 @@ export interface components {
       /**
        * Format: uri-reference
        * @description Where to fetch the avatar; absent when there is none to fetch
-       * @example /avatars/presets/fox.png
+       * @example /profile-avatars/farm-cow.png
        */
       avatar_url?: string;
       /** @description Whether the profile is locked with a PIN */
@@ -21226,6 +21356,8 @@ export interface components {
       library: boolean;
       /** @description Long-term per-node daily egress archive survives past the 31-day minute-sample window */
       node_egress_daily: boolean;
+      /** @description The Problems read (getAdminInsightsProblems) is served */
+      problems: boolean;
       /** @description Activity, Devices, Titles and title detail accept profile_id together with user_id */
       profile_filter: boolean;
       /** @description Opaque revision of this document */
@@ -21553,6 +21685,14 @@ export interface components {
        */
       titles: number;
     };
+    AdminInsightsNotSupportedReason: {
+      /** @description Up to 10 client names the refusals came from */
+      clients: string[];
+      /** Format: int64 */
+      count: number;
+      /** @description Refusal reason code */
+      reason: string;
+    };
     AdminInsightsPeakStreamsPoint: {
       /**
        * Format: date
@@ -21700,6 +21840,223 @@ export interface components {
       plays: number;
       /** Format: int64 */
       watch_seconds: number;
+    };
+    AdminInsightsProblemRefusal: {
+      client_name: string;
+      /**
+       * Format: int64
+       * @description Refused starts with the same viewer, profile, title, reason and client
+       */
+      count: number;
+      device_model: string;
+      device_platform: string;
+      /** @enum {string} */
+      kind: "fault" | "not_supported" | "policy";
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      last_at: string;
+      media_item_id: string;
+      media_type: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      profile_id: string;
+      profile_name: string;
+      /** @description Refusal reason code */
+      reason: string;
+      title: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      user_id: string;
+      user_name: string;
+    };
+    AdminInsightsProblems: {
+      coverage: components["schemas"]["AdminInsightsProblemsCoverage"];
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      from: string;
+      /** @enum {string} */
+      group_by: "client" | "platform" | "device" | "play_method" | "adaptation_reason";
+      /** @description Most sessions first, at most 200 */
+      groups: components["schemas"]["AdminInsightsProblemsGroup"][];
+      /** @description More than 200 groups matched; groups holds the 200 with the most sessions */
+      groups_truncated: boolean;
+      /** @description Each not-supported refusal reason in the window, most frequent first */
+      not_supported_reasons: components["schemas"]["AdminInsightsNotSupportedReason"][];
+      /** @description The newest 100 sessions that failed to start, ended before a picture or buffered heavily, newest first */
+      problems: components["schemas"]["AdminInsightsProblemSession"][];
+      /** @description More than 100 problems matched; problems holds the newest 100 */
+      problems_truncated: boolean;
+      /** @description The newest 100 refusal groups of every kind, newest first */
+      refusals: components["schemas"]["AdminInsightsProblemRefusal"][];
+      /** @description More than 100 refusal groups matched; refusals holds the newest 100 */
+      refusals_truncated: boolean;
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      to: string;
+      totals: components["schemas"]["AdminInsightsProblemsTotals"];
+      tz: string;
+    };
+    AdminInsightsProblemsCoverage: {
+      /**
+       * Format: int64
+       * @description Sessions whose app reported a first frame
+       */
+      pictured_sessions: number;
+      /**
+       * Format: date-time
+       * @description Start of the 90 day retention window for refused starts
+       */
+      refusals_since: string;
+      /**
+       * Format: int64
+       * @description Sessions whose app reported a first frame, a failure or a playback summary
+       */
+      reporting_sessions: number;
+      /**
+       * Format: date-time
+       * @description When the oldest stored plan row was created. Null when none is stored
+       */
+      reports_since: string | null;
+      /**
+       * Format: int64
+       * @description Closed sessions in scope: those whose history row has an end reason
+       */
+      sessions: number;
+      /**
+       * Format: int64
+       * @description Sessions with no first frame, plan failure or playback summary from the player. These never count as failed starts.
+       */
+      unreported_sessions: number;
+      /**
+       * Format: int64
+       * @description Sessions with a Silo Web summary from a player that does not mark how it counted stall time; its numbers are left out
+       */
+      unverified_web_sessions: number;
+    };
+    AdminInsightsProblemSession: {
+      /** @description Why that plan's route adapts; empty when none or not recorded */
+      adaptation_reasons: string[];
+      client_name: string;
+      device_model: string;
+      device_platform: string;
+      end_reason: string;
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      ended_at: string;
+      /** Format: int64 */
+      episode_number: number | null;
+      /** @description The failure class the player supplied for the plan shown in this row, or null if it supplied none for that plan. */
+      failure_classification: string | null;
+      /** @enum {string} */
+      kind: "failed_start" | "heavy_buffering" | "ended_before_picture";
+      media_item_id: string;
+      /** @description episode, movie or another item type; empty when the item is gone */
+      media_type: string;
+      /** @description The play method of the plan that carries the evidence; empty when it was not recorded */
+      play_method: string;
+      /**
+       * Format: int64
+       * @description The evidence plan's verified played time in the session
+       */
+      played_ms: number;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      profile_id: string;
+      profile_name: string;
+      /** Format: int64 */
+      season_number: number | null;
+      /** @description The episode's series; empty for other items */
+      series_title: string;
+      /** @description Playback history session id; read the session with getAdminPlaybackHistoryEntry */
+      session_id: string;
+      /** Format: int64 */
+      stall_count: number;
+      /**
+       * Format: int64
+       * @description The evidence plan's verified stall time in the session
+       */
+      stall_total_ms: number;
+      /**
+       * Format: date-time
+       * @description RFC 3339 instant in UTC with millisecond precision
+       */
+      started_at: string;
+      title: string;
+      /**
+       * @description Opaque identifier
+       * @example 1
+       */
+      user_id: string;
+      user_name: string;
+    };
+    AdminInsightsProblemsGroup: {
+      /** Format: int64 */
+      ended_before_picture: number;
+      /** Format: int64 */
+      failed_starts: number;
+      /** Format: int64 */
+      heavy_buffering: number;
+      /** @description The group's client name, platform, device model, play method or adaptation reason */
+      key: string;
+      /** Format: int64 */
+      pictured_sessions: number;
+      /**
+       * Format: int64
+       * @description Refused starts that are server faults; zero for play method and adaptation reason groups
+       */
+      refused_starts: number;
+      /** Format: int64 */
+      sessions: number;
+      /** Format: int64 */
+      unverified_web_sessions: number;
+    };
+    AdminInsightsProblemsRefusedStarts: {
+      /**
+       * Format: int64
+       * @description Refused starts that point at the server or its media, counted as problems
+       */
+      fault: number;
+      /**
+       * Format: int64
+       * @description Refused starts for a route the client or the file cannot take, counted beside the problems
+       */
+      not_supported: number;
+      /**
+       * Format: int64
+       * @description Refused starts for a limit or setting the admin chose, counted beside the problems
+       */
+      policy: number;
+    };
+    AdminInsightsProblemsTotals: {
+      /**
+       * Format: int64
+       * @description Sessions that reported, showed no picture and did not fail; not counted in problems
+       */
+      ended_before_picture: number;
+      /** Format: int64 */
+      failed_starts: number;
+      /** Format: int64 */
+      heavy_buffering: number;
+      /**
+       * Format: int64
+       * @description failed_starts + heavy_buffering + refused_starts.fault
+       */
+      problems: number;
+      refused_starts: components["schemas"]["AdminInsightsProblemsRefusedStarts"];
     };
     AdminInsightsProtocolBucket: {
       /**
@@ -23296,7 +23653,7 @@ export interface components {
        * @description RFC 3339 instant in UTC with millisecond precision, or null
        */
       last_health_check: string | null;
-      /** @description Raw JSON worker health snapshot stored at the last health check; may contain optional system, gpu, attribution, sampled_at, build, and artifacts members. Read GET /api/v2/admin/nodes/summary resources for the typed, path-free form. */
+      /** @description Raw JSON worker health snapshot stored at the last health check; may contain optional system, gpu, attribution, sampled_at, build, artifacts, and path_mappings members; path_mappings is {count, missing, denied, fingerprint}, where missing lists the positions in path_mappings of the folders that were absent or did not answer at the node's last look, denied those it sees but may not read, and fingerprint names the list the node checked; it is stored only while it describes the node's current path_mappings. GET /api/v2/admin/nodes/summary resources gives system, gpu, attribution and sampled_at in a typed, path-free form; the other members, path_mappings among them, appear only here. */
       last_stats?: unknown;
       /** Format: int64 */
       max_bandwidth_kbps: number | null;
@@ -23307,6 +23664,8 @@ export interface components {
       network_access?: {
         [key: string]: components["schemas"]["AdminNodeNetworkAccess"];
       };
+      /** @description Where this transcode node reads folders of the API servers' library paths with local source access (see createAdminNode). Absent when it has none, and on proxies. */
+      path_mappings?: components["schemas"]["AdminNodePathMapping"][];
       physical_gpu_keys?: string[];
       /** @description Client-facing node address as configured; not validated as a URI */
       public_url?: string;
@@ -23329,8 +23688,12 @@ export interface components {
       drain: boolean;
       /** @description Nodes can declare their own configuration from their environment: env_managed on node rows names the fields a node declares, and updateAdminNode refuses a change to them with field code managed_by_environment. */
       env_declarations: boolean;
+      /** @description Macs can be added as transcode nodes with one pasted command or the Silo Node app: POST /admin/node-pairings. False on a build without the macOS node binary. */
+      mac_pairing: boolean;
       /** @description Transcode nodes can be issued their own key: POST /admin/nodes/{id}/key, and key_issued on node rows. */
       node_keys: boolean;
+      /** @description Transcode nodes can read the library from a mount at other paths than the API servers': path_mappings on node rows and in the create and update bodies. */
+      path_mappings: boolean;
       /** @description Opaque revision of this document */
       revision: string;
       /** @description Transcode nodes can read source media through the API servers instead of a library mount: source_access on node rows and in the create and update bodies. */
@@ -23350,6 +23713,8 @@ export interface components {
       /** Format: int64 */
       max_jobs?: number | null;
       name: string;
+      /** @description Where this transcode node reads folders of the API servers' library paths, for a node with local source access whose library mount sits elsewhere, such as a Mac that mounts the library's SMB share under /Volumes. The longest server_path that covers a file's path is replaced by its node_path; a path no mapping covers is read as it is. Ignored while the node reads through the API servers (source_access core). At most 32; a proxy accepts none. Requires the path_mappings node capability. */
+      path_mappings?: components["schemas"]["AdminNodePathMapping"][];
       /** Format: uri-reference */
       public_url?: string;
       /**
@@ -23407,6 +23772,98 @@ export interface components {
        * @description When the node last heard from the provider, on the node's clock.
        */
       updated_at?: string;
+    };
+    AdminNodePairing: {
+      /** @enum {string} */
+      address_mode: "automatic" | "pinned";
+      /** @description SHA-256 of the macOS node binary the pairing installs. */
+      binary_sha256: string;
+      /** Format: date-time */
+      confirmed_at?: string;
+      /** Format: uri */
+      core_url: string;
+      /** Format: date-time */
+      expires_at: string;
+      /**
+       * @description Why the last check of the Mac failed: the server could not reach it, something else answered at its address, another node has the address, the address is outside the local network and Tailscale, its FFmpeg failed the VideoToolbox check, or its capabilities could not be read. The pairing can still confirm while it is open.
+       * @enum {string}
+       */
+      failure?:
+        | "unreachable"
+        | "not_this_node"
+        | "address_taken"
+        | "address_not_allowed"
+        | "no_videotoolbox"
+        | "capabilities_unreadable";
+      id: string;
+      name: string;
+      /** @description The node the pairing created, once redeemed. */
+      node_id?: string;
+      /**
+       * @description pending until the Mac redeems it; redeemed while the server checks the Mac's address; confirmed once the node is reachable, shows VideoToolbox and is enabled; failed with a reason while it can still be retried; expired or revoked when it closed unconfirmed.
+       * @enum {string}
+       */
+      state: "pending" | "redeemed" | "confirmed" | "failed" | "expired" | "revoked";
+    };
+    AdminNodePairingCreate: {
+      /**
+       * Format: uri
+       * @description The address the Mac uses for this server: an http or https URL, with any path prefix. Prefer a direct local-network or Tailscale address; a reverse proxy works, but the node's media then goes through it.
+       */
+      core_url: string;
+      group?: string;
+      /** Format: int64 */
+      max_jobs?: number;
+      name: string;
+      /**
+       * Format: uri
+       * @description The address the server uses for the Mac, for a custom setup. Absent means the Mac reports its address and the server checks and follows it.
+       */
+      pinned_url?: string;
+      /** @description The local_route.spki_sha256 pin from GET /system/connections, when core_url is a direct address of this server's API port. The Mac then talks to the server over TLS that must present this key, whatever core_url's scheme says. */
+      spki_sha256?: string;
+    };
+    AdminNodePairingCreated: {
+      /** @enum {string} */
+      address_mode: "automatic" | "pinned";
+      /** @description SHA-256 of the macOS node binary the pairing installs. */
+      binary_sha256: string;
+      /** @description The Terminal command for the Mac: downloads the node binary, checks it against binary_sha256, and runs its installer with pairing_text on standard input, so the secret is in no process's arguments. Shown only in this response. */
+      command: string;
+      /** Format: date-time */
+      confirmed_at?: string;
+      /** Format: uri */
+      core_url: string;
+      /** Format: date-time */
+      expires_at: string;
+      /**
+       * @description Why the last check of the Mac failed: the server could not reach it, something else answered at its address, another node has the address, the address is outside the local network and Tailscale, its FFmpeg failed the VideoToolbox check, or its capabilities could not be read. The pairing can still confirm while it is open.
+       * @enum {string}
+       */
+      failure?:
+        | "unreachable"
+        | "not_this_node"
+        | "address_taken"
+        | "address_not_allowed"
+        | "no_videotoolbox"
+        | "capabilities_unreadable";
+      id: string;
+      name: string;
+      /** @description The node the pairing created, once redeemed. */
+      node_id?: string;
+      /** @description One line for the Silo Node app, or for silo node install --pair - on standard input. Carries the one-time secret; shown only in this response. */
+      pairing_text: string;
+      /**
+       * @description pending until the Mac redeems it; redeemed while the server checks the Mac's address; confirmed once the node is reachable, shows VideoToolbox and is enabled; failed with a reason while it can still be retried; expired or revoked when it closed unconfirmed.
+       * @enum {string}
+       */
+      state: "pending" | "redeemed" | "confirmed" | "failed" | "expired" | "revoked";
+    };
+    AdminNodePathMapping: {
+      /** @description The same folder on the transcode node, such as /Volumes/media. */
+      node_path: string;
+      /** @description A folder of the library as the API servers' paths name it, such as /mnt/media. */
+      server_path: string;
     };
     AdminNodeReloadOutputBody: {
       results: components["schemas"]["AdminNodeReloadResult"][];
@@ -23563,6 +24020,8 @@ export interface components {
       /** Format: int64 */
       max_jobs?: number;
       name?: string;
+      /** @description Replaces this transcode node's path mappings (see the create body); an empty list or null removes them. Applies to jobs the node starts after the change. Requires the path_mappings node capability. */
+      path_mappings?: components["schemas"]["AdminNodePathMapping"][] | null;
       /** Format: uri-reference */
       public_url?: string | null;
       /**
@@ -24118,6 +24577,11 @@ export interface components {
       /** Format: double */
       position_seconds: number;
       /**
+       * Format: date-time
+       * @description When position_seconds was observed or the pause state last changed. While the session plays, the player is near position_seconds plus the time since this instant, so a client can advance the position between reads. Absent when the server does not know; a client must then show position_seconds as is.
+       */
+      position_updated_at?: string;
+      /**
        * Format: uri-reference
        * @description Card-size poster of the title (an episode's series poster) as a path on this server: a signed getArtwork path when the art is cached, on any storage backend, or a signed getItemPoster link while it is not cached yet. Never a metadata provider's or off-server object store's URL. Absent when there is no poster, and on a server that cannot issue poster links (the catalog capabilities then report item_posters false)
        */
@@ -24268,6 +24732,8 @@ export interface components {
       node_routing: boolean;
       /** @description Rows may carry output_container and output_protocol */
       output_format: boolean;
+      /** @description Rows may carry position_updated_at */
+      position_updated_at: boolean;
       /** @description Opaque revision of this document */
       revision: string;
       /** @description Rows may carry source_video_height */
@@ -27649,6 +28115,17 @@ export interface components {
        */
       sheet_bytes?: number;
       /**
+       * @description Why the file has no sidecar previews: its library only imports sidecars and none is there yet, the sidecar's journal names another version of the video, or the sidecar cannot be used; omitted otherwise
+       * @enum {string}
+       */
+      sidecar_status?: "awaiting_sidecar" | "sidecar_stale" | "sidecar_invalid";
+      /**
+       * @description Where the published previews came from: made with FFmpeg, or imported from a Jellyfin .trickplay folder or a .bif file beside the video; omitted when none are published
+       * @example generated
+       * @enum {string}
+       */
+      source?: "generated" | "sidecar_trickplay" | "sidecar_bif";
+      /**
        * @description off when the file's library does not generate previews; unusable when the file cannot yield them until it changes
        * @enum {string}
        */
@@ -27670,6 +28147,12 @@ export interface components {
       items: components["schemas"]["AdminTrickplayLibrary"][];
     };
     AdminTrickplayLibrary: {
+      /**
+       * Format: int64
+       * @description Pending files of a library that only imports sidecars, waiting for a usable one to appear
+       * @example 0
+       */
+      awaiting_sidecar: number;
       /**
        * @description Opaque identifier
        * @example 1
@@ -27699,6 +28182,11 @@ export interface components {
        * @example 1800000000
        */
       sheet_bytes: number;
+      /**
+       * @description The library makes previews with FFmpeg for files without a usable sidecar; false imports sidecars only
+       * @example true
+       */
+      trickplay_generate: boolean;
       /**
        * Format: int64
        * @example 2
@@ -29207,8 +29695,6 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
-      /** @description Empty, never null */
-      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -29240,7 +29726,7 @@ export interface components {
       play_content_id?: string;
       /**
        * Format: double
-       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true); other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
+       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true). Shuffle cards include it for unfinished episodes only when both position_seconds and duration_seconds are positive. Other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
        */
       position_seconds?: number;
       /** @description Whether poster_url is an episode still. False for series or season artwork; absent when provenance is unavailable. */
@@ -29490,8 +29976,6 @@ export interface components {
       is_specials?: boolean;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
-      /** @description Empty, never null */
-      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -29534,7 +30018,7 @@ export interface components {
       playback_variants?: components["schemas"]["PlaybackVariant"][];
       /**
        * Format: double
-       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true); other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
+       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true). Shuffle cards include it for unfinished episodes only when both position_seconds and duration_seconds are positive. Other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
        */
       position_seconds?: number;
       /** @description Whether poster_url is an episode still. False for series or season artwork; absent when provenance is unavailable. */
@@ -29854,7 +30338,7 @@ export interface components {
        * @enum {string}
        */
       match?: "all" | "any";
-      /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
+      /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix. */
       name_prefix?: string;
       /** @enum {string} */
       order?: "asc" | "desc";
@@ -29951,6 +30435,8 @@ export interface components {
       facet_value_search?: boolean;
       /** @description listCatalogItemCollections answers the collections a title's page lists under "Also in" */
       item_collections?: boolean;
+      /** @description Rule groups in catalog queries, sections, and Smart collections accept keyword with is and is_not, which compare a title's keywords (metadata keywords and NFO tag values) whole and ignoring case */
+      keyword_rules?: boolean;
       /** @description queryCatalogLetters answers how many titles of a title-ordered query-source browse file under each letter and where each letter's first title sits, for an alphabetical jump bar */
       letter_index?: boolean;
       /**
@@ -33356,8 +33842,6 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
-      /** @description Empty, never null */
-      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -33389,7 +33873,7 @@ export interface components {
       play_content_id?: string;
       /**
        * Format: double
-       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true); other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
+       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true). Shuffle cards include it for unfinished episodes only when both position_seconds and duration_seconds are positive. Other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
        */
       position_seconds?: number;
       /** @description Whether poster_url is an episode still. False for series or season artwork; absent when provenance is unavailable. */
@@ -34405,10 +34889,15 @@ export interface components {
        */
       trailer_kinds: string[];
       /**
-       * @description Generate seek-bar preview images for the library's video files
+       * @description Seek-bar preview images for the library's video files
        * @example false
        */
       trickplay_enabled: boolean;
+      /**
+       * @description Make seek-bar previews with FFmpeg for files without a usable sidecar (a Jellyfin .trickplay folder or an Emby/Roku .bif file beside the video); false imports sidecars only
+       * @example true
+       */
+      trickplay_generate: boolean;
       /**
        * @description Whether the server can produce seek-bar previews (public asset storage is configured)
        * @example true
@@ -34455,6 +34944,11 @@ export interface components {
        * @example true
        */
       trickplay: boolean;
+      /**
+       * @description This build imports seek-bar previews from Jellyfin .trickplay folders and Emby/Roku .bif files beside videos, and supports the per-library trickplay_generate setting
+       * @example true
+       */
+      trickplay_sidecars: boolean;
       /**
        * @description Whether public asset storage is configured so seek previews can be enabled, including before the first library is created
        * @example true
@@ -34583,10 +35077,15 @@ export interface components {
        */
       trailer_kinds?: string[];
       /**
-       * @description Generate seek-bar preview images; requires public asset storage
+       * @description Seek-bar preview images; requires public asset storage
        * @example false
        */
       trickplay_enabled?: boolean;
+      /**
+       * @description Make seek-bar previews with FFmpeg for files without a usable sidecar; omitted means true, false imports sidecars only
+       * @example true
+       */
+      trickplay_generate?: boolean;
       /**
        * @description Library kind (movies, series, mixed, audiobooks, ebooks, podcasts, manga)
        * @example movies
@@ -34838,7 +35337,7 @@ export interface components {
       evidence_json?: unknown;
       /**
        * Format: date-time
-       * @description RFC 3339 instant in UTC with millisecond precision
+       * @description When a scan first created this group's row; a scan that changes the group keeps it, and a group that a scan removed and a later scan records again gets a new row and a new time; for rows recorded before this release, the oldest sighting still stored
        * @example 2026-01-02T03:04:05.678Z
        */
       first_seen_at: string;
@@ -34848,7 +35347,7 @@ export interface components {
       inferred_type: string;
       /**
        * Format: date-time
-       * @description RFC 3339 instant in UTC with millisecond precision
+       * @description When a scan last changed what it records for this group; a scan that finds it unchanged leaves it alone, except that a full scan can rewrite a group with files under two separate library paths; for rows unchanged since before this release, the last sighting
        * @example 2026-01-02T03:04:05.678Z
        */
       last_seen_at: string;
@@ -34958,10 +35457,15 @@ export interface components {
        */
       trailer_kinds?: string[];
       /**
-       * @description Generate seek-bar preview images; turning it off deletes the library's previews
+       * @description Seek-bar preview images; turning it off deletes the library's previews
        * @example false
        */
       trickplay_enabled?: boolean;
+      /**
+       * @description Make seek-bar previews with FFmpeg for files without a usable sidecar; false imports sidecars only and keeps previews FFmpeg already made
+       * @example true
+       */
+      trickplay_generate?: boolean;
       /** @example movies */
       type?: string;
     };
@@ -36008,6 +36512,23 @@ export interface components {
       render_device_details?: components["schemas"]["RenderDeviceInfo"][];
       render_devices?: string[];
       resolved?: string;
+    };
+    NodePairingRedeem: {
+      /** @description A random ID the installer keeps for this install attempt; a retry with the same ID gets the same node with a new key. */
+      install_id: string;
+      node_version?: string;
+      /**
+       * Format: int64
+       * @description The port the node will listen on.
+       */
+      port: number;
+      /** @description The pairing's one-time secret, from its pairing text. */
+      secret: string;
+    };
+    NodePairingRedeemed: {
+      node_id: string;
+      /** @description The node's key. Shown only in this response. */
+      node_key: string;
     };
     NotificationAccountChannelCapability: {
       available: boolean;
@@ -37456,6 +37977,11 @@ export interface components {
       /** @description The best recent playback throughput on this connection, a lower bound on its speed. A Test speed result clears it. */
       playback_sample?: components["schemas"]["PlaybackSample"];
       probe?: components["schemas"]["PlaybackProbe"];
+      /**
+       * Format: date-time
+       * @description With connection_recovery_v1: when an automatic quick speed test may next try to clear a first-strike learned_limit. Absent when there is no limit, the limit has escalated past its first strike, or it expires first.
+       */
+      retest_after?: string;
     };
     PlaybackControlSocketCapabilitiesOutputBody: {
       /** @description Whether the current principal may use the capability */
@@ -38623,7 +39149,7 @@ export interface components {
       auto_skip_recap: boolean;
       /**
        * @description Avatar reference; empty when none
-       * @example preset:fox
+       * @example preset:farm-cow
        */
       avatar: string;
       /**
@@ -38634,7 +39160,7 @@ export interface components {
       /**
        * Format: uri-reference
        * @description Where to fetch the avatar; absent when there is none to fetch
-       * @example /avatars/presets/fox.png
+       * @example /profile-avatars/farm-cow.png
        */
       avatar_url?: string;
       /**
@@ -38737,6 +39263,11 @@ export interface components {
        * @example true
        */
       avatar_upload_enabled: boolean;
+      /**
+       * @description Whether profile writes accept the bundled preset:farm- avatar references
+       * @example true
+       */
+      farm_avatars_supported: boolean;
       /** @description The page's items; empty, never null */
       items: components["schemas"]["Profile"][];
       /**
@@ -38782,7 +39313,7 @@ export interface components {
       auto_skip_recap?: boolean;
       /**
        * @description Preset avatar reference
-       * @example preset:fox
+       * @example preset:farm-cow
        */
       avatar?: string;
       /** @example false */
@@ -39088,7 +39619,7 @@ export interface components {
       auto_skip_recap?: boolean;
       /**
        * @description Preset avatar reference; null removes the avatar
-       * @example preset:fox
+       * @example preset:farm-cow
        */
       avatar?: string | null;
       /** @example false */
@@ -40818,7 +41349,7 @@ export interface components {
        */
       client_families: string[];
       /**
-       * @description Entity tag of the public manifest getSettingsContract serves
+       * @description Entity tag of the public manifest, strong spelling. getSettingsContract sends the same tag weak (W/"a1b2c3" for "a1b2c3"), and an If-None-Match naming either form matches, because that comparison is weak
        * @example "a1b2c3"
        */
       contract_etag: string;
@@ -43489,8 +44020,6 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
-      /** @description Empty, never null */
-      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -43522,7 +44051,7 @@ export interface components {
       play_content_id?: string;
       /**
        * Format: double
-       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true); other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
+       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true). Shuffle cards include it for unfinished episodes only when both position_seconds and duration_seconds are positive. Other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
        */
       position_seconds?: number;
       /** @description Whether poster_url is an episode still. False for series or season artwork; absent when provenance is unavailable. */
@@ -43738,8 +44267,6 @@ export interface components {
       imdb_id?: string;
       /** @description On a continue-watching card: in_progress or next_up */
       item_source?: string;
-      /** @description Empty, never null */
-      keywords: string[];
       /**
        * Format: date
        * @description Calendar date, YYYY-MM-DD
@@ -43771,7 +44298,7 @@ export interface components {
       play_content_id?: string;
       /**
        * Format: double
-       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true); other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
+       * @description The profile's resume position, in seconds. On a Continue Watching card, and on a catalog browse or box set card for a title the profile has started and not finished (absent while user_state.played is true). Shuffle cards include it for unfinished episodes only when both position_seconds and duration_seconds are positive. Other listings leave it absent. Series, seasons, and ebooks never carry it on a browse card
        */
       position_seconds?: number;
       /** @description Whether poster_url is an episode still. False for series or season artwork; absent when provenance is unavailable. */
@@ -45368,7 +45895,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -45379,7 +45906,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -45433,7 +45960,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -46182,7 +46709,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -46193,7 +46720,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -46247,7 +46774,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -48443,7 +48970,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -48454,7 +48981,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -48508,7 +49035,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -51758,7 +52285,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -51769,7 +52296,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -51823,7 +52350,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -53324,7 +53851,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -53335,7 +53862,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -53389,7 +53916,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -57383,7 +57910,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -57394,7 +57921,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -57448,7 +57975,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -58939,7 +59466,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -58950,7 +59477,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -59004,7 +59531,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -59796,7 +60323,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -59807,7 +60334,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -59861,7 +60388,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -60369,7 +60896,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -60380,7 +60907,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -60434,7 +60961,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -61200,7 +61727,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -61211,7 +61738,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -61265,7 +61792,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -61849,7 +62376,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -61860,7 +62387,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -61914,7 +62441,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63743,7 +64270,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63754,7 +64281,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -63808,7 +64335,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -66128,7 +66655,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -66139,7 +66666,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -66193,7 +66720,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -66531,6 +67058,141 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AdminInsightsPeople"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getAdminInsightsProblems: {
+    parameters: {
+      query?: {
+        /** @description Restrict to plans adapted for this reason, matched like play_method. Leaves refused starts out */
+        adaptation_reason?: string;
+        /** @description Restrict to one client name, as a group row names it; Unknown matches sessions and refusals that report none */
+        client_name?: string;
+        /** @description Restrict to sessions with a plan reported by this device model, as a group row names it */
+        device_model?: string;
+        /** @description Restrict to one device platform, as a group row names it */
+        device_platform?: string;
+        /** @description Inclusive local start date (YYYY-MM-DD in tz), required when range=custom */
+        from_date?: string;
+        /** @description Group rows by client name, device platform, device model, play method or adaptation reason. With play_method or adaptation_reason a session counts under each group one of its plans belongs to, so rows can add up to more than the totals, and no refused starts are shown. Those groups hold the keys unknown (the route was not recorded) and, for adaptation_reason, none (the plan was not adapted) */
+        group_by?: "client" | "platform" | "device" | "play_method" | "adaptation_reason";
+        /** @description Restrict to media belonging to this library */
+        library_id?: string;
+        /** @description Restrict to the plan that carries the evidence being counted: the stalled plan for heavy buffering, the failed plan for a failed start, any plan otherwise. Leaves refused starts out */
+        play_method?: "direct" | "remux" | "transcode";
+        /** @description Restrict to this household profile of user_id; requires user_id */
+        profile_id?: string;
+        /** @description Preset time window or custom */
+        range?: "7d" | "30d" | "90d" | "1y" | "all" | "custom";
+        /** @description Invalidate cached insights aggregates before reading; ignored for scoped API keys */
+        refresh?: boolean;
+        /** @description Inclusive local end date (YYYY-MM-DD in tz), required when range=custom */
+        to_date?: string;
+        /** @description IANA timezone identifier */
+        tz?: string;
+        /** @description Restrict to this login account */
+        user_id?: string;
+      };
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminInsightsProblems"];
         };
       };
       /** @description Bad Request */
@@ -67557,7 +68219,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -67568,7 +68230,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -67631,7 +68293,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -68331,7 +68993,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -68342,7 +69004,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -68396,7 +69058,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -74754,7 +75416,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -74765,7 +75427,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -74819,7 +75481,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -76860,7 +77522,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -76871,7 +77533,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -76925,7 +77587,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -76992,7 +77654,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -77003,7 +77665,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -77057,7 +77719,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -78206,6 +78868,368 @@ export interface operations {
         content: {
           "application/json": components["schemas"]["NetworkAccessStatus"];
         };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  createAdminNodePairing: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminNodePairingCreate"];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminNodePairingCreated"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getAdminNodePairing: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminNodePairing"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  revokeAdminNodePairing: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No Content */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Bad Request */
       400: {
@@ -79669,7 +80693,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -79680,7 +80704,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -79734,7 +80758,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82107,7 +83131,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82118,7 +83142,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82172,7 +83196,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82239,7 +83263,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82250,7 +83274,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82304,7 +83328,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82371,7 +83395,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82382,7 +83406,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -82436,7 +83460,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -88649,7 +89673,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -88660,7 +89684,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -88714,7 +89738,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -94114,7 +95138,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -94125,7 +95149,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -94179,7 +95203,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -95146,7 +96170,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -95157,7 +96181,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -95211,7 +96235,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97001,7 +98025,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97012,7 +98036,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97066,7 +98090,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97133,7 +98157,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97144,7 +98168,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -97198,7 +98222,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -99431,7 +100455,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -99442,7 +100466,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -99496,7 +100520,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -101294,7 +102318,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -101305,7 +102329,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -101359,7 +102383,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -107037,7 +108061,7 @@ export interface operations {
         logo_width?: number;
         /** @description How the filters combine; default all */
         match?: "all" | "any";
-        /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
+        /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix. */
         name_prefix?: string;
         /** @description For source=person */
         person_id?: string;
@@ -114466,7 +115490,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -114477,7 +115501,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -114531,7 +115555,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -115736,7 +116760,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -115747,7 +116771,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -115774,7 +116798,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -116344,7 +117368,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -116355,7 +117379,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -116382,7 +117406,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -116812,7 +117836,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -116823,7 +117847,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -116850,7 +117874,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -117701,7 +118725,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -117712,7 +118736,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -117739,7 +118763,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -118523,7 +119547,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -118534,7 +119558,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -118570,7 +119594,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -118958,7 +119982,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -118969,7 +119993,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -118996,7 +120020,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119454,7 +120478,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119465,7 +120489,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119519,7 +120543,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119586,7 +120610,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119597,7 +120621,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119651,7 +120675,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119718,7 +120742,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119729,7 +120753,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119783,7 +120807,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119850,7 +120874,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119861,7 +120885,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119915,7 +120939,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119982,7 +121006,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -119993,7 +121017,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120047,7 +121071,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120110,7 +121134,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120121,7 +121145,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120148,7 +121172,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120206,7 +121230,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120217,7 +121241,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120271,7 +121295,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120338,7 +121362,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120349,7 +121373,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120403,7 +121427,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120470,7 +121494,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120481,7 +121505,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120535,7 +121559,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120602,7 +121626,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120613,7 +121637,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120667,7 +121691,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120734,7 +121758,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120745,7 +121769,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120799,7 +121823,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -120871,7 +121895,7 @@ export interface operations {
         logo_width?: number;
         /** @description How the filters combine; default all */
         match?: "all" | "any";
-        /** @description Alphabetical jump: only titles whose sort title (or title, when none is set) starts here */
+        /** @description Matches the start of the sort title, or the title if no sort title is set. # selects initials outside A to Z after the letter index folds accents (Élite files under E). Recently added TV matches either the series sort key or the episode title. PostgreSQL cursor searches with q and no rule groups ignore name_prefix. */
         name_prefix?: string;
         /** @description For source=person */
         person_id?: string;
@@ -123887,7 +124911,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -123898,7 +124922,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -123952,7 +124976,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -124406,7 +125430,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -124417,7 +125441,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -124471,7 +125495,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -126349,7 +127373,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -126360,7 +127384,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -126414,7 +127438,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129660,7 +130684,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129671,7 +130695,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -129725,7 +130749,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -130055,7 +131079,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -130066,7 +131090,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -130111,7 +131135,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -130161,7 +131185,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional captured report attribution. Must belong to this account and cannot be a child profile; independent of the current viewer. */
+        /** @description Optional ID of the profile that captured the report. It can be a child profile and may differ from the current viewer. If the manifest also names a profile, the two IDs must match or the upload is rejected. A matching ID that is not a profile on this account is ignored. */
         "X-Profile-Id"?: string;
       };
       path?: never;
@@ -130681,7 +131705,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional captured report attribution. Must belong to this account and cannot be a child profile; independent of the current viewer. */
+        /** @description Optional ID of the profile that captured the report. It can be a child profile and may differ from the current viewer. If the manifest also names a profile, the two IDs must match or the upload is rejected. A matching ID that is not a profile on this account is ignored. */
         "X-Profile-Id"?: string;
       };
       path: {
@@ -132239,7 +133263,12 @@ export interface operations {
   getAPIDocs: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132249,10 +133278,42 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/html": string;
+        };
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -132260,7 +133321,12 @@ export interface operations {
   headAPIDocs: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132270,16 +133336,53 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
       };
     };
   };
   getAPIDocsInitializer: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132289,10 +133392,42 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/javascript": string;
+        };
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -132300,7 +133435,12 @@ export interface operations {
   headAPIDocsInitializer: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132310,16 +133450,53 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
       };
     };
   };
   getAPIDocsScript: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132329,10 +133506,42 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/javascript": string;
+        };
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -132340,7 +133549,12 @@ export interface operations {
   headAPIDocsScript: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132350,16 +133564,53 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
       };
     };
   };
   getAPIDocsScriptLicenses: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132369,10 +133620,42 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/plain": string;
+        };
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -132380,7 +133663,12 @@ export interface operations {
   headAPIDocsScriptLicenses: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132390,16 +133678,53 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
       };
     };
   };
   getAPIDocsStylesheet: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132409,10 +133734,42 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
           "text/css": string;
+        };
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
         };
       };
     };
@@ -132420,7 +133777,12 @@ export interface operations {
   headAPIDocsStylesheet: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        /** @description Entity-tag list for revalidation; a tag that weakly matches the asset answers 304 Not Modified. */
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -132430,9 +133792,41 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Bundled API documentation asset unchanged */
+      304: {
+        headers: {
+          "Cache-Control"?: "no-cache";
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed If-Match or If-None-Match */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description If-Match named no tag that strongly matches the asset; only * passes a weak tag */
+      412: {
+        headers: {
+          /** @description Weak validator derived from the bundled asset's bytes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
       };
     };
   };
@@ -136646,7 +138040,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -136657,7 +138051,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -136693,7 +138087,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -137610,7 +139004,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -137621,7 +139015,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -137657,7 +139051,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -138740,7 +140134,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -138751,7 +140145,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -138805,7 +140199,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139495,7 +140889,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139506,7 +140900,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -139560,7 +140954,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -140017,7 +141411,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -140028,7 +141422,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -140064,7 +141458,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -141136,7 +142530,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -141147,7 +142541,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -141210,7 +142604,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -143079,7 +144473,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -143090,7 +144484,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -143144,7 +144538,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146637,7 +148031,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146648,7 +148042,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -146684,8 +148078,212 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  downloadNodePairingBinary: {
+    parameters: {
+      query: {
+        sha256: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The node binary. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/octet-stream": string;
+        };
+      };
+      /** @description No open pairing, or no binary on this build. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description This API server has another binary. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  redeemNodePairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NodePairingRedeem"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["NodePairingRedeemed"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Gone */
+      410: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
           [name: string]: unknown;
         };
         content: {
@@ -147524,7 +149122,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -147535,7 +149133,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -147589,7 +149187,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148638,7 +150236,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148649,7 +150247,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -148703,7 +150301,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150445,7 +152043,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150456,7 +152054,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -150510,7 +152108,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -152801,7 +154399,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -152812,7 +154410,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -152866,7 +154464,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -153326,7 +154924,11 @@ export interface operations {
   getOpenAPIDocument: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        "If-None-Match"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -153337,6 +154939,7 @@ export interface operations {
         headers: {
           "Cache-Control"?: string;
           "Content-Type"?: string;
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -153345,6 +154948,15 @@ export interface operations {
             [key: string]: unknown;
           };
         };
+      };
+      /** @description The representation named by If-None-Match is current; no body. */
+      304: {
+        headers: {
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Bad Request */
       400: {
@@ -153358,6 +154970,17 @@ export interface operations {
       /** @description Not Acceptable */
       406: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -154859,7 +156482,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -154870,7 +156493,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -154924,7 +156547,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -155607,7 +157230,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -155618,7 +157241,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -155672,7 +157295,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -155897,7 +157520,7 @@ export interface operations {
         silo_track?: string;
         /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
         silo_transport?: string;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -156027,7 +157650,7 @@ export interface operations {
         silo_track?: string;
         /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
         silo_transport?: string;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -156151,7 +157774,7 @@ export interface operations {
       query?: {
         /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
         silo_transport?: string;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -156327,6 +157950,445 @@ export interface operations {
       };
     };
   };
+  getPlaybackManifestByReference: {
+    parameters: {
+      query?: {
+        /** @description Set by the multivariant playlist of a plan with subtitle.hls_rendition: video selects the media playlist, subtitles the WebVTT subtitle playlist. Absent, such a plan's manifest is the multivariant playlist. */
+        silo_rendition?: "video" | "subtitles";
+        /** @description Set with silo_rendition=subtitles by the multivariant playlist of a plan with on-demand renditions (hls_subtitle_renditions_all_v1): the container track number whose WebVTT playlist to answer. */
+        silo_track?: string;
+        /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
+        silo_transport?: string;
+        /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
+        token?: string;
+      };
+      header?: {
+        /** @description Optional. When present, it must name a profile of the authenticated account. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        session_id: string;
+        /** @description Signed stream reference the plan's HLS URL carries, as a path segment so that the playlist's relative URIs inherit it and no segment line repeats it. It has the meaning and authority of the st query parameter on the other delivery routes. */
+        st: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Playback bytes or HEAD metadata */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          "Content-Length"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/vnd.apple.mpegurl": string;
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Gone */
+      410: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  headPlaybackManifestByReference: {
+    parameters: {
+      query?: {
+        /** @description Set by the multivariant playlist of a plan with subtitle.hls_rendition: video selects the media playlist, subtitles the WebVTT subtitle playlist. Absent, such a plan's manifest is the multivariant playlist. */
+        silo_rendition?: "video" | "subtitles";
+        /** @description Set with silo_rendition=subtitles by the multivariant playlist of a plan with on-demand renditions (hls_subtitle_renditions_all_v1): the container track number whose WebVTT playlist to answer. */
+        silo_track?: string;
+        /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
+        silo_transport?: string;
+        /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
+        token?: string;
+      };
+      header?: {
+        /** @description Optional. When present, it must name a profile of the authenticated account. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        session_id: string;
+        /** @description Signed stream reference the plan's HLS URL carries, as a path segment so that the playlist's relative URIs inherit it and no segment line repeats it. It has the meaning and authority of the st query parameter on the other delivery routes. */
+        st: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Playback bytes or HEAD metadata */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          "Content-Length"?: number;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Gone */
+      410: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getPlaybackSegmentByReference: {
+    parameters: {
+      query?: {
+        /** @description Opaque transport generation the plan's HLS URL carries, when the attempt listed hls_transport_marker_v1 in deliveries.hls.features, and the playlist echoes into its URIs; clients must not compose, strip or move it. When the session has a recorded current transport, a request naming a transport a replan replaced answers 404 playback_transport_superseded. A session rebuilt from its recipe (after a server restart, or on a server that did not hold it) has none until its next replan and serves the request as if the marker were absent. Absent, the request is served by the session's current transport. */
+        silo_transport?: string;
+        /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
+        token?: string;
+      };
+      header?: {
+        "If-Match"?: string;
+        "If-Modified-Since"?: string;
+        "If-None-Match"?: string;
+        "If-Range"?: string;
+        "If-Unmodified-Since"?: string;
+        Range?: string;
+        /** @description Optional. When present, it must name a profile of the authenticated account. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        /** @description Segment name from the media playlist. sub_NNNNN.vtt names a WebVTT subtitle rendition segment, answered from the cues already produced; one the transcode does not reach in time is an empty WebVTT document. sub_<track>_NNNNN.vtt names a segment of the on-demand rendition of container track <track> (hls_subtitle_renditions_all_v1), read from the source when it is requested. */
+        name: string;
+        session_id: string;
+        /** @description Signed stream reference the plan's HLS URL carries, as a path segment so that the playlist's relative URIs inherit it and no segment line repeats it. It has the meaning and authority of the st query parameter on the other delivery routes. */
+        st: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Playback bytes or HEAD metadata */
+      200: {
+        headers: {
+          "Accept-Ranges"?: string;
+          "Cache-Control"?: string;
+          "Content-Length"?: number;
+          ETag?: string;
+          "Last-Modified"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/octet-stream": string;
+          "multipart/byteranges": string;
+          "text/vtt": string;
+          "video/mp2t": string;
+          "video/mp4": string;
+        };
+      };
+      /** @description Requested byte range */
+      206: {
+        headers: {
+          "Content-Range"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/octet-stream": string;
+          "multipart/byteranges": string;
+          "text/vtt": string;
+          "video/mp2t": string;
+          "video/mp4": string;
+        };
+      };
+      /** @description The authorized representation has not changed */
+      304: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Gone */
+      410: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Requested Range Not Satisfiable */
+      416: {
+        headers: {
+          "Content-Range"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getPluginContentCapabilities: {
     parameters: {
       query?: never;
@@ -156344,7 +158406,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156355,7 +158417,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156382,7 +158444,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156440,7 +158502,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156451,7 +158513,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -156505,7 +158567,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -159906,7 +161968,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -159917,7 +161979,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -159971,7 +162033,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -164420,7 +166482,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -164431,7 +166493,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -164494,7 +166556,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -164844,7 +166906,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -164855,7 +166917,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -164909,7 +166971,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165280,6 +167342,9 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        "If-None-Match"?: string;
         /** @description Optional. When present, it must name a profile of the authenticated account. */
         "X-Profile-Id"?: string;
         /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
@@ -165295,6 +167360,7 @@ export interface operations {
         headers: {
           "Cache-Control"?: string;
           "Content-Type"?: string;
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165303,6 +167369,15 @@ export interface operations {
             [key: string]: unknown;
           };
         };
+      };
+      /** @description The representation named by If-None-Match is current; no body. */
+      304: {
+        headers: {
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Bad Request */
       400: {
@@ -165343,6 +167418,17 @@ export interface operations {
       /** @description Not Acceptable */
       406: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
           [name: string]: unknown;
         };
         content: {
@@ -165408,7 +167494,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165419,7 +167505,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -165473,7 +167559,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -168069,7 +170155,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -168080,7 +170166,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -168134,7 +170220,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -168185,7 +170271,7 @@ export interface operations {
       query?: {
         /** @description Set to refuse by the server on a server_remux_progressive URL whose attempt listed progressive_range_refusal_v1 in deliveries.progressive.features. A progressive remux streams from its seek origin and cannot resume: with it, a GET whose Range starts past byte 0 (or is a suffix range) answers 409 before the remux starts, and the client reopens the stream at its current position. Without it such a range streams from the origin with 200. */
         remux_range?: "refuse";
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -168396,7 +170482,7 @@ export interface operations {
       query?: {
         /** @description Set to refuse by the server on a server_remux_progressive URL whose attempt listed progressive_range_refusal_v1 in deliveries.progressive.features. A progressive remux streams from its seek origin and cannot resume: with it, a GET whose Range starts past byte 0 (or is a suffix range) answers 409 before the remux starts, and the client reopens the stream at its current position. Without it such a range streams from the origin with 200. */
         remux_range?: "refuse";
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -168571,7 +170657,7 @@ export interface operations {
         original?: string;
         /** @description Seek position in seconds for windowed text extraction. */
         position?: number;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -168721,7 +170807,7 @@ export interface operations {
         original?: string;
         /** @description Seek position in seconds for windowed text extraction. */
         position?: number;
-        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. */
+        /** @description Signed stream reference the plan URL carries; it reconstructs the session after a restart. Without an Authorization header or token, it alone authorizes this session's media as the account and profile it names, while the login session that started playback is active; viewer authorization still applies. Omitted for header-authenticated media. For HLS served through the API, new plans use the path form (getPlaybackManifestByReference) unless deliveries.hls.features includes hls_variable_substitution_v1 or client_playback_context.output.sink_type is cast. Those attempts keep the query form. Older URLs with st in the query still work. A media proxy serving signed HLS URLs uses its own path form even for Cast. */
         st?: string;
         /** @description Media-element fallback for the account bearer token when an Authorization header cannot be set. Header-authenticated media requires the Authorization header and the profile selector. */
         token?: string;
@@ -170398,7 +172484,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -170409,7 +172495,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -170463,7 +172549,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -170941,7 +173027,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -170952,7 +173038,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171006,7 +173092,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171860,7 +173946,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171871,7 +173957,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -171925,7 +174011,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -172267,7 +174353,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -172278,7 +174364,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -172332,7 +174418,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -172666,7 +174752,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -172677,7 +174763,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -172713,7 +174799,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -173029,7 +175115,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -173040,7 +175126,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -173067,7 +175153,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -173234,7 +175320,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -173245,7 +175331,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -173299,7 +175385,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -174660,7 +176746,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -174671,7 +176757,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -174707,7 +176793,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -178857,7 +180943,7 @@ export interface operations {
       200: {
         headers: {
           "Cache-Control"?: string;
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -178868,7 +180954,7 @@ export interface operations {
       /** @description The representation named by If-None-Match is current; no body. */
       304: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };
@@ -178895,7 +180981,7 @@ export interface operations {
       /** @description Precondition Failed */
       412: {
         headers: {
-          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
           ETag?: string;
           [name: string]: unknown;
         };

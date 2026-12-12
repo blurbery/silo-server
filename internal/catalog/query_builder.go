@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,18 @@ type QueryBuilder struct {
 	// executor reads this flag to inject the user_last_watched CTE and
 	// the LEFT JOIN aliased as uhist before running the query.
 	requireUserHistoryCTE bool
+	// dateViewedStream is set by WithDateViewedStream.
+	dateViewedStream bool
+	// perRowCompletion is set by WithPerRowCompletion.
+	perRowCompletion bool
 }
 
 type QuerySortPlan struct {
-	terms   []queryCursorTerm
-	Joins   []string
+	terms []queryCursorTerm
+	Joins []string
+	// Source, when set, is the relation the page reads its rows from, aliased
+	// sort_viewed; the catalog relation joins it (see dateViewedStreamFrom).
+	Source  string
 	OrderBy string
 	Args    []any
 }
@@ -103,8 +111,14 @@ func (qb *QueryBuilder) Build(input any) (string, []any, error) {
 		topJoiner = " OR "
 	}
 
+	// An OR can admit unwatched rows. The watched array then becomes a
+	// linear membership test for every candidate instead of an index lookup.
+	perRow := qb.perRowCompletion
+	defer func() { qb.perRowCompletion = perRow }()
+	anyGroup := normalized.Match == "any" && len(normalized.Groups) > 1
 	var groupClauses []string
 	for _, group := range normalized.Groups {
+		qb.perRowCompletion = perRow || anyGroup || (group.Match == "any" && len(group.Rules) > 1)
 		clause, err := qb.buildGroup(group)
 		if err != nil {
 			return "", nil, err
@@ -329,6 +343,9 @@ func (qb *QueryBuilder) BuildSortPlan(sortConfig QuerySort) (result QuerySortPla
 		plan.OrderBy = qb.orderByExpr(expr, dir, true, titleExpr)
 		return plan, nil
 	case "date_viewed":
+		if qb.dateViewedStream {
+			return qb.dateViewedStreamSortPlan(dir, titleExpr), nil
+		}
 		expr, joins, args := qb.dateViewedSortPlan()
 		plan.Joins = joins
 		plan.Args = args
@@ -456,7 +473,9 @@ func (qb *QueryBuilder) buildRule(rule QueryRule) (string, error) {
 	case "last_watched":
 		return qb.buildLastWatchedClause(rule)
 	case "added_at":
-		return qb.buildTimestampRuleClause(qb.addedAtFilterExpr(), rule)
+		// The episode relation projects the episode's own created_at, the
+		// time episode_catalog_entries stores as episode_created_at.
+		return qb.buildTimestampRuleClause(qb.alias+".created_at", rule)
 	case "release_date":
 		return qb.buildReleaseDateClause(rule)
 	case querySortLatestEpisodeAdded:
@@ -479,6 +498,8 @@ func (qb *QueryBuilder) buildRule(rule QueryRule) (string, error) {
 		return qb.buildTextRuleClause(qb.alias+".episode_series_title", rule)
 	case ruleFieldDecade:
 		return qb.buildDecadeClause(rule)
+	case ruleFieldKeyword:
+		return qb.buildKeywordClause(queryColumnSQL(qb.alias, def.columnSQL), rule)
 	case querySortRuntime, querySortRatingTMDb, querySortRatingRTCritic, querySortRatingRTAudience:
 		return qb.buildNumericRuleClause(queryColumnSQL(qb.alias, def.columnSQL), rule)
 	case "resolution":
@@ -974,11 +995,10 @@ func (qb *QueryBuilder) buildWatchedClause(rule QueryRule) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("watched requires a boolean value")
 	}
-	clause := qb.userStateCompletionClause()
-	if !value {
-		return "NOT (" + clause + ")", nil
+	if value {
+		return qb.userStateCompletedClause(), nil
 	}
-	return clause, nil
+	return "NOT (" + qb.userStateCompletionClause() + ")", nil
 }
 
 func (qb *QueryBuilder) buildFavoriteClause(rule QueryRule) (string, error) {
@@ -1317,6 +1337,13 @@ func (qb *QueryBuilder) userStateCompletionClause() string {
 	qb.argIdx += 2
 	rowID := qb.alias + ".content_id"
 
+	// Leaf kinds complete via watch progress / completed history. Manga has
+	// no dedicated read-state source yet; it stays on the leaf path until
+	// manga catalog filtering is finalized rather than getting a
+	// collection-only interpretation.
+	if slices.Contains(leafCompletionScopes, qb.mediaScope) {
+		return qb.videoLeafCompletionSQL(rowID, base)
+	}
 	switch qb.mediaScope {
 	case "ebook":
 		return qb.ebookLeafCompletionSQL(rowID, base)
@@ -1325,12 +1352,6 @@ func (qb *QueryBuilder) userStateCompletionClause() string {
 	// No "season" case: season is not a valid media_scope, so a season-scoped
 	// query never reaches here. Season rows are encountered only under unscoped
 	// queries and are rolled up by the mi.type = 'season' branch below.
-	case "movie", "episode", "audiobook", "manga":
-		// Leaf kinds complete via watch progress / completed history. Manga has
-		// no dedicated read-state source yet; it stays on the leaf path until
-		// manga catalog filtering is finalized rather than getting a
-		// collection-only interpretation.
-		return qb.videoLeafCompletionSQL(rowID, base)
 	default:
 		return fmt.Sprintf(`(CASE
 		WHEN %[1]s.type = 'series' THEN %[2]s
@@ -1525,13 +1546,6 @@ func (qb *QueryBuilder) releaseDateSortExpr() string {
 		return fmt.Sprintf("%s.episode_air_date", qb.alias)
 	}
 	return ReleaseDateSortSQL(qb.alias)
-}
-
-func (qb *QueryBuilder) addedAtFilterExpr() string {
-	if isEpisodeCatalogScope(qb.mediaScope) {
-		return fmt.Sprintf("%s.episode_created_at", qb.alias)
-	}
-	return fmt.Sprintf("%s.created_at", qb.alias)
 }
 
 func (qb *QueryBuilder) orderByExpr(expr, dir string, nullsLast bool, titleExpr string) string {
@@ -1958,6 +1972,26 @@ func (qb *QueryBuilder) ebookPlaysSortPlan() (string, []string, []any) {
 func (qb *QueryBuilder) lastAirDateSortPlan() (string, []string) {
 	expr := queryColumnSQL(qb.alias, latestAvailableAirDateColumn)
 	return expr, nil // denormalized column — no JOIN required
+}
+
+// buildKeywordClause matches one of a title's keywords whole, the way a
+// title "is" rule compares text: a title matches "is anime" whether its
+// metadata wrote "anime" or "Anime". The keywords GIN index serves only exact
+// containment, so this reads each candidate's keywords; the rule's other
+// conditions and the library scope bound the candidates. is_not also matches
+// a title with no keywords.
+func (qb *QueryBuilder) buildKeywordClause(column string, rule QueryRule) (string, error) {
+	match, arg, err := textRuleClause("keyword", QueryRule{Field: rule.Field, Op: "is", Value: rule.Value}, qb.argIdx)
+	if err != nil {
+		return "", err
+	}
+	qb.args = append(qb.args, arg)
+	qb.argIdx++
+	clause := fmt.Sprintf("EXISTS (SELECT 1 FROM unnest(%s) AS keyword WHERE %s)", column, match)
+	if rule.Op == "is_not" {
+		return "NOT " + clause, nil
+	}
+	return clause, nil
 }
 
 func (qb *QueryBuilder) buildEqualityClause(column string, isArray bool, value any, negate bool) string {

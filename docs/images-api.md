@@ -145,7 +145,8 @@ expired signature, `503` for a storage failure, support `HEAD`, `Range`, and
 `ETag`, and enqueue repair for a missing revisioned cache object.
 
 Clients can cache image bytes by URL. A revisioned artwork URL, whose filename
-carries a content revision such as `w500.<revision>.webp`, stays the same for a
+carries a content revision such as `w500.<revision>.webp`, or a versioned avatar
+URL, whose directory carries one (`profile-avatars/<user>/<profile>/<revision>/w256.webp`), stays the same for a
 72-hour window on every server and works for the artwork lifetime past the
 window, which is 4 hours at the default of `s3.metadata_presign_expiry` and
 never more than 4 hours for a link held for the window. A freshly signed link
@@ -165,11 +166,12 @@ file without a revision, and a legacy chapter thumbnail. A library
 poster uploaded before posters were versioned is replaced in place at one key, so
 on S3 and token links each read at least one second after the last gets a new URL,
 and a local link changes every 15 minutes and revalidates with its `ETag`. A link
-requested for less than the default lifetime, such as a profile avatar (15 minutes)
+requested for less than the default lifetime, such as a legacy profile avatar (15 minutes)
 or a chapter thumbnail pushed in a playback event, takes no window: a local link
 works for that lifetime plus up to one 15-minute
 bucket, an S3 link for exactly that lifetime, and a token link for the token
-lifetime. A profile avatar is never a token link.
+lifetime. A profile avatar is never a token link. How a replaced or removed
+avatar is kept and deleted is in [blob storage](architecture/blob-storage.md#delivery).
 
 A link's `exp` limits cold reads at the origin. It does not recall bytes a
 client or a shared cache already holds, so each response carries its own
@@ -179,17 +181,43 @@ client or a shared cache already holds, so each response carries its own
   collection uploads, versioned library posters, chapter and marker thumbnails
   named by a digest, and seek-preview sheets, which a shared cache may keep for 30
   days;
-- `private, max-age=604800, immutable` for new personal collection uploads,
-  which only the requesting client keeps, for 7 days;
+- `private, max-age=604800, immutable` for new personal collection uploads and
+  versioned avatars, which only the requesting client keeps, for 7 days;
 - no long lifetime for any other key. The local route answers
   `private, max-age=<remaining>, immutable` for a key with a revision and
-  `private, no-cache` otherwise; an S3 object answers with the header it was
-  stored with and has none if it was stored without one.
+  `private, no-cache` otherwise (a key under `profile-avatars/` that is not a
+  versioned avatar always answers `private, no-cache`); an S3 object answers
+  with the header it was stored with and has none if it was stored without one.
 
 S3 objects carry the header from the upload that stores them; objects stored
 before the header was added keep none, and a header-less object limits only how
 long a URL is reused. Offline-download artwork answers the private 7-day value,
 and branding and overlay images the public 30-day value.
+
+## Profile avatars
+
+`GET /api/v2/profiles` returns `farm_avatars_supported: true` when the client
+can offer these presets. Hide the picker when the flag is absent. The upload
+capability, `avatar_upload_enabled`, is independent.
+
+Send `avatar` as `preset:farm-<id>` on profile creation or update. The
+profile and admin responses return the same reference, `avatar_source` set to
+`preset`, and a server-relative `avatar_url` such as
+`/profile-avatars/farm-cow.png`. Each PNG is 256 by 256 pixels. The IDs are
+
+| Category | IDs |
+|---|---|
+| Animals | cow, hen, pig, sheep, horse, sheepdog, cat, duck, goat, donkey, rabbit, alpaca |
+| Farmers | bea, otis, june, kit, dev, rosa, max, malik, hana, samir, lou, amina, tala, luis, mei, arun |
+| Harvest | corn, pumpkin, apple, carrot |
+| Buildings | barn, silo, windmill, farmhouse |
+| Machines | tractor, harvester, pickup, loader |
+
+The server maps old numbered and DiceBear presets to an animal by profile ID
+on reads and writes. Renaming a profile keeps its animal. A user can replace
+it with any preset or upload. Omit `avatar` on unrelated edits, send
+`null` to clear it, and use the avatar upload operation for custom images.
+An empty profile picture leaves clients free to show initials.
 
 ## Capability endpoint
 

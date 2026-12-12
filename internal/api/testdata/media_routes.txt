@@ -258,6 +258,7 @@ GET /api/v2/admin/insights/capabilities	non-media
 GET /api/v2/admin/insights/devices	non-media
 GET /api/v2/admin/insights/library	non-media
 GET /api/v2/admin/insights/people	non-media
+GET /api/v2/admin/insights/problems	non-media
 GET /api/v2/admin/insights/titles	non-media
 GET /api/v2/admin/insights/titles/{content_id}	non-media
 GET /api/v2/admin/invitations	non-media
@@ -350,6 +351,9 @@ GET /api/v2/admin/metadata/items	non-media
 POST /api/v2/admin/network-access/{provider}/connect	non-media
 POST /api/v2/admin/network-access/{provider}/disconnect	non-media
 GET /api/v2/admin/network-access/{provider}/status	non-media
+POST /api/v2/admin/node-pairings	non-media
+DELETE /api/v2/admin/node-pairings/{id}	non-media
+GET /api/v2/admin/node-pairings/{id}	non-media
 GET /api/v2/admin/node-sessions	non-media
 GET /api/v2/admin/nodes	non-media
 POST /api/v2/admin/nodes	non-media
@@ -903,6 +907,8 @@ DELETE /api/v2/markers/files/{file_id}/{segment}	non-media
 GET /api/v2/markers/items/{item_id}	non-media
 PUT /api/v2/markers/items/{item_id}	non-media
 GET /api/v2/network-access/capabilities	non-media
+GET /api/v2/node-pairings/{id}/binary	non-media
+POST /api/v2/node-pairings/{id}/redeem	non-media
 GET /api/v2/not-interested	non-media
 DELETE /api/v2/not-interested/{item_id}	non-media
 GET /api/v2/not-interested/{item_id}	non-media
@@ -980,6 +986,9 @@ POST /api/v2/playback/start	non-media
 GET /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
 HEAD /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
 GET /api/v2/playback/transcode/{session_id}/segment/{name}	non-media
+GET /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
+HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
+GET /api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}	non-media
 DELETE /api/v2/playback/{session_id}	non-media
 POST /api/v2/playback/{session_id}/progress	non-media
 POST /api/v2/playback/{session_id}/replan	non-media
@@ -1455,6 +1464,7 @@ GET /api/v2/admin/insights/capabilities	non-media
 GET /api/v2/admin/insights/devices	non-media
 GET /api/v2/admin/insights/library	non-media
 GET /api/v2/admin/insights/people	non-media
+GET /api/v2/admin/insights/problems	non-media
 GET /api/v2/admin/insights/titles	non-media
 GET /api/v2/admin/insights/titles/{content_id}	non-media
 GET /api/v2/admin/invitations	non-media
@@ -1547,6 +1557,9 @@ GET /api/v2/admin/metadata/items	non-media
 POST /api/v2/admin/network-access/{provider}/connect	non-media
 POST /api/v2/admin/network-access/{provider}/disconnect	non-media
 GET /api/v2/admin/network-access/{provider}/status	non-media
+POST /api/v2/admin/node-pairings	non-media
+DELETE /api/v2/admin/node-pairings/{id}	non-media
+GET /api/v2/admin/node-pairings/{id}	non-media
 GET /api/v2/admin/node-sessions	non-media
 GET /api/v2/admin/nodes	non-media
 POST /api/v2/admin/nodes	non-media
@@ -2100,6 +2113,8 @@ DELETE /api/v2/markers/files/{file_id}/{segment}	non-media
 GET /api/v2/markers/items/{item_id}	non-media
 PUT /api/v2/markers/items/{item_id}	non-media
 GET /api/v2/network-access/capabilities	non-media
+GET /api/v2/node-pairings/{id}/binary	non-media
+POST /api/v2/node-pairings/{id}/redeem	non-media
 GET /api/v2/not-interested	non-media
 DELETE /api/v2/not-interested/{item_id}	non-media
 GET /api/v2/not-interested/{item_id}	non-media
@@ -2177,6 +2192,9 @@ POST /api/v2/playback/start	non-media
 GET /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
 HEAD /api/v2/playback/transcode/{session_id}/master.m3u8	non-media
 GET /api/v2/playback/transcode/{session_id}/segment/{name}	non-media
+GET /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
+HEAD /api/v2/playback/transcode/{session_id}/st/{st}/master.m3u8	non-media
+GET /api/v2/playback/transcode/{session_id}/st/{st}/segment/{name}	non-media
 DELETE /api/v2/playback/{session_id}	non-media
 POST /api/v2/playback/{session_id}/progress	non-media
 POST /api/v2/playback/{session_id}/replan	non-media

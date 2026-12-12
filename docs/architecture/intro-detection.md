@@ -43,9 +43,16 @@ for a single item does not take the lock.
    the episode. Other files of the same episode with a matching duration copy
    the result (`episode-version-copy:v1`).
 
+   Intro and credits detection trim each title, read typographic dashes as
+   hyphens and strip a leading chapter number and its separator. For example,
+   `03 - OP`, `3–OP` and `3. OP` all count as `OP`. The tags `OP` and `ED`
+   must be uppercase.
+
    A title is intro-like when it holds the word `Intro` or `Introduction`,
-   starts with `OP`, or names the opening, with typographic dashes read as
-   hyphens: `Opening` followed by what plays (`Opening Credits`,
+   is `OP` in upper case after any chapter number, alone or followed by a
+   number or by a space, colon or hyphen and more text (`OP`, `OP2`,
+   `OP: <song>`, `3. OP`), or names the opening, with typographic dashes read
+   as hyphens: `Opening` followed by what plays (`Opening Credits`,
    `Opening & Credits`, `Opening Titles`, `Opening Theme`, `Opening Sequence`,
    `Opening Song`, `Opening Video`) anywhere in the title except right after a
    letter, digit or dash; after any chapter number, `Opening` alone or followed
@@ -61,8 +68,8 @@ for a single item does not take the lock.
    Many anime releases title the cold open `Intro` and the opening song `OP`.
    So when any file of the season group (below), the file itself included,
    has an opening song chapter (`OP`, `OP2`, `OP: …`, `Opening`, `Opening 2`,
-   `Opening: …`, `Opening - …` or `Opening- …`, the `Opening` forms also after
-   a chapter number as in `3. Opening`, but not `Opening Credits`,
+   `Opening: …`, `Opening - …` or `Opening- …`, each also after a chapter
+   number as in `3. OP` or `3. Opening`, but not `Opening Credits`,
    `Opening-Night` or `Opening (…)`), an `Intro` or `Introduction` chapter
    there is read as a cold open and is not the intro.
    This list is narrower than the intro titles above because one such chapter
@@ -176,8 +183,9 @@ for a single item does not take the lock.
    - The group's input signature includes its manual anchors' files and
      bounds, so the next run analyzes the season again after a person sets,
      moves, or clears one. It also includes a digest of its files' chapter
-     titles and bounds, because a new probe of an unchanged file can read
-     chapters differently. A save does not start that analysis itself. An
+     titles and bounds. The digest uses normalized titles so that a newly
+     recognized opening can place intros on other episodes even when the
+     season already had an opening. A save does not start that analysis itself. An
      intro an anchor placed is withdrawn when that analysis has every
      fingerprint and places none on the file, even in a group with held-out
      files: manual anchors are read each time, so a held-out file cannot be
@@ -408,7 +416,7 @@ end within 15 seconds of the end of the file becomes the end of the file.
 
 1. **Chapters.** The last run of adjacent chapters titled like credits
    (`Credits`, `End Credits`, `End Titles`, `Outro`, case-sensitive `ED`,
-   `ED2`, `ED: …`, or `Ending`) is the credits (`credits-chapter:v1`,
+   `ED2`, `ED: …`, `5. ED`, or `Ending`) is the credits (`credits-chapter:v1`,
    confidence 0.95), so an `ED` song followed by a `Credits` chapter is one
    segment. Titles that name an intro, a scene around the credits
    (`Post-Credits`, `Mid-Credits`, `After Credits`, `Pre-Credits`), the end
@@ -425,9 +433,10 @@ end within 15 seconds of the end of the file becomes the end of the file.
    end of the file. Chapter credits are authoritative, so they outrank every
    audio and video result. When a file's chapters no longer produce the
    chapter or version-copy credits stored for it, such as after a remux or a
-   change to these title rules, analysis withdraws them and analyzes the
-   file's season again, even when its stored analysis still stands, so audio
-   or video can replace them.
+   change to these title rules, analysis withdraws them and compares the
+   season again. The credits comparison hashes normalized chapter titles,
+   so if an upgrade rules out a chapter such as `Post – Credits` and the run
+   stops after withdrawal, the next run can still find a replacement.
 2. **Version copy.** Another file of the same episode whose duration is
    within three seconds copies the chapter result of the closest such
    version, keeping its distance from the end of the file (`credits-version-copy:v1`, confidence 0.85). Credits

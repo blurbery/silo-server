@@ -241,20 +241,6 @@ func (s *postgresCatalogCapableStore) SupersededEpisodeProgressIDs(_ context.Con
 	return map[string]struct{}{"episode-1": {}}, nil
 }
 
-// completionCapableStore records both completion entry points so the decorator
-// test exercises the production capability assertion and argument forwarding.
-type completionCapableStore struct {
-	call func(context.Context, string, string, []string) (map[string]bool, error)
-}
-
-func (s completionCapableStore) SeriesCompletion(ctx context.Context, profileID string, ids []string) (map[string]bool, error) {
-	return s.call(ctx, "series", profileID, ids)
-}
-
-func (s completionCapableStore) SeasonCompletion(ctx context.Context, profileID string, ids []string) (map[string]bool, error) {
-	return s.call(ctx, "season", profileID, ids)
-}
-
 func TestInterestTrackingStorePreservesCombinedPostgresCatalogCapabilities(t *testing.T) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -271,16 +257,10 @@ func TestInterestTrackingStorePreservesCombinedPostgresCatalogCapabilities(t *te
 		t.Fatal("test setup: SQLite store does not implement DeviceRegistry")
 	}
 	catalogStore := &postgresCatalogCapableStore{UserStore: base, DeviceRegistry: registry}
-	completionCalled := false
-	completionStore := completionCapableStore{call: func(_ context.Context, kind, profile string, ids []string) (map[string]bool, error) {
-		completionCalled = kind == "series" && profile == "p1" && len(ids) == 1 && ids[0] == "series-1"
-		return map[string]bool{"series-1": true}, nil
-	}}
 	inner := &struct {
 		*postgresCatalogCapableStore
-		userstore.EpisodeParentCompletionStore
 		userstore.DeviceSettingsStore
-	}{catalogStore, completionStore, nil}
+	}{catalogStore, nil}
 	provider := WrapUserStoreProvider(preferenceTransactionTestProvider{store: inner}, &System{})
 	wrapped, err := provider.ForUser(context.Background(), 1)
 	if err != nil {
@@ -321,14 +301,6 @@ func TestInterestTrackingStorePreservesCombinedPostgresCatalogCapabilities(t *te
 	}
 	if _, ok := got["episode-1"]; !ok || len(got) != 1 {
 		t.Fatalf("superseded = %v, want episode-1", got)
-	}
-	completion, ok := wrapped.(userstore.EpisodeParentCompletionStore)
-	if !ok {
-		t.Fatal("combined wrapper dropped EpisodeParentCompletionStore")
-	}
-	completed, err := completion.SeriesCompletion(context.Background(), "p1", []string{"series-1"})
-	if err != nil || !completed["series-1"] || !completionCalled {
-		t.Fatalf("completion forwarding failed: %v, %v", completed, err)
 	}
 	if !inner.rollupCalled || !inner.supersededCalled {
 		t.Fatalf("capability forwarding calls: rollup=%v superseded=%v, want both true",
