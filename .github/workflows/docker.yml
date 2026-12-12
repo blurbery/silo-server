@@ -203,7 +203,12 @@ jobs:
 
   build:
     needs: [prepare, darwin-node]
-    if: "!cancelled() && needs.prepare.result == 'success' && needs.darwin-node.result == 'success'"
+    # Fork: the signed darwin node needs upstream's Apple signing keys, so the
+    # fork builds without it and the Dockerfile compiles an unsigned node.
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.darwin-node.result == 'success' ||
+       (github.repository != 'Silo-Server/silo-server' && needs.darwin-node.result == 'skipped'))
     strategy:
       fail-fast: false
       matrix:
