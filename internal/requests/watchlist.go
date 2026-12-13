@@ -523,7 +523,7 @@ func (s *Service) WatchlistRequestStates(ctx context.Context, viewer Viewer, tit
 		}
 		for _, t := range group {
 			req := t.requestOf(active)
-			state := requestStateFor(viewer, policy, presence[t.TMDBID].Available, req)
+			state := requestStateFor(viewer, policy, presence[t.TMDBID].Available, req, s.externalRequest(mediaType, t.TMDBID))
 			state.Following = req != nil && following[req.TMDBID]
 			key := WatchlistKey{MediaType: mediaType, TMDBID: t.TMDBID}
 			out[key] = state

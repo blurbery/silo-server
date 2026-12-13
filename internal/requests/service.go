@@ -98,6 +98,7 @@ type Service struct {
 	titleObserver     TitleObserver
 	discoverSnapshots DiscoverSnapshots
 	discoverRefresher DiscoverListRefresher
+	externalActive    ExternalActiveTitles // fork carry: fork_media_manager.go
 	Now               func() time.Time
 }
 
@@ -701,7 +702,7 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, mediaType MediaT
 			available = !more
 		}
 	}
-	primaryState := requestStateFor(viewer, policy, available, primaryRequests[raw.ID])
+	primaryState := requestStateFor(viewer, policy, available, primaryRequests[raw.ID], s.externalRequest(mediaType, raw.ID))
 	primaryState.Following = primaryRequests[raw.ID] != nil && primaryFollowing[raw.ID]
 	if primaryState.Download, err = s.activeRequestDownload(ctx, primaryRequests[raw.ID]); err != nil {
 		return nil, err
@@ -1928,7 +1929,7 @@ func (s *Service) enrichPageWithCeiling(ctx context.Context, viewer Viewer, raw 
 		}
 		match := available[mediaType][item.ID]
 		activeRequest := active[mediaType][item.ID]
-		state := requestStateFor(viewer, policy, match.Available, activeRequest)
+		state := requestStateFor(viewer, policy, match.Available, activeRequest, s.externalRequest(mediaType, item.ID))
 		state.Following = activeRequest != nil && following[mediaType][item.ID]
 		out.Results = append(out.Results, MediaResult{
 			MediaType:        mediaType,
@@ -3441,13 +3442,15 @@ func (s *Service) now() time.Time {
 	return time.Now().UTC()
 }
 
-func requestStateFor(viewer Viewer, policy EffectivePolicy, available bool, req *Request) RequestState {
+func requestStateFor(viewer Viewer, policy EffectivePolicy, available bool, req *Request, external ExternalRequest) RequestState {
 	if req != nil {
 		return activeRequestState(viewer, req)
 	}
 	switch {
 	case available:
 		return RequestState{Requestable: false, Reason: "already_available"}
+	case external.Active:
+		return externalRequestState(external)
 	case !policy.RequestsEnabled:
 		return RequestState{Requestable: false, Reason: "requests_disabled"}
 	case policy.Blocked:
