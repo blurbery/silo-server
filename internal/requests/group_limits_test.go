@@ -98,7 +98,7 @@ func TestAccountSwitchBlocksRequestState(t *testing.T) {
 	if !policy.Blocked {
 		t.Fatalf("policy = %+v, want blocked by the account's requests switch", policy)
 	}
-	if state := requestStateFor(testViewer(1), policy, false, nil); state.Requestable || state.Reason != "blocked" {
+	if state := requestStateFor(testViewer(1), policy, false, nil, ExternalRequest{}); state.Requestable || state.Reason != "blocked" {
 		t.Fatalf("state = %+v, want not requestable: blocked", state)
 	}
 }

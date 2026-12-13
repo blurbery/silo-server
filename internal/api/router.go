@@ -1161,6 +1161,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		watchlistRequestWithdrawer = requestSvc
 		requestSvc.SetWatchlistPreference(mediarequests.StoreWatchlistPreference{Stores: deps.UserStoreProvider})
 		AttachRequestRouter(requestSvc, deps.PluginService)
+		attachMediaManagerActiveFromEnv(deps.AppContext, requestSvc) // fork carry
 		requestSvc.SetAnimeIndex(animeids.NewStore(deps.DB))
 		requestSvc.SetGroupPolicyProvider(accessGroupStore)
 		if userRepo != nil {
