@@ -21,7 +21,7 @@ import (
 // it off; it never stops startup.
 const (
 	envMediaManagerURL    = "SILO_MEDIA_MANAGER_URL"
-	envMediaManagerAPIKey = "SILO_MEDIA_MANAGER_API_KEY"
+	envMediaManagerAPIKey = "SILO_MEDIA_MANAGER_API_KEY" //nolint:gosec // an environment variable name, not a credential
 )
 
 // attachMediaManagerActive starts polling Media Manager's active request list

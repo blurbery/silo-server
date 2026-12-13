@@ -223,7 +223,7 @@ func (m *MediaManagerActive) fetch(ctx context.Context) (map[externalKey]Status,
 	for _, r := range *decoded.Requests {
 		var mediaType MediaType
 		switch r.MediaType {
-		case "movie":
+		case string(MediaTypeMovie):
 			mediaType = MediaTypeMovie
 		case "tv":
 			mediaType = MediaTypeSeries
