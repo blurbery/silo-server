@@ -103,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             for name in appended:
                 if name in APPENDED:
                     body[name] = APPENDED[name]()
+        elif path == f"/3/tv/{SERIES_ID}/aggregate_credits":
+            body = APPENDED["aggregate_credits"]()
         elif path == f"/3/tv/{SERIES_ID}/content_ratings":
             body = APPENDED["content_ratings"]()
         elif path == f"/3/tv/{SERIES_ID}/external_ids":
