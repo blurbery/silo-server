@@ -1061,8 +1061,10 @@ func (c *Client) WatchProviders(ctx context.Context, mediaType, region string) (
 // IDs, recommendations, and the appropriate certification feed, returning a
 // normalized MediaDetail. mediaType accepts Silo-facing "movie" or "series".
 //
-// Cast is sorted by TMDB billing order and capped at 24 entries to keep the
-// payload bounded.
+// A movie's cast is sorted by TMDB billing order. A series' cast comes from
+// its aggregate credits, which cover every season, and is sorted by episode
+// count; TMDB's plain series credits list only the latest season. Both are
+// capped at 24 entries to keep the payload bounded.
 //
 // A detail is cached for mediaDetailCacheTTL, and concurrent callers for one
 // title share a fetch. Each caller gets its own copy.
@@ -1084,7 +1086,7 @@ func (c *Client) GetMediaDetail(ctx context.Context, mediaType string, id int) (
 	case "series", "tv":
 		mediaType = "tv"
 		fetch = func(fetchCtx context.Context) (*MediaDetail, error) {
-			path := fmt.Sprintf("/tv/%d?append_to_response=credits,external_ids,recommendations,content_ratings,keywords", id)
+			path := fmt.Sprintf("/tv/%d?append_to_response=credits,aggregate_credits,external_ids,recommendations,content_ratings,keywords", id)
 			var resp tvDetailResponse
 			if err := c.doGet(fetchCtx, path, &resp); err != nil {
 				return nil, err
@@ -1160,6 +1162,7 @@ func cloneMediaDetail(detail *MediaDetail) *MediaDetail {
 	cloned.Seasons = slices.Clone(detail.Seasons)
 	cloned.Cast = slices.Clone(detail.Cast)
 	cloned.Creators = slices.Clone(detail.Creators)
+	cloned.Crew = slices.Clone(detail.Crew)
 	cloned.Recommendations = slices.Clone(detail.Recommendations)
 	return &cloned
 }
@@ -1208,6 +1211,7 @@ func normalizeMovieDetail(resp *movieDetailResponse) *MediaDetail {
 	if resp.Credits != nil {
 		detail.Cast = normalizeCast(resp.Credits.Cast)
 		detail.Director = pickDirector(resp.Credits.Crew)
+		detail.Crew = normalizeCrew(resp.Credits.Crew)
 	}
 	if resp.Recommendations != nil {
 		detail.Recommendations = make([]MediaResult, 0, len(resp.Recommendations.Results))
@@ -1274,14 +1278,27 @@ func normalizeTVDetail(resp *tvDetailResponse) *MediaDetail {
 		detail.IMDbID = resp.ExternalIDs.IMDbID
 		detail.TVDBID = resp.ExternalIDs.TVDBID
 	}
+	var crew []MediaCrewMember
+	if resp.AggregateCredits != nil {
+		detail.Cast = normalizeAggregateCast(resp.AggregateCredits.Cast)
+		crew = normalizeAggregateCrew(resp.AggregateCredits.Crew)
+	}
+	// A response without aggregate credits still shows the latest season's.
 	if resp.Credits != nil {
-		detail.Cast = normalizeCast(resp.Credits.Cast)
+		if len(detail.Cast) == 0 {
+			detail.Cast = normalizeCast(resp.Credits.Cast)
+		}
+		if len(crew) == 0 {
+			crew = normalizeCrew(resp.Credits.Crew)
+		}
 	}
 	for _, person := range resp.CreatedBy {
 		if name := strings.TrimSpace(person.Name); name != "" {
 			detail.Creators = append(detail.Creators, name)
+			detail.Crew = append(detail.Crew, MediaCrewMember{Name: name, Job: crewJobCreator, ProfilePath: person.ProfilePath})
 		}
 	}
+	detail.Crew = append(detail.Crew, crew...)
 	if resp.Recommendations != nil {
 		detail.Recommendations = make([]MediaResult, 0, len(resp.Recommendations.Results))
 		for _, item := range resp.Recommendations.Results {
@@ -1338,7 +1355,6 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].Order < sorted[j].Order
 	})
-	const maxCast = 24
 	if len(sorted) > maxCast {
 		sorted = sorted[:maxCast]
 	}
@@ -1356,6 +1372,157 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
 		})
 	}
 	return out
+}
+
+const (
+	maxCast = 24
+	// maxCrewPerGroup caps the directors and the writers separately, so a
+	// long-running series' directors don't push its writers out.
+	maxCrewPerGroup = 8
+
+	crewJobCreator  = "Creator"
+	crewJobDirector = "Director"
+)
+
+// normalizeAggregateCast turns a series' whole-run cast into the detail's
+// cast: the people in the most episodes first, each with the character they
+// played longest. Episode count rather than billing order, because an
+// aggregate entry's order comes from single seasons, so a one-season guest
+// can outrank a regular of twenty years. Billing order breaks ties, which
+// keeps a new series (everyone in every episode) in billing order.
+//
+// Order in the result is the position in this list, so a client that sorts
+// by it keeps the sequence.
+func normalizeAggregateCast(cast []aggregateCastEntry) []MediaCastMember {
+	sorted := make([]aggregateCastEntry, 0, len(cast))
+	for _, member := range cast {
+		if strings.TrimSpace(member.Name) != "" {
+			sorted = append(sorted, member)
+		}
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].TotalEpisodeCount != sorted[j].TotalEpisodeCount {
+			return sorted[i].TotalEpisodeCount > sorted[j].TotalEpisodeCount
+		}
+		return sorted[i].Order < sorted[j].Order
+	})
+	if len(sorted) > maxCast {
+		sorted = sorted[:maxCast]
+	}
+	var out []MediaCastMember
+	for i, member := range sorted {
+		// The most-credited role that names a character; the first listed
+		// wins a tie.
+		character, episodes := "", -1
+		for _, role := range member.Roles {
+			if name := strings.TrimSpace(role.Character); name != "" && role.EpisodeCount > episodes {
+				character, episodes = name, role.EpisodeCount
+			}
+		}
+		out = append(out, MediaCastMember{
+			Name:        strings.TrimSpace(member.Name),
+			Character:   character,
+			ProfilePath: member.ProfilePath,
+			Order:       i,
+		})
+	}
+	return out
+}
+
+// isWritingJob reports whether a TMDB job credits someone with writing the
+// title itself. The Writing department also holds source credits such as
+// "Novel" and "Characters", which are left out.
+func isWritingJob(job string) bool {
+	switch strings.ToLower(strings.TrimSpace(job)) {
+	case "writer", "screenplay", "story", "teleplay":
+		return true
+	}
+	return false
+}
+
+// normalizeCrew lists a title's directors, then its writers, in TMDB's
+// order, each group capped at maxCrewPerGroup. A person appears once per
+// group, under the first matching job.
+func normalizeCrew(crew []crewEntry) []MediaCrewMember {
+	var directors, writers []MediaCrewMember
+	seenDirector, seenWriter := map[string]bool{}, map[string]bool{}
+	for _, member := range crew {
+		name := strings.TrimSpace(member.Name)
+		if name == "" {
+			continue
+		}
+		key := crewKey(member.ID, name)
+		entry := MediaCrewMember{Name: name, Job: strings.TrimSpace(member.Job), ProfilePath: member.ProfilePath}
+		switch {
+		case strings.EqualFold(entry.Job, crewJobDirector):
+			if !seenDirector[key] && len(directors) < maxCrewPerGroup {
+				seenDirector[key] = true
+				directors = append(directors, entry)
+			}
+		case isWritingJob(entry.Job):
+			if !seenWriter[key] && len(writers) < maxCrewPerGroup {
+				seenWriter[key] = true
+				writers = append(writers, entry)
+			}
+		}
+	}
+	return append(directors, writers...)
+}
+
+// normalizeAggregateCrew lists a series' directors, then its writers, each
+// group by episode count and capped at maxCrewPerGroup. A writer's job is the
+// writing job they hold for the most episodes.
+func normalizeAggregateCrew(crew []aggregateCrewEntry) []MediaCrewMember {
+	type credited struct {
+		member   MediaCrewMember
+		episodes int
+	}
+	var directors, writers []credited
+	for _, member := range crew {
+		name := strings.TrimSpace(member.Name)
+		if name == "" {
+			continue
+		}
+		directed, written, writingJob, writingJobEpisodes := 0, 0, "", -1
+		for _, job := range member.Jobs {
+			title := strings.TrimSpace(job.Job)
+			switch {
+			case strings.EqualFold(title, crewJobDirector):
+				directed += max(job.EpisodeCount, 1)
+			case isWritingJob(title):
+				written += max(job.EpisodeCount, 1)
+				if job.EpisodeCount > writingJobEpisodes {
+					writingJob, writingJobEpisodes = title, job.EpisodeCount
+				}
+			}
+		}
+		if directed > 0 {
+			directors = append(directors, credited{MediaCrewMember{Name: name, Job: crewJobDirector, ProfilePath: member.ProfilePath}, directed})
+		}
+		if written > 0 {
+			writers = append(writers, credited{MediaCrewMember{Name: name, Job: writingJob, ProfilePath: member.ProfilePath}, written})
+		}
+	}
+	var out []MediaCrewMember
+	for _, group := range [][]credited{directors, writers} {
+		sort.SliceStable(group, func(i, j int) bool { return group[i].episodes > group[j].episodes })
+		if len(group) > maxCrewPerGroup {
+			group = group[:maxCrewPerGroup]
+		}
+		for _, c := range group {
+			out = append(out, c.member)
+		}
+	}
+	return out
+}
+
+// crewKey identifies a person within one credits list: by TMDB id, or by
+// name when the entry carries none.
+func crewKey(id int, name string) string {
+	if id > 0 {
+		return strconv.Itoa(id)
+	}
+	return "name:" + name
 }
 
 func pickDirector(crew []crewEntry) string {

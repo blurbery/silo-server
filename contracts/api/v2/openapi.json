@@ -59885,6 +59885,33 @@
         ],
         "type": "object"
       },
+      "RequestMediaCrewMember": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "description": "TMDB's English job name, such as Director, Writer, Screenplay, Story or Teleplay, or Creator for a series creator. Treat an unknown value as a writing credit",
+            "examples": [
+              "Director"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "examples": [
+              "Michael Mann"
+            ],
+            "type": "string"
+          },
+          "profile_path": {
+            "description": "TMDB image path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "job"
+        ],
+        "type": "object"
+      },
       "RequestMediaDetail": {
         "additionalProperties": false,
         "properties": {
@@ -59900,7 +59927,7 @@
             "type": "string"
           },
           "cast": {
-            "description": "Empty, never null",
+            "description": "Empty, never null. In display order. A series lists its cast across every season, the people in the most episodes first, each with the character they played longest",
             "items": {
               "$ref": "#/components/schemas/RequestMediaCastMember"
             },
@@ -59916,6 +59943,13 @@
             "description": "Empty, never null",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "crew": {
+            "description": "Empty, never null. The creators (series), then directors, then writers, as people with photos. A person holding several of these jobs appears once for each. director and creators carry the same names as plain strings",
+            "items": {
+              "$ref": "#/components/schemas/RequestMediaCrewMember"
             },
             "type": "array"
           },
@@ -60082,6 +60116,7 @@
           "networks",
           "cast",
           "creators",
+          "crew",
           "recommendations",
           "availability",
           "request",

@@ -477,6 +477,13 @@ type MediaCastMember struct {
 	Order       int    `json:"order"`
 }
 
+// MediaCrewMember is one creator, director or writer of a title.
+type MediaCrewMember struct {
+	Name        string `json:"name"`
+	Job         string `json:"job"`
+	ProfilePath string `json:"profile_path,omitempty"`
+}
+
 type MediaDetail struct {
 	MediaType           MediaType         `json:"media_type"`
 	TMDBID              int               `json:"tmdb_id"`
@@ -506,6 +513,7 @@ type MediaDetail struct {
 	Cast                []MediaCastMember `json:"cast,omitempty"`
 	Director            string            `json:"director,omitempty"`
 	Creators            []string          `json:"creators,omitempty"`
+	Crew                []MediaCrewMember `json:"crew,omitempty"`
 	Recommendations     []MediaResult     `json:"recommendations,omitempty"`
 	Availability        Availability      `json:"availability"`
 	LibraryContentID    string            `json:"library_content_id,omitempty"`
