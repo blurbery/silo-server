@@ -1,0 +1,237 @@
+# Before-and-after captures of a long-running series' request page: its cast
+# was empty because the detail read only the latest season's credits. Builds
+# the server and web app at BEFORE_REF and FIX_REF on free ubuntu-24.04
+# runners, points both at a fake TMDB serving one made-up series, and
+# screenshots the title page.
+#
+# The workflow and sim/ live on a sim/* branch of the fork. The server source
+# is checked out separately (src/).
+name: sim-cast series request cast
+
+on:
+  push:
+    branches:
+      - 'sim/aggregate-cast-*'
+  workflow_dispatch:
+    inputs:
+      fix_ref:
+        description: Branch, tag or SHA holding the fix ("after")
+        default: fix/request-series-aggregate-cast
+        required: false
+      before_ref:
+        description: Branch, tag or SHA without the fix ("before")
+        default: ed881c659
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-cast-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIX_REF: ${{ inputs.fix_ref || 'fix/request-series-aggregate-cast' }}
+  BEFORE_REF: ${{ inputs.before_ref || 'ed881c659' }}
+
+jobs:
+  capture:
+    name: capture (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      SIM_API_PORT: '8080'
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client
+          pkg-config --modversion vips
+
+      - name: Check out the capture harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then ref="$BEFORE_REF"; else ref="$FIX_REF"; fi
+          sha=""
+          for candidate in "origin/$ref" "$ref"; do
+            if sha=$(git rev-parse --verify --quiet "${candidate}^{commit}"); then break; fi
+            sha=""
+          done
+          if [ -z "$sha" ]; then
+            git fetch --quiet --filter=blob:none origin "$ref" || true
+            sha=$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}") || { echo "::error::cannot resolve $ref"; exit 1; }
+          fi
+          git checkout --quiet --detach "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Start the fake TMDB
+        run: |
+          # The server's TMDB address is fixed, so the runner resolves it to a
+          # local stand-in with a throwaway certificate only Silo trusts.
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+            -keyout "$RUNNER_TEMP/tmdb.key" -out "$RUNNER_TEMP/tmdb.crt" \
+            -subj "/CN=api.themoviedb.org" -addext "subjectAltName=DNS:api.themoviedb.org" 2>/dev/null
+          cat /etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/tmdb.crt" > "$RUNNER_TEMP/ca-bundle.crt"
+          echo "127.0.0.1 api.themoviedb.org" | sudo tee -a /etc/hosts > /dev/null
+          sudo nohup python3 -I harness/sim/fake_tmdb.py \
+            --cert "$RUNNER_TEMP/tmdb.crt" --key "$RUNNER_TEMP/tmdb.key" \
+            --log "$RUNNER_TEMP/tmdb.log" > "$RUNNER_TEMP/tmdb.out" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS --cacert "$RUNNER_TEMP/tmdb.crt" "https://api.themoviedb.org/3/tv/900001" > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/tmdb.out"; exit 1
+
+      - name: Start Silo
+        run: |
+          mkdir -p "$RUNNER_TEMP/silo-run" "$RUNNER_TEMP/silo-data"/{plugins,artwork,transcode,downloads}
+          chmod 700 "$RUNNER_TEMP/silo-data/plugins"
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          # Throwaway master key for this run only.
+          SECRET_KEY="$(openssl rand -base64 48)"
+          export SECRET_KEY
+          export SSL_CERT_FILE="$RUNNER_TEMP/ca-bundle.crt"
+          export SILO_TMDB_API_KEY=sim-key
+          export REDIS_URL='redis://127.0.0.1:6379'
+          export MODE=integrated PORT="$SIM_API_PORT" JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0
+          export SILO_BACKUP_ENABLED=false
+          export SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$RUNNER_TEMP/silo-data/plugins"
+          export SILO_ARTWORK_PATH="$RUNNER_TEMP/silo-data/artwork"
+          export SILO_TRANSCODE_DIR="$RUNNER_TEMP/silo-data/transcode"
+          export SILO_DOWNLOAD_ARTIFACT_DIR="$RUNNER_TEMP/silo-data/downloads"
+          cd "$RUNNER_TEMP/silo-run"
+          nohup "$RUNNER_TEMP/silo" > "$RUNNER_TEMP/silo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/silo.pid"
+
+      - name: Create the administrator and turn requests on
+        run: |
+          python3 -I harness/sim/bootstrap.py \
+            --api "http://127.0.0.1:$SIM_API_PORT" \
+            --pid-file "$RUNNER_TEMP/silo.pid" \
+            --state "$RUNNER_TEMP/sim-state.json"
+
+      - name: Capture the title page
+        working-directory: harness/sim
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+          node capture.mjs \
+            --base "http://127.0.0.1:$SIM_API_PORT" \
+            --state "$RUNNER_TEMP/sim-state.json" \
+            --rev "$SIM_REV" --sha "$SIM_SHA" \
+            --out "$RUNNER_TEMP/sim-out"
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/sim-out/summary.md" ]; then
+            cat "$RUNNER_TEMP/sim-out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Stop Silo and collect its log
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/silo.pid" ]; then kill "$(cat "$RUNNER_TEMP/silo.pid")" 2>/dev/null || true; fi
+          mkdir -p "$RUNNER_TEMP/sim-out"
+          cp "$RUNNER_TEMP/silo.log" "$RUNNER_TEMP/sim-out/silo.log" 2>/dev/null || true
+          sudo cat "$RUNNER_TEMP/tmdb.log" > "$RUNNER_TEMP/sim-out/tmdb-requests.log" 2>/dev/null || true
+          tail -n 60 "$RUNNER_TEMP/silo.log" 2>/dev/null || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-cast-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn
