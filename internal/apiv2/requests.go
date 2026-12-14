@@ -74,6 +74,14 @@ type RequestMediaCastMember struct {
 	Order       int    `json:"order" example:"0"`
 }
 
+// RequestMediaCrewMember is one creator, director or writer on a detail
+// document.
+type RequestMediaCrewMember struct {
+	Name        string `json:"name" example:"Michael Mann"`
+	Job         string `json:"job" doc:"TMDB's English job name, such as Director, Writer, Screenplay, Story or Teleplay, or Creator for a series creator. Treat an unknown value as a writing credit" example:"Director"`
+	ProfilePath string `json:"profile_path,omitempty" doc:"TMDB image path"`
+}
+
 // RequestMediaDetail is the full detail document of one piece of media.
 type RequestMediaDetail struct {
 	MediaType           string                   `json:"media_type" doc:"movie or series" example:"movie"`
@@ -101,9 +109,10 @@ type RequestMediaDetail struct {
 	FirstAirDate        string                   `json:"first_air_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
 	LastAirDate         string                   `json:"last_air_date,omitempty" format:"date" doc:"Calendar date, YYYY-MM-DD"`
 	Networks            []string                 `json:"networks" doc:"Empty, never null"`
-	Cast                []RequestMediaCastMember `json:"cast" doc:"Empty, never null"`
+	Cast                []RequestMediaCastMember `json:"cast" doc:"Empty, never null. In display order. A series lists its cast across every season, the people in the most episodes first, each with the character they played longest"`
 	Director            string                   `json:"director,omitempty"`
 	Creators            []string                 `json:"creators" doc:"Empty, never null"`
+	Crew                []RequestMediaCrewMember `json:"crew" doc:"Empty, never null. The creators (series), then directors, then writers, as people with photos. A person holding several of these jobs appears once for each. director and creators carry the same names as plain strings"`
 	Recommendations     []RequestMediaResult     `json:"recommendations" doc:"Empty, never null"`
 	Availability        string                   `json:"availability" doc:"missing or available in this server's catalog" example:"missing"`
 	LibraryContentID    string                   `json:"library_content_id,omitempty" doc:"The catalog item when the media is available"`
@@ -965,6 +974,10 @@ func requestMediaDetailOf(d *mediarequests.MediaDetail) RequestMediaDetail {
 	for _, c := range d.Cast {
 		cast = append(cast, RequestMediaCastMember{Name: c.Name, Character: c.Character, ProfilePath: c.ProfilePath, Order: c.Order})
 	}
+	crew := make([]RequestMediaCrewMember, 0, len(d.Crew))
+	for _, c := range d.Crew {
+		crew = append(crew, RequestMediaCrewMember(c))
+	}
 	return RequestMediaDetail{
 		MediaType: string(d.MediaType), TMDBID: d.TMDBID, IMDbID: d.IMDbID, TVDBID: d.TVDBID,
 		Title: d.Title, OriginalTitle: d.OriginalTitle, Tagline: d.Tagline, Overview: d.Overview,
@@ -973,7 +986,7 @@ func requestMediaDetailOf(d *mediarequests.MediaDetail) RequestMediaDetail {
 		Status: d.Status, Homepage: d.Homepage, ContentRating: d.ContentRating,
 		ProductionCompanies: NonNil(d.ProductionCompanies), NumberOfSeasons: d.NumberOfSeasons,
 		NumberOfEpisodes: d.NumberOfEpisodes, FirstAirDate: calendarDate(d.FirstAirDate), LastAirDate: calendarDate(d.LastAirDate),
-		Networks: NonNil(d.Networks), Cast: cast, Director: d.Director, Creators: NonNil(d.Creators),
+		Networks: NonNil(d.Networks), Cast: cast, Director: d.Director, Creators: NonNil(d.Creators), Crew: crew,
 		Recommendations: requestMediaResultsOf(d.Recommendations), Availability: string(d.Availability),
 		LibraryContentID: d.LibraryContentID, Request: requestMediaStateOf(d.Request),
 		Seasons: requestMediaSeasonsOf(d.Seasons),

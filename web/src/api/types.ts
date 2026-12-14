@@ -2026,6 +2026,13 @@ export interface RequestMediaCastMember {
   order: number;
 }
 
+/** A creator, director or writer; `job` is TMDB's English job name, or "Creator". */
+export interface RequestMediaCrewMember {
+  name: string;
+  job: string;
+  profile_path?: string;
+}
+
 export interface RequestMediaDetail {
   media_type: RequestMediaType;
   tmdb_id: number;
@@ -2055,6 +2062,7 @@ export interface RequestMediaDetail {
   cast?: RequestMediaCastMember[];
   director?: string;
   creators?: string[];
+  crew?: RequestMediaCrewMember[];
   recommendations?: RequestMediaResult[];
   /** Series: the regular seasons with library availability and request coverage. */
   seasons?: RequestMediaSeason[];
