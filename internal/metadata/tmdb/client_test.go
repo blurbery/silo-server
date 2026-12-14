@@ -454,48 +454,6 @@ func TestGetCollectionLanguage(t *testing.T) {
 // long-running series with no cast. The detail reads the whole-run aggregate
 // credits instead, falls back to the plain ones, and lists the crew as people.
 func TestGetMediaDetailCredits(t *testing.T) {
-	const aggregateCredits = `{
-		"cast": [
-			{"id": 1, "name": "Guest Star", "profile_path": "/guest.jpg", "order": 0, "total_episode_count": 3,
-				"roles": [{"character": "Visitor", "episode_count": 3}]},
-			{"id": 2, "name": "Long Runner", "profile_path": "/long.jpg", "order": 40, "total_episode_count": 5000,
-				"roles": [{"character": "Young Sam", "episode_count": 20}, {"character": "Sam", "episode_count": 4980}]},
-			{"id": 3, "name": "Uncredited Role", "order": 7, "total_episode_count": 900,
-				"roles": [{"character": "", "episode_count": 900}]},
-			{"id": 4, "name": "Tie Billed Later", "order": 9, "total_episode_count": 100,
-				"roles": [{"character": "Pat", "episode_count": 100}]},
-			{"id": 5, "name": "Tie Billed First", "order": 2, "total_episode_count": 100,
-				"roles": [{"character": "Lee", "episode_count": 100}]}
-		],
-		"crew": [
-			{"id": 20, "name": "Occasional Director", "jobs": [{"job": "Director", "episode_count": 2}]},
-			{"id": 21, "name": "Regular Director", "profile_path": "/regular.jpg", "jobs": [{"job": "Director", "episode_count": 300}]},
-			{"id": 22, "name": "Head Writer", "jobs": [{"job": "Story", "episode_count": 5}, {"job": "Writer", "episode_count": 400}]},
-			{"id": 23, "name": "Producer", "jobs": [{"job": "Executive Producer", "episode_count": 999}]},
-			{"id": 24, "name": "Source Author", "jobs": [{"job": "Novel", "episode_count": 999}]}
-		]
-	}`
-	const latestSeasonCredits = `{
-		"cast": [
-			{"id": 6, "name": "Second Billed", "character": "Ali", "profile_path": "/second.jpg", "order": 1},
-			{"id": 7, "name": "First Billed", "character": "Kim", "order": 0}
-		],
-		"crew": [{"id": 25, "name": "Season Director", "job": "Director", "profile_path": "/season.jpg"}]
-	}`
-	const movieCredits = `{
-		"cast": [
-			{"id": 8, "name": "Supporting", "character": "Neil", "order": 1},
-			{"id": 9, "name": "Lead", "character": "Vincent", "profile_path": "/lead.jpg", "order": 0}
-		],
-		"crew": [
-			{"id": 30, "name": "Editor", "job": "Editor"},
-			{"id": 31, "name": "Film Director", "job": "Director", "profile_path": "/director.jpg"},
-			{"id": 31, "name": "Film Director", "job": "Screenplay", "profile_path": "/director.jpg"},
-			{"id": 31, "name": "Film Director", "job": "Story", "profile_path": "/director.jpg"},
-			{"id": 32, "name": "Novelist", "job": "Novel"}
-		]
-	}`
-	const createdBy = `[{"id": 10, "name": "Show Creator", "profile_path": "/creator.jpg"}]`
 	creator := MediaCrewMember{Name: "Show Creator", Job: "Creator", ProfilePath: "/creator.jpg"}
 
 	tests := []struct {
@@ -510,7 +468,7 @@ func TestGetMediaDetailCredits(t *testing.T) {
 		{
 			name:      "series cast comes from aggregate credits",
 			mediaType: "series",
-			appended:  map[string]string{"credits": `{"cast": [], "crew": []}`, "aggregate_credits": aggregateCredits},
+			appended:  map[string]string{"credits": `{"cast": [], "crew": []}`, "aggregate_credits": creditsAggregateFixture},
 			wantCast: []MediaCastMember{
 				{Name: "Long Runner", Character: "Sam", ProfilePath: "/long.jpg", Order: 0},
 				{Name: "Uncredited Role", Order: 1},
@@ -528,7 +486,7 @@ func TestGetMediaDetailCredits(t *testing.T) {
 		{
 			name:      "series without aggregate credits falls back to credits",
 			mediaType: "series",
-			appended:  map[string]string{"credits": latestSeasonCredits, "aggregate_credits": `{"cast": [], "crew": []}`},
+			appended:  map[string]string{"credits": creditsLatestSeasonFixture, "aggregate_credits": `{"cast": [], "crew": []}`},
 			wantCast: []MediaCastMember{
 				{Name: "First Billed", Character: "Kim", Order: 0},
 				{Name: "Second Billed", Character: "Ali", ProfilePath: "/second.jpg", Order: 1},
@@ -546,7 +504,7 @@ func TestGetMediaDetailCredits(t *testing.T) {
 			mediaType: "movie",
 			// A movie has no aggregate credits (the server fails the test if
 			// they are requested) and ignores created_by, a series field.
-			appended: map[string]string{"credits": movieCredits},
+			appended: map[string]string{"credits": creditsMovieFixture},
 			wantCast: []MediaCastMember{
 				{Name: "Lead", Character: "Vincent", ProfilePath: "/lead.jpg", Order: 0},
 				{Name: "Supporting", Character: "Neil", Order: 1},
@@ -560,18 +518,7 @@ func TestGetMediaDetailCredits(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-				body := map[string]json.RawMessage{"id": json.RawMessage(`1`), "created_by": json.RawMessage(createdBy)}
-				for _, name := range strings.Split(r.URL.Query().Get("append_to_response"), ",") {
-					if name == "aggregate_credits" && !strings.HasPrefix(r.URL.Path, "/tv/") {
-						t.Errorf("aggregate_credits requested for %s", r.URL.Path)
-					}
-					if part, ok := tt.appended[name]; ok {
-						body[name] = json.RawMessage(part)
-					}
-				}
-				_ = json.NewEncoder(w).Encode(body)
-			})
+			client := newCreditsClient(t, tt.appended)
 			detail, err := client.GetMediaDetail(context.Background(), tt.mediaType, 1)
 			if err != nil {
 				t.Fatalf("GetMediaDetail: %v", err)
@@ -588,3 +535,65 @@ func TestGetMediaDetailCredits(t *testing.T) {
 		})
 	}
 }
+
+// newCreditsClient serves a title whose response carries, for each name the
+// request lists in append_to_response, the matching entry of appended.
+func newCreditsClient(t *testing.T, appended map[string]string) *Client {
+	t.Helper()
+	return newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]json.RawMessage{"id": json.RawMessage(`1`), "created_by": json.RawMessage(creditsCreatedByFixture)}
+		for _, name := range strings.Split(r.URL.Query().Get("append_to_response"), ",") {
+			if name == "aggregate_credits" && !strings.HasPrefix(r.URL.Path, "/tv/") {
+				t.Errorf("aggregate_credits requested for %s", r.URL.Path)
+			}
+			if part, ok := appended[name]; ok {
+				body[name] = json.RawMessage(part)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	})
+}
+
+// Hand-written from TMDB's documented credits shapes.
+const creditsAggregateFixture = `{
+	"cast": [
+		{"id": 1, "name": "Guest Star", "profile_path": "/guest.jpg", "order": 0, "total_episode_count": 3,
+			"roles": [{"character": "Visitor", "episode_count": 3}]},
+		{"id": 2, "name": "Long Runner", "profile_path": "/long.jpg", "order": 40, "total_episode_count": 5000,
+			"roles": [{"character": "Young Sam", "episode_count": 20}, {"character": "Sam", "episode_count": 4980}]},
+		{"id": 3, "name": "Uncredited Role", "order": 7, "total_episode_count": 900,
+			"roles": [{"character": "", "episode_count": 900}]},
+		{"id": 4, "name": "Tie Billed Later", "order": 9, "total_episode_count": 100,
+			"roles": [{"character": "Pat", "episode_count": 100}]},
+		{"id": 5, "name": "Tie Billed First", "order": 2, "total_episode_count": 100,
+			"roles": [{"character": "Lee", "episode_count": 100}]}
+	],
+	"crew": [
+		{"id": 20, "name": "Occasional Director", "jobs": [{"job": "Director", "episode_count": 2}]},
+		{"id": 21, "name": "Regular Director", "profile_path": "/regular.jpg", "jobs": [{"job": "Director", "episode_count": 300}]},
+		{"id": 22, "name": "Head Writer", "jobs": [{"job": "Story", "episode_count": 5}, {"job": "Writer", "episode_count": 400}]},
+		{"id": 23, "name": "Producer", "jobs": [{"job": "Executive Producer", "episode_count": 999}]},
+		{"id": 24, "name": "Source Author", "jobs": [{"job": "Novel", "episode_count": 999}]}
+	]
+}`
+const creditsLatestSeasonFixture = `{
+	"cast": [
+		{"id": 6, "name": "Second Billed", "character": "Ali", "profile_path": "/second.jpg", "order": 1},
+		{"id": 7, "name": "First Billed", "character": "Kim", "order": 0}
+	],
+	"crew": [{"id": 25, "name": "Season Director", "job": "Director", "profile_path": "/season.jpg"}]
+}`
+const creditsMovieFixture = `{
+	"cast": [
+		{"id": 8, "name": "Supporting", "character": "Neil", "order": 1},
+		{"id": 9, "name": "Lead", "character": "Vincent", "profile_path": "/lead.jpg", "order": 0}
+	],
+	"crew": [
+		{"id": 30, "name": "Editor", "job": "Editor"},
+		{"id": 31, "name": "Film Director", "job": "Director", "profile_path": "/director.jpg"},
+		{"id": 31, "name": "Film Director", "job": "Screenplay", "profile_path": "/director.jpg"},
+		{"id": 31, "name": "Film Director", "job": "Story", "profile_path": "/director.jpg"},
+		{"id": 32, "name": "Novelist", "job": "Novel"}
+	]
+}`
+const creditsCreatedByFixture = `[{"id": 10, "name": "Show Creator", "profile_path": "/creator.jpg"}]`
