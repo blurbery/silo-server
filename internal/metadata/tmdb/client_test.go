@@ -502,8 +502,7 @@ func TestGetMediaDetailCredits(t *testing.T) {
 		{
 			name:      "movie keeps billing order",
 			mediaType: "movie",
-			// A movie has no aggregate credits (the server fails the test if
-			// they are requested) and ignores created_by, a series field.
+			// A movie ignores created_by, a series field.
 			appended: map[string]string{"credits": creditsMovieFixture},
 			wantCast: []MediaCastMember{
 				{Name: "Lead", Character: "Vincent", ProfilePath: "/lead.jpg", Order: 0},
@@ -537,14 +536,24 @@ func TestGetMediaDetailCredits(t *testing.T) {
 }
 
 // newCreditsClient serves a title whose response carries, for each name the
-// request lists in append_to_response, the matching entry of appended.
+// request lists in append_to_response, the matching entry of appended. A
+// series' aggregate credits are served at their own path, or answer 404 when
+// appended has none.
 func newCreditsClient(t *testing.T, appended map[string]string) *Client {
 	t.Helper()
 	return newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tv/1/aggregate_credits" {
+			if part, ok := appended["aggregate_credits"]; ok {
+				_, _ = w.Write([]byte(part))
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
 		body := map[string]json.RawMessage{"id": json.RawMessage(`1`), "created_by": json.RawMessage(creditsCreatedByFixture)}
 		for _, name := range strings.Split(r.URL.Query().Get("append_to_response"), ",") {
-			if name == "aggregate_credits" && !strings.HasPrefix(r.URL.Path, "/tv/") {
-				t.Errorf("aggregate_credits requested for %s", r.URL.Path)
+			if name == "aggregate_credits" {
+				t.Errorf("aggregate_credits appended to %s", r.URL.Path)
 			}
 			if part, ok := appended[name]; ok {
 				body[name] = json.RawMessage(part)

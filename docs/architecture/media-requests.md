@@ -667,11 +667,14 @@ names a writer by the writing job they hold for the most episodes. Someone who
 both directs and writes appears once in each group. `director` and `creators`
 remain the plain names.
 
-Aggregate credits ride the same TMDB request as the rest of a series' detail
-(`append_to_response`). For a series with thousands of credits that response is
-several times larger, which the two-minute detail cache bounds to one fetch per
-title per server. The other readers of the TMDB detail (routing facts,
-watchlist titles, the admin route preview) do not read its cast or crew.
+Aggregate credits are a second TMDB request (`/tv/{id}/aggregate_credits`),
+made when a series' detail is fetched and kept with it in the two-minute
+detail cache. They are not appended to the detail request, because a series
+with thousands of credits would push that response past the client's 1 MB cap
+and fail the whole detail. The second request has its own 16 MB cap, and when
+it fails the cast and crew fall back to the plain credits. Every reader of a
+series' TMDB detail pays for the second request; only the title detail uses
+its result.
 
 ## Re-requesting a failed title
 
