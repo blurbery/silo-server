@@ -40280,6 +40280,17 @@ export interface components {
       /** @description TMDB image path */
       profile_path?: string;
     };
+    RequestMediaCrewMember: {
+      /**
+       * @description TMDB's English job name, such as Director, Writer, Screenplay, Story or Teleplay, or Creator for a series creator. Treat an unknown value as a writing credit
+       * @example Director
+       */
+      job: string;
+      /** @example Michael Mann */
+      name: string;
+      /** @description TMDB image path */
+      profile_path?: string;
+    };
     RequestMediaDetail: {
       /**
        * @description missing or available in this server's catalog
@@ -40288,12 +40299,14 @@ export interface components {
       availability: string;
       /** @description TMDB image path */
       backdrop_path?: string;
-      /** @description Empty, never null */
+      /** @description Empty, never null. In display order. A series lists its cast across every season, the people in the most episodes first, each with the character they played longest */
       cast: components["schemas"]["RequestMediaCastMember"][];
       /** @example R */
       content_rating?: string;
       /** @description Empty, never null */
       creators: string[];
+      /** @description Empty, never null. The creators (series), then directors, then writers, as people with photos. A person holding several of these jobs appears once for each. director and creators carry the same names as plain strings */
+      crew: components["schemas"]["RequestMediaCrewMember"][];
       director?: string;
       /**
        * Format: date

@@ -754,6 +754,9 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, mediaType MediaT
 			})
 		}
 	}
+	for _, member := range raw.Crew {
+		detail.Crew = append(detail.Crew, MediaCrewMember(member))
+	}
 
 	if len(raw.Recommendations) > 0 {
 		recPage := &tmdb.MediaPage{Results: raw.Recommendations}

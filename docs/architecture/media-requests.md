@@ -644,6 +644,35 @@ polling otherwise. The TMDB client keeps a title's detail for two minutes, so
 title pages polling a download share one TMDB fetch per server however many are
 open.
 
+## Cast and crew on the title detail
+
+The title detail's `cast` holds at most 24 people. A movie's is TMDB's cast in
+billing order. A series' is built from TMDB's aggregate credits, which cover
+every season: TMDB's plain series credits list only the latest season, which
+is empty or nearly so for a long-running series. The people in the most
+episodes come first, with billing order breaking ties, and each carries the
+character they played for the most episodes. Episode count is used because an
+aggregate entry's billing order comes from single seasons, so a guest billed
+first in one season would outrank a regular of many years. `order` is the
+position in the list, so a client that sorts by it keeps the sequence. A
+series whose aggregate credits are missing or empty falls back to the plain
+credits.
+
+`crew` lists the creators (series only), then the directors, then the writers,
+each with `name`, `job` and `profile_path`. `job` is TMDB's English job name
+(`Director`, or one of `Writer`, `Screenplay`, `Story` and `Teleplay`), or
+`Creator`. Source credits such as `Novel` are left out. Directors and writers
+are capped at eight each; a series orders each group by episode count and
+names a writer by the writing job they hold for the most episodes. Someone who
+both directs and writes appears once in each group. `director` and `creators`
+remain the plain names.
+
+Aggregate credits ride the same TMDB request as the rest of a series' detail
+(`append_to_response`). For a series with thousands of credits that response is
+several times larger, which the two-minute detail cache bounds to one fetch per
+title per server. The other readers of the TMDB detail (routing facts,
+watchlist titles, the admin route preview) do not read its cast or crew.
+
 ## Re-requesting a failed title
 
 Creating a request deletes the requester's own failed requests for the same
