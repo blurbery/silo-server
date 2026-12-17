@@ -1,0 +1,62 @@
+# Temporary, fork-only: builds test images for Silo-Server/silo-server#6366.
+# Not part of the pull request.
+name: Intel PTL test image
+
+on:
+  push:
+    branches: [ci/intel-ptl-test-image]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  BASE: ghcr.io/blurbery/silo-server:intel-ptl-test-base
+  IMAGE: ghcr.io/blurbery/silo-server:intel-ptl-test
+
+jobs:
+  release-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the base image (amd64)
+        run: |
+          docker buildx build --platform linux/amd64 -f Dockerfile \
+            --build-arg BUILD_REVISION="${GITHUB_SHA::7}" \
+            -t "$BASE" -t "$BASE-${GITHUB_SHA::7}" --push .
+      - name: Build and push the omnibus image (amd64)
+        run: |
+          docker buildx build --platform linux/amd64 -f omnibus/Dockerfile \
+            --build-arg SILO_IMAGE="$BASE-${GITHUB_SHA::7}" \
+            -t "$IMAGE" -t "$IMAGE-${GITHUB_SHA::7}" --push omnibus
+      - name: Check Intel packages and linkage in the image
+        run: |
+          docker run --rm --network none --entrypoint sh "$IMAGE-${GITHUB_SHA::7}" -euc '
+            dpkg-query -W intel-media-va-driver-non-free libva2 libva-drm2 libigdgmm12 libmfx-gen1.2 libvpl2
+            for lib in /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so /usr/lib/x86_64-linux-gnu/libmfx-gen.so.1.2 /opt/silo-ffmpeg/bin/ffmpeg /opt/silo-ffmpeg/bin/ffprobe; do
+              test -e "$lib"
+              if ldd "$lib" | grep "not found"; then echo "unresolved libraries in $lib"; exit 1; fi
+            done
+            for lib in $(dpkg -L intel-opencl-icd intel-igc-core-2 intel-igc-opencl-2 | grep "\.so"); do
+              if ldd "$lib" 2>/dev/null | grep "not found"; then echo "unresolved libraries in $lib"; exit 1; fi
+            done
+            /opt/silo-ffmpeg/bin/ffmpeg -hide_banner -encoders | grep -E " (h264|hevc|av1)_(vaapi|qsv) "
+          '
+
+  dev-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build Dockerfile.dev (amd64, not pushed)
+        run: |
+          docker buildx build --platform linux/amd64 -f Dockerfile.dev \
+            --build-context silo_plugin_sdk=https://github.com/Silo-Server/silo-plugin-sdk.git \
+            --output type=cacheonly .
