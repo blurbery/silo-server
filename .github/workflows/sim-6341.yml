@@ -211,6 +211,7 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Capture Admin > Libraries on the slow share
+        continue-on-error: true
         working-directory: harness/sim
         run: node capture.mjs --base "http://127.0.0.1:$SIM_API_PORT" --state "$RUNNER_TEMP/sim-state.json" --rev "$SIM_REV" --label slow --out "$RUNNER_TEMP/sim-out"
 

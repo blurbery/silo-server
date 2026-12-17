@@ -26,11 +26,24 @@ try {
     await page.click('button[type="submit"]');
     await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
     await page.waitForLoadState("networkidle");
-    if (new URL(page.url()).pathname.startsWith("/profiles")) {
-      await page.getByRole("button", { name: admin.username, exact: true }).click();
-      await page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout: 30000 });
-    }
+    const skipTour = async () => {
+      const skip = page.getByRole("button", { name: "Skip tour" });
+      if (await skip.isVisible().catch(() => false)) {
+        await skip.click();
+        await page.waitForTimeout(500);
+      }
+    };
     await page.goto(base + "/admin/libraries", { waitUntil: "networkidle" });
+    if (new URL(page.url()).pathname.startsWith("/profiles")) {
+      await page.getByText(admin.username, { exact: true }).first().click();
+      await page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout: 30000 });
+      await page.waitForLoadState("networkidle");
+    }
+    await skipTour();
+    if (!new URL(page.url()).pathname.startsWith("/admin/libraries")) {
+      await page.goto(base + "/admin/libraries", { waitUntil: "networkidle" });
+      await skipTour();
+    }
     await page.getByText("Christmas Movies").first().waitFor({ timeout: 30000 });
     await page.waitForTimeout(1500);
     await shot("libraries");
