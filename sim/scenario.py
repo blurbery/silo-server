@@ -123,7 +123,7 @@ def inspect(args):
     # refused spans for. A generic search would be crowded out by the many
     # one-span traces of short requests.
     wanted = {}
-    query = urllib.parse.urlencode({"q": '{ name =~ "work\\..*" }', "start": start, "end": end, "limit": 200, "spss": 1})
+    query = urllib.parse.urlencode({"q": '{ name =~ "work.*" }', "start": start, "end": end, "limit": 200, "spss": 1})
     status, body = http("GET", f"{tempo}/api/search?{query}")
     if status != 200:
         sys.exit(f"tempo search failed: {status} {body}")
