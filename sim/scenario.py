@@ -275,7 +275,17 @@ class Sim:
             if time.monotonic() > deadline:
                 sys.exit("hung: no protection decision within 120 s")
             time.sleep(1)
+        protected_at = time.monotonic()
+        # Does the scan then finish while the share is still hung?
+        finished = None
+        while time.monotonic() - protected_at < 90:
+            status = psql(self.args.dsn, f"SELECT status FROM scan_runs WHERE media_folder_id = {fid} AND requested_at >= to_timestamp({since}) ORDER BY requested_at DESC LIMIT 1")
+            if status in ("completed", "failed", "cancelled"):
+                finished = {"status": status, "seconds_after_protection": round(time.monotonic() - protected_at, 1)}
+                break
+            time.sleep(1)
         snap = self.snapshot(since)["Movies"]
+        snap["scan_finished_while_hung"] = finished
         lines = self.log_lines(offset, ["library root unreachable", "left files untouched"])
         if os.environ.get("SIM_DUMP_STUCK_SCAN"):
             # Leave the scan hung for a while, then have Go print every
@@ -326,7 +336,7 @@ class Sim:
                 if not root["reachable"]:
                     md.append(f"- `{root['path']}`: `{root['error_code']}`: {root['error_message']}")
             md += [
-                f"Scan of Movies (read once it protected the root; it stays running while the share is hung): live files {a['live_files']}, missing files {a['missing_files']}.",
+                f"Scan of Movies: live files {a['live_files']}, missing files {a['missing_files']}. Finished while the share was still hung: {a.get('scan_finished_while_hung') or 'no, still running 90 s after protecting the root'}.",
                 "", "```", *(h["log"] or ["(no unreachable-root log lines)"]), "```", "",
             ]
         os.makedirs(self.args.out, exist_ok=True)
