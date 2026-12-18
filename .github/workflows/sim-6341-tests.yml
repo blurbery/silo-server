@@ -1,0 +1,72 @@
+# Focused tests for the #6341 fix: the packages it touches, with Postgres for
+# the scanner and handler tests that need it. Fork CI's sharded test jobs fail
+# before running anything on this fork (parpkg sees "go: downloading" output).
+name: sim-6341 focused tests
+
+on:
+  push:
+    branches:
+      - 'sim/6341-*'
+  workflow_dispatch:
+    inputs:
+      fix_ref:
+        description: Branch, tag or SHA to test
+        default: fix/slow-root-listing-timeout
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-6341-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      FIX_REF: ${{ inputs.fix_ref || 'fix/slow-root-listing-timeout' }}
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev
+
+      - name: Check out the fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FIX_REF }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: |
+          git log -1 --format='%h %s'
+          go mod download
+          go test -race -count=3 ./internal/rootcheck/
+          go test ./internal/scanner/... ./internal/api/handlers/... ./internal/metadata/...
