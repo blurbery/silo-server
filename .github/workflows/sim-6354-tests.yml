@@ -1,0 +1,38 @@
+# Focused tests for the #6354 fix.
+name: sim-6354 focused tests
+
+on:
+  push:
+    branches:
+      - 'sim/6354-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev
+      - name: Check out the fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fix/bound-workload-trace-spans
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          git log -1 --format='%h %s'
+          go mod download
+          go test -race -count=3 ./internal/telemetry/ ./internal/workmetrics/
+          go test ./internal/database/ ./internal/taskmanager/... ./internal/cache/...

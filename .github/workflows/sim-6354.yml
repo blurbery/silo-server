@@ -1,0 +1,204 @@
+# Silo-Server/silo-server#6354: a background job's trace grows past the
+# tracing backend's per-trace limit and comes back without its root span.
+# Builds the server at BEFORE_REF and FIX_REF on free ubuntu-24.04 runners,
+# exports traces to a real Tempo (default 5 MB per-trace limit), scans a
+# 2,500-file movie library once, and reads the scan's trace back.
+name: sim-6354 workload trace size
+
+on:
+  push:
+    branches:
+      - 'sim/6354-*'
+  workflow_dispatch:
+    inputs:
+      fix_ref:
+        description: Branch, tag or SHA holding the fix ("after")
+        default: fix/bound-workload-trace-spans
+        required: false
+      before_ref:
+        description: Branch, tag or SHA without the fix ("before")
+        default: 4e54a4172
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-6354-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIX_REF: ${{ inputs.fix_ref || 'fix/bound-workload-trace-spans' }}
+  BEFORE_REF: ${{ inputs.before_ref || '4e54a4172' }}
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client ffmpeg
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then ref="$BEFORE_REF"; else ref="$FIX_REF"; fi
+          sha=""
+          for candidate in "origin/$ref" "$ref"; do
+            if sha=$(git rev-parse --verify --quiet "${candidate}^{commit}"); then break; fi
+            sha=""
+          done
+          if [ -z "$sha" ]; then
+            git fetch --quiet --filter=blob:none origin "$ref" || true
+            sha=$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}") || { echo "::error::cannot resolve $ref"; exit 1; }
+          fi
+          git checkout --quiet --detach "$sha"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: |
+          make embed-stub
+          go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Start Tempo
+        run: |
+          docker run -d --name tempo --user root -p 3200:3200 -p 4317:4317 \
+            -v "$GITHUB_WORKSPACE/harness/sim/tempo.yaml:/etc/tempo.yaml:ro" \
+            grafana/tempo:2.7.2 -config.file=/etc/tempo.yaml
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3200/ready >/dev/null 2>&1; then exit 0; fi
+            sleep 2
+          done
+          docker logs tempo | tail -40; exit 1
+
+      - name: Make the media
+        run: |
+          mkdir -p /tmp/media-src
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:d=2 -c:v libx264 -pix_fmt yuv420p /tmp/media-src/sample.mkv
+          sudo mkdir -p /srv/media/MOVIES && sudo chown -R "$(id -u):$(id -g)" /srv/media
+          for i in $(seq -w 1 2500); do
+            d="/srv/media/MOVIES/Sim Movie $i ($((1950 + 10#$i % 70)))"
+            mkdir -p "$d"; cp /tmp/media-src/sample.mkv "$d/$(basename "$d").mkv"
+          done
+
+      - name: Start Silo
+        run: |
+          mkdir -p "$RUNNER_TEMP/silo-run" "$RUNNER_TEMP/silo-data"/{plugins,artwork,transcode,downloads}
+          chmod 700 "$RUNNER_TEMP/silo-data/plugins"
+          sudo mkdir -p /var/lib/silo && sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          SECRET_KEY="$(openssl rand -base64 48)"
+          export SECRET_KEY
+          export REDIS_URL='redis://127.0.0.1:6379'
+          export MODE=integrated PORT=8080 JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0 SILO_BACKUP_ENABLED=false
+          export SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$RUNNER_TEMP/silo-data/plugins"
+          export SILO_ARTWORK_PATH="$RUNNER_TEMP/silo-data/artwork"
+          export SILO_TRANSCODE_DIR="$RUNNER_TEMP/silo-data/transcode"
+          export SILO_DOWNLOAD_ARTIFACT_DIR="$RUNNER_TEMP/silo-data/downloads"
+          # Every trace sampled, exported to Tempo over OTLP gRPC, as in the issue
+          # (which sampled 10%; sampling only decides which runs are kept).
+          export SILO_OTEL_ENABLED=true
+          export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4317
+          export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://127.0.0.1:4317
+          export OTEL_TRACES_SAMPLER=always_on
+          export SILO_QUERY_ATTRIBUTION_ENABLED=true
+          cd "$RUNNER_TEMP/silo-run"
+          nohup "$RUNNER_TEMP/silo" > "$RUNNER_TEMP/silo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/silo.pid"
+
+      - name: Scan the library
+        run: python3 -I harness/sim/scenario.py run --dsn "$DATABASE_URL" --state "$RUNNER_TEMP/sim-state.json"
+
+      - name: Read the traces back from Tempo
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: |
+          docker logs tempo > "$RUNNER_TEMP/tempo.log" 2>&1
+          python3 -I harness/sim/scenario.py inspect --dsn "$DATABASE_URL" --state "$RUNNER_TEMP/sim-state.json" \
+            --tempo-log "$RUNNER_TEMP/tempo.log" --rev "$SIM_REV" --sha "$SIM_SHA" --out "$RUNNER_TEMP/sim-out"
+          cat "$RUNNER_TEMP/sim-out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect logs
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/silo.pid" ]; then kill "$(cat "$RUNNER_TEMP/silo.pid")" 2>/dev/null || true; fi
+          mkdir -p "$RUNNER_TEMP/sim-out"
+          cp "$RUNNER_TEMP/silo.log" "$RUNNER_TEMP/sim-out/" 2>/dev/null || true
+          docker logs tempo > "$RUNNER_TEMP/sim-out/tempo.log" 2>&1 || true
+          grep -c TRACE_TOO_LARGE "$RUNNER_TEMP/sim-out/tempo.log" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-6354-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn

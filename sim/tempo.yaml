@@ -1,0 +1,25 @@
+# Single-process Tempo for the #6354 simulation. The per-trace limit is
+# Tempo's own default (5 MB); the issue's deployment used 25 MB.
+stream_over_http_enabled: true
+server:
+  http_listen_port: 3200
+  log_level: info
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+ingester:
+  max_block_duration: 5m
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+overrides:
+  defaults:
+    global:
+      max_bytes_per_trace: 5000000
