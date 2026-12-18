@@ -268,7 +268,13 @@ class Sim:
         since = time.time()
         fid = self.folder_ids()["Movies"]
         self.call("POST", "/api/v2/scan", {"library_id": str(fid)})
-        self.wait_idle(since, [fid], timeout=300)
+        # The scan stays running while the share is hung (on every build), so
+        # wait for the protection decision in the log instead of the scan's end.
+        deadline = time.monotonic() + 120
+        while not self.log_lines(offset, ["left files untouched"]):
+            if time.monotonic() > deadline:
+                sys.exit("hung: no protection decision within 120 s")
+            time.sleep(1)
         snap = self.snapshot(since)["Movies"]
         lines = self.log_lines(offset, ["library root unreachable", "left files untouched"])
         set_control(self.args.control, "hang", "")
@@ -313,7 +319,7 @@ class Sim:
                 if not root["reachable"]:
                     md.append(f"- `{root['path']}`: `{root['error_code']}`: {root['error_message']}")
             md += [
-                f"Scan of Movies: warning {a['scan_warning_code'] or 'none'}, live files {a['live_files']}, missing files {a['missing_files']}.",
+                f"Scan of Movies (read once it protected the root; it stays running while the share is hung): live files {a['live_files']}, missing files {a['missing_files']}.",
                 "", "```", *(h["log"] or ["(no unreachable-root log lines)"]), "```", "",
             ]
         os.makedirs(self.args.out, exist_ok=True)
