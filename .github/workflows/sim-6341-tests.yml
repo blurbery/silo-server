@@ -68,5 +68,7 @@ jobs:
         run: |
           git log -1 --format='%h %s'
           go mod download
+          make embed-stub
+          DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
           go test -race -count=3 ./internal/rootcheck/
           go test ./internal/scanner/... ./internal/api/handlers/... ./internal/metadata/...
