@@ -115,13 +115,26 @@ def inspect(args):
     tempo = args.tempo.rstrip("/")
     state = json.load(open(args.state))
     start, end = int(state["started"]) - 60, int(state["ended"]) + 60
-    query = urllib.parse.urlencode({"q": '{ resource.service.name = "silo-server" }', "start": start, "end": end, "limit": 1000, "spss": 1})
+    warnings = []
+    if os.path.exists(args.tempo_log):
+        with open(args.tempo_log, errors="replace") as f:
+            warnings = [line.strip() for line in f if "TRACE_TOO_LARGE" in line]
+    # The traces to read: every one holding a work span, and every one Tempo
+    # refused spans for. A generic search would be crowded out by the many
+    # one-span traces of short requests.
+    wanted = {}
+    query = urllib.parse.urlencode({"q": '{ name =~ "work\\..*" }', "start": start, "end": end, "limit": 200, "spss": 1})
     status, body = http("GET", f"{tempo}/api/search?{query}")
     if status != 200:
         sys.exit(f"tempo search failed: {status} {body}")
-    traces = []
     for hit in body.get("traces", []):
-        tid = hit["traceID"]
+        wanted[hit["traceID"]] = hit.get("rootTraceName")
+    for line in warnings:
+        for field in line.split():
+            if field.startswith("trace="):
+                wanted.setdefault(field[len("trace="):], None)
+    traces = []
+    for tid, root_name in wanted.items():
         status, trace = http("GET", f"{tempo}/api/traces/{tid}")
         if status != 200:
             traces.append({"trace_id": tid, "error": status})
@@ -138,7 +151,7 @@ def inspect(args):
                 attrs[a["key"]] = v.get("stringValue", v.get("intValue"))
         traces.append({
             "trace_id": tid,
-            "root_name": hit.get("rootTraceName"),
+            "root_name": root_name,
             "spans": len(spans),
             "roots": [r.get("name") for r in roots],
             "missing_parents": len(parents - ids),
@@ -146,10 +159,6 @@ def inspect(args):
             "work_attributes": attrs,
         })
     traces.sort(key=lambda t: -t.get("spans", 0))
-    warnings = []
-    if os.path.exists(args.tempo_log):
-        with open(args.tempo_log, errors="replace") as f:
-            warnings = [line.strip() for line in f if "TRACE_TOO_LARGE" in line]
     result = {"scan": state["scan"], "files": state["files"], "traces": traces, "trace_too_large_warnings": len(warnings), "first_warning": warnings[:1]}
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, f"{args.rev}-traces.json"), "w") as f:
