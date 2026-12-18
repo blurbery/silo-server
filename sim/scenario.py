@@ -277,6 +277,13 @@ class Sim:
             time.sleep(1)
         snap = self.snapshot(since)["Movies"]
         lines = self.log_lines(offset, ["library root unreachable", "left files untouched"])
+        if os.environ.get("SIM_DUMP_STUCK_SCAN"):
+            # Leave the scan hung for a while, then have Go print every
+            # goroutine's stack to the server log to see where it waits.
+            time.sleep(30)
+            pid = int(open(self.args.pid_file).read().strip())
+            os.kill(pid, 3)  # SIGQUIT
+            time.sleep(5)
         set_control(self.args.control, "hang", "")
         result = {"check_mount_movies": mount, "after_scan": snap, "log": lines}
         log(f"hung: {json.dumps(result, indent=1)}")

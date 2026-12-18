@@ -23,6 +23,10 @@ on:
         description: Branch, tag or SHA without the fix ("before")
         default: 4e54a4172
         required: false
+      dump_stuck_scan:
+        description: Print goroutine stacks while the hung-share scan is stuck
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -216,6 +220,8 @@ jobs:
         run: node capture.mjs --base "http://127.0.0.1:$SIM_API_PORT" --state "$RUNNER_TEMP/sim-state.json" --rev "$SIM_REV" --label slow --out "$RUNNER_TEMP/sim-out"
 
       - name: Hung share, Check Mount and scan
+        env:
+          SIM_DUMP_STUCK_SCAN: ${{ inputs.dump_stuck_scan && '1' || '' }}
         run: python3 -I harness/sim/scenario.py hung --api "http://127.0.0.1:$SIM_API_PORT" --state "$RUNNER_TEMP/sim-state.json" --pid-file "$RUNNER_TEMP/silo.pid" --dsn "$DATABASE_URL" --control "$RUNNER_TEMP/slowfs-control" --silo-log "$RUNNER_TEMP/silo.log"
 
       - name: Write the job summary
