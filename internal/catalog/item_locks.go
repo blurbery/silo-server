@@ -6,9 +6,9 @@ import (
 )
 
 // itemLockableAssignments writes an item's lockable fields in its conflict
-// update. A refresh reads the item long before it writes it, so the locks are
-// read from the row inside the write: an edit saved and locked in between must
-// still win. A writer that replaces locked fields, as Reset to Provider does,
+// update. A refresh selects artwork and settles the item's identity between
+// reading the item and writing it, so the locks are read from the row inside the
+// write: an edit saved and locked in between must still win. A writer that replaces locked fields, as Reset to Provider does,
 // clears the row's locks earlier in the same transaction. Artwork locks per
 // slot (itemArtworkAssignments).
 //

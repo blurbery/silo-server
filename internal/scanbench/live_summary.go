@@ -73,13 +73,13 @@ func collectLiveArtworkSummary(ctx context.Context, db liveSQL, configDir string
 	if startMicros <= 0 || endMicros < startMicros {
 		return LiveArtworkSummary{}, errors.New("invalid artwork observation window")
 	}
-	// MarkFailed and MarkSucceeded both set updated_at. Pruning moves the
-	// completed_at of a job it keeps, so that would count old jobs. The queue
-	// reuses job IDs, so created_at would miss fresh attempts.
+	// MarkFailed sets updated_at only. MarkSucceeded sets completed_at.
+	// The queue reuses job IDs, so created_at would miss fresh attempts.
 	lines, err := jobs.queryLines(ctx, db, fmt.Sprintf(`
 		SELECT j.target_type, j.image_type, j.status, count(*) %s
 		AND j.status IN ('succeeded','failed')
-		AND j.updated_at BETWEEN to_timestamp(%d / 1000000.0) AND to_timestamp(%d / 1000000.0)
+		AND CASE WHEN j.status = 'failed' THEN j.updated_at ELSE j.completed_at END
+		    BETWEEN to_timestamp(%d / 1000000.0) AND to_timestamp(%d / 1000000.0)
 		GROUP BY 1, 2, 3
 		UNION ALL
 		SELECT target_type, image_type, status, count(*) FROM metadata_image_cache_jobs

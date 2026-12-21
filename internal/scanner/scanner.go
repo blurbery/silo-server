@@ -3437,7 +3437,9 @@ const (
 //
 // Under a library root that is unreachable or suspect-empty the check says
 // nothing about the file, so a present row stays listed and the scan fails.
-// The next scan that finds the root back settles the file.
+// The next scan that finds the root back settles the file. A root emptied on
+// purpose looks the same: a library scan reports it, and an administrator
+// confirms the cleanup.
 func (s *Scanner) markVanishedFile(ctx context.Context, folder *models.MediaFolder, filePath string) (vanishedFileOutcome, error) {
 	const attempts = 2
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -3471,7 +3473,7 @@ func (s *Scanner) markVanishedFile(ctx context.Context, folder *models.MediaFold
 		}
 		if file.MissingSince == nil {
 			if len(offlineRoots) > 0 {
-				return vanishedFileNeedsSweep, fmt.Errorf("media file %s not found, but its library root is unreachable or empty (lost mount?): %s; the file stays listed until a library scan can check it",
+				return vanishedFileNeedsSweep, fmt.Errorf("media file %s not found, but its library root is unreachable or empty (lost mount?): %s; the file stays listed until the root is back, or until its cleanup is confirmed after a library scan",
 					filePath, strings.Join(offlineRoots, ", "))
 			}
 			err = s.fileRepo.MarkMissingWrittenBefore(ctx, file.ID, file.FilePath, time.Now().UTC(), checkedAt)

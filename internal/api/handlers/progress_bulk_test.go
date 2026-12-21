@@ -20,6 +20,7 @@ type bulkProgressStore struct {
 	items    []string
 	watched  map[string]bool // items whose stored progress is already watched
 	stale    map[string]bool // dated writes the store rejects as older
+	latched  []string
 	unmarked map[string]bool // items marked unwatched after a stale completion
 }
 
@@ -182,6 +183,7 @@ func (s *bulkProgressStore) SetProgressIfNewer(_ context.Context, _, item string
 }
 
 func (s *bulkProgressStore) LatchCompletion(_ context.Context, _, item string, _ time.Time) (bool, error) {
+	s.latched = append(s.latched, item)
 	return !s.unmarked[item], nil
 }
 
@@ -223,6 +225,10 @@ func TestSyncProgressReportsWatchedItems(t *testing.T) {
 	want := []string{"finished", "finished-bridge", "newer-offline", "older-offline"}
 	if len(observer.calls) != 1 || !slices.Equal(observer.calls[0], want) {
 		t.Fatalf("completion reports = %v, want one report %v", observer.calls, want)
+	}
+	// Latching marks an item watched, so only a completion may ask for it.
+	if want := []string{"older-offline", "unmarked-since"}; !slices.Equal(store.latched, want) {
+		t.Fatalf("latched completions = %v, want %v", store.latched, want)
 	}
 	var played []string
 	for range out {

@@ -84,9 +84,12 @@ type Repository interface {
 	// ClaimEndedScrobbleSessions returns the scrobble sessions whose play ended
 	// within endedScrobbleWindow and whose end the provider may not have heard
 	// of. A play that is still live, on any server, is not returned, nor is one
-	// that ended longer ago: a provider dates an event when it receives it. Each
-	// claim holds for confirmedStopLease, so two servers do not both send it.
-	ClaimEndedScrobbleSessions(ctx context.Context) ([]ScrobbleSession, error)
+	// that ended longer ago or whose title was started again since: a provider
+	// dates an event when it receives it. mirrors names the providers that show
+	// live sessions and drop one only on its stop, so for them every ended
+	// session is returned, however old. Each claim holds for
+	// confirmedStopLease, so two servers do not both send it.
+	ClaimEndedScrobbleSessions(ctx context.Context, mirrors []string) ([]ScrobbleSession, error)
 	ListPendingScrobbleReconciliations(ctx context.Context) ([]ScrobbleSession, error)
 	MarkScrobbleHistoryReconciled(ctx context.Context, playbackSessionID, connectionID string, reconciledAt time.Time) error
 	ListScrobbleStops(ctx context.Context, connectionID string, mediaItemIDs []string) (map[string][]time.Time, error)
@@ -2063,25 +2066,29 @@ func (r *PostgresRepository) FailConfirmedScrobbleStop(ctx context.Context, play
 	return nil
 }
 
-func (r *PostgresRepository) ClaimEndedScrobbleSessions(ctx context.Context) ([]ScrobbleSession, error) {
+func (r *PostgresRepository) ClaimEndedScrobbleSessions(ctx context.Context, mirrors []string) ([]ScrobbleSession, error) {
 	rows, err := r.pool.Query(ctx, `
 		WITH ended AS (
-			SELECT s.playback_session_id, s.connection_id, lc.updated_at AS ended_at
-			FROM playback_session_lifecycle lc
-			JOIN watch_provider_scrobble_sessions s ON s.playback_session_id = lc.session_id::text
-			WHERE lc.state = 'stopped'
+			SELECT s.playback_session_id, s.connection_id, COALESCE(lc.updated_at, s.updated_at) AS ended_at
+			FROM watch_provider_scrobble_sessions s
+			JOIN watch_provider_connections c ON c.id = s.connection_id
+			LEFT JOIN playback_session_lifecycle lc ON lc.session_id::text = s.playback_session_id
+			WHERE s.stop_sent_at IS NULL
+				AND s.last_action NOT IN (`+reservedScrobbleActions+`)
 				-- The server that ended the play, or an earlier claim, may
 				-- still be telling the provider.
-				AND lc.updated_at BETWEEN now() - $1::interval AND now() - $2::interval
 				AND s.updated_at < now() - $2::interval
-				AND s.stop_sent_at IS NULL
-				AND s.last_action NOT IN (`+reservedScrobbleActions+`)
-				-- The viewer started the title again: its events are newer.
-				AND NOT EXISTS (
-					SELECT 1 FROM watch_provider_scrobble_sessions n
-					WHERE n.connection_id = s.connection_id AND n.media_item_id = s.media_item_id
-						AND n.started_at > s.started_at
-				)
+				AND ((lc.state = 'stopped' AND lc.updated_at < now() - $2::interval
+						AND (c.provider = ANY($3::text[])
+							OR (lc.updated_at >= now() - $1::interval
+								-- The viewer started the title again: its events are newer.
+								AND NOT EXISTS (
+									SELECT 1 FROM watch_provider_scrobble_sessions n
+									WHERE n.connection_id = s.connection_id AND n.media_item_id = s.media_item_id
+										AND n.started_at > s.started_at
+								))))
+					-- The row of an ended play is pruned after a day.
+					OR (lc.session_id IS NULL AND c.provider = ANY($3::text[]) AND s.updated_at < now() - $4::interval))
 			FOR UPDATE OF s SKIP LOCKED
 		), claimed AS (
 			UPDATE watch_provider_scrobble_sessions s
@@ -2096,7 +2103,7 @@ func (r *PostgresRepository) ClaimEndedScrobbleSessions(ctx context.Context) ([]
 			duration_seconds, completed, last_action, stop_sent_at, last_error, party_provider_account_id, ended_at
 		FROM claimed
 		ORDER BY started_at ASC
-	`, endedScrobbleWindow, confirmedStopLease)
+	`, endedScrobbleWindow, confirmedStopLease, mirrors, endedLifecycleRetention)
 	if err != nil {
 		return nil, fmt.Errorf("claim ended scrobble sessions: %w", err)
 	}

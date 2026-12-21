@@ -21,6 +21,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/artworkkey"
 	"github.com/Silo-Server/silo-server/internal/contentid"
 	"github.com/Silo-Server/silo-server/internal/idgen"
+	"github.com/Silo-Server/silo-server/internal/lang"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/pathscope"
 )
@@ -3050,7 +3051,11 @@ func (r *ItemRepository) UpdateMetadataTx(ctx context.Context, tx pgx.Tx, conten
 	addStringArray("genres", upd.Genres)
 	addStringArray("studios", upd.Studios)
 	addStringArray("networks", upd.Networks)
-	addStringArray("countries", upd.Countries)
+	if upd.Countries != nil {
+		// An edit locks the field, so no refresh canonicalizes it later.
+		countries := lang.CanonicalCountries(*upd.Countries)
+		addStringArray("countries", &countries)
+	}
 	addStringArray("custom_tags", upd.CustomTags)
 	addString("release_date", upd.ReleaseDate)
 	addString("first_air_date", upd.FirstAirDate)

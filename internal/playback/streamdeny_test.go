@@ -20,12 +20,12 @@ type fakeStreamDenyClient struct {
 	mu   sync.Mutex
 	keys map[string]fakeStreamDenyKey
 	err  error
-	// stalled makes Set wait for its context, like a Redis that accepts a
-	// command and never answers it.
-	stalled bool
-	gets    int
-	sets    int
-	mgets   int
+	// stall holds each Set for this long, or until its context ends, like a
+	// Redis that accepts a command and does not answer it.
+	stall time.Duration
+	gets  int
+	sets  int
+	mgets int
 }
 
 type fakeStreamDenyKey struct {
@@ -39,8 +39,11 @@ func newFakeStreamDenyClient() *fakeStreamDenyClient {
 
 func (f *fakeStreamDenyClient) Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 	cmd := redis.NewStatusCmd(ctx)
-	if f.stalled {
-		<-ctx.Done()
+	if f.stall > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(f.stall):
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -185,8 +188,8 @@ func TestStreamDenyWritesMarkerWithTokenLifetime(t *testing.T) {
 }
 
 // A caller that disconnected has still ended the session, so its marker is
-// written for the other servers. A Redis that never answers holds a caller
-// without a deadline only for the write's own limit.
+// written for the other servers. A stalled Redis holds a caller only briefly,
+// and the marker still lands once Redis answers.
 func TestStreamDenyWriteHasItsOwnTimeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		deny, client, _, _ := newTestStreamDeny(t)
@@ -197,11 +200,16 @@ func TestStreamDenyWriteHasItsOwnTimeLimit(t *testing.T) {
 			t.Fatal("no marker written for a caller that disconnected")
 		}
 
-		client.stalled = true
+		client.stall = 10 * time.Second
 		start := time.Now()
 		deny.Deny(t.Context(), "sid-2")
-		if waited := time.Since(start); waited != streamDenyWriteTimeout {
-			t.Fatalf("a stalled write held its caller for %s, want %s", waited, streamDenyWriteTimeout)
+		if waited := time.Since(start); waited != streamDenyWriteWait {
+			t.Fatalf("a stalled write held its caller for %s, want %s", waited, streamDenyWriteWait)
+		}
+		time.Sleep(client.stall)
+		synctest.Wait()
+		if _, ok := client.keys[StreamDenyKey("sid-2")]; !ok {
+			t.Fatal("the marker was dropped when its caller stopped waiting")
 		}
 	})
 }

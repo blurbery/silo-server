@@ -854,12 +854,10 @@
 ./internal/recommendations TestFindTasteProfileCandidatesWithGenresAboveEfSearchMaximumDB
 
 # Image cache jobs run again for artwork the target no longer holds, and for a
-# local sidecar replaced under the same name. Settled artwork keeps its job, so
-# a refresh does not cache it again.
+# local sidecar replaced under the same name.
 ./internal/metadata TestEnqueueRequeuesSucceededJobOnlyWhenAskedDB
 ./internal/metadata TestReplacedLocalSidecarRequeuesSucceededJobDB
 ./internal/metadata TestLinkSkipsCurrentStillJobsDB
-./internal/metadata TestPruneKeepsJobsOfSettledArtworkDB
 
 # Local sidecar change detection lists scanned items and stores fingerprints.
 ./internal/metadata TestLocalSidecarRepositoryDB

@@ -1092,113 +1092,23 @@ func itemOnlyArtworkRepairBranches() string {
 	return b.String()
 }
 
-// pruneSucceededJobsSQL checks the $2 succeeded jobs that finished, or were
-// last checked, longest ago and before $1. A job is kept while its target still
-// serves the cached copy of its source, and is otherwise deleted.
-//
-// The job is the only record of which source a cached copy came from. A
-// target's source can move on before the new copy lands, so its columns alone
-// cannot tell, and without the job the next refresh downloads and encodes the
-// same image again. A kept job moves to the back of the retention index, which
-// paces its next check and keeps settled jobs from being read on every drain.
-// It keeps updated_at, which records when the job last ran.
-//
-// A plain URL, from a provider or an NFO, can serve new bytes under the same
-// name, so its job is still deleted by age and a later refresh fetches it
-// again. Plugin paths name one image, and a sidecar source carries the file's
-// size and modification time.
-const pruneSucceededJobsSQL = `
-		WITH due AS (
-			SELECT id, target_type, target_content_id, target_language, image_type, source_path
+func (r *ImageCacheJobRepository) DeleteSucceededBefore(ctx context.Context, before time.Time, limit int) (int, error) {
+	if r == nil || r.pool == nil || limit <= 0 {
+		return 0, nil
+	}
+	tag, err := r.pool.Exec(ctx, `
+		WITH doomed AS (
+			SELECT id
 			FROM metadata_image_cache_jobs
 			WHERE status = 'succeeded'
 			  AND completed_at < $1
 			ORDER BY completed_at ASC, id ASC
 			LIMIT $2
-			FOR UPDATE SKIP LOCKED
-		), settled AS (
-			SELECT due.id
-			FROM due
-			JOIN LATERAL (
-				SELECT CASE due.image_type
-				           WHEN 'poster' THEN mi.poster_source_path
-				           WHEN 'backdrop' THEN mi.backdrop_source_path
-				           WHEN 'logo' THEN mi.logo_source_path
-				           WHEN 'banner' THEN mi.banner_source_path
-				           WHEN 'thumb' THEN mi.thumb_source_path
-				           WHEN 'clearart' THEN mi.clearart_source_path
-				           WHEN 'disc' THEN mi.disc_source_path
-				       END AS source_path,
-				       CASE due.image_type
-				           WHEN 'poster' THEN mi.poster_path
-				           WHEN 'backdrop' THEN mi.backdrop_path
-				           WHEN 'logo' THEN mi.logo_path
-				           WHEN 'banner' THEN mi.banner_path
-				           WHEN 'thumb' THEN mi.thumb_path
-				           WHEN 'clearart' THEN mi.clearart_path
-				           WHEN 'disc' THEN mi.disc_path
-				       END AS cached_path
-				FROM media_items mi
-				WHERE due.target_type = 'item' AND mi.content_id = due.target_content_id
-				UNION ALL
-				SELECT CASE due.image_type
-				           WHEN 'poster' THEN loc.poster_source_path
-				           WHEN 'backdrop' THEN loc.backdrop_source_path
-				           WHEN 'logo' THEN loc.logo_source_path
-				       END,
-				       CASE due.image_type
-				           WHEN 'poster' THEN loc.poster_path
-				           WHEN 'backdrop' THEN loc.backdrop_path
-				           WHEN 'logo' THEN loc.logo_path
-				       END
-				FROM media_item_localizations loc
-				WHERE due.target_type = 'item_localization'
-				  AND loc.content_id = due.target_content_id AND loc.language = due.target_language
-				UNION ALL
-				SELECT b.source_path, b.path
-				FROM media_item_backdrops b
-				WHERE b.id = CASE WHEN due.target_type = 'item_backdrop' THEN due.target_content_id::bigint END
-				UNION ALL
-				SELECT CASE due.image_type WHEN 'poster' THEN s.poster_source_path WHEN 'backdrop' THEN s.backdrop_source_path END,
-				       CASE due.image_type WHEN 'poster' THEN s.poster_path WHEN 'backdrop' THEN s.backdrop_path END
-				FROM seasons s
-				WHERE due.target_type = 'season' AND s.content_id = due.target_content_id
-				UNION ALL
-				SELECT sl.poster_source_path, sl.poster_path
-				FROM season_localizations sl
-				WHERE due.target_type = 'season_localization'
-				  AND sl.season_content_id = due.target_content_id AND sl.language = due.target_language
-				UNION ALL
-				SELECT e.still_source_path, e.still_path
-				FROM episodes e
-				WHERE due.target_type = 'episode' AND e.content_id = due.target_content_id
-				UNION ALL
-				SELECT p.photo_source_path, p.photo_path
-				FROM people p
-				WHERE p.id = CASE WHEN due.target_type = 'person' THEN due.target_content_id::bigint END
-			) target ON target.source_path = due.source_path
-			WHERE target.cached_path NOT IN ('', '-')
-			  AND target.cached_path NOT LIKE '%://%'
-			  AND lower(due.source_path) NOT LIKE ALL (ARRAY['http://%', 'https://%', 'nfo+%'])
-		), kept AS (
-			UPDATE metadata_image_cache_jobs j
-			SET completed_at = NOW()
-			FROM settled
-			WHERE j.id = settled.id
 		)
 		DELETE FROM metadata_image_cache_jobs j
-		USING due
-		WHERE j.id = due.id
-		  AND NOT EXISTS (SELECT 1 FROM settled WHERE settled.id = due.id)`
-
-// DeleteSucceededBefore checks up to limit succeeded jobs older than before and
-// deletes those whose target no longer relies on them (see
-// pruneSucceededJobsSQL). It returns how many it deleted.
-func (r *ImageCacheJobRepository) DeleteSucceededBefore(ctx context.Context, before time.Time, limit int) (int, error) {
-	if r == nil || r.pool == nil || limit <= 0 {
-		return 0, nil
-	}
-	tag, err := r.pool.Exec(ctx, pruneSucceededJobsSQL, before, limit)
+		USING doomed
+		WHERE j.id = doomed.id
+	`, before, limit)
 	if err != nil {
 		return 0, fmt.Errorf("deleting old succeeded metadata image cache jobs: %w", err)
 	}

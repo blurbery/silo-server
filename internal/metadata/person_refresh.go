@@ -455,9 +455,6 @@ func (s *PersonRefreshService) enqueuePersonPhoto(ctx context.Context, person mo
 		ProviderContentID: contentID,
 		ContentType:       "people",
 		ImageType:         ImageCacheImageProfile,
-		// A photo reset to its source has no cached copy, but its earlier job
-		// can still read succeeded; see enqueueItemImages.
-		RequeueSucceeded: !isCachedImagePath(person.PhotoPath),
 	}); err != nil {
 		slog.WarnContext(ctx, "person refresh: failed to enqueue photo cache job", "component", "metadata",
 			"person_id", person.ID,

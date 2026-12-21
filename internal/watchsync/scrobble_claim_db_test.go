@@ -153,19 +153,22 @@ func TestClaimEndedScrobbleSessionsDB(t *testing.T) {
 		return id
 	}
 	const recent = 20 * time.Minute
-	add("from-before-lifecycles", "pause", "", 30*24*time.Hour)
-	add("ended-yesterday", "pause", "stopped", 20*time.Hour)
+	old := []string{
+		add("from-before-lifecycles", "pause", "", 30*24*time.Hour),
+		add("ended-yesterday", "pause", "stopped", 20*time.Hour),
+		add("watched-again", "start", "stopped", 2*recent),
+	}
 	add("still-playing", "start", "playing", recent)
+	add("start-not-recorded", "start", "", recent)
 	add("just-ended", "start", "stopped", time.Second)
 	add("stop-confirming", "stop_confirming", "stopped", recent)
-	add("watched-again", "start", "stopped", 2*recent)
 	want := []string{
 		add("watched-again", "start", "stopped", recent),
 		add("undelivered-stop", "stop", "stopped", recent-time.Minute),
 	}
-	claim := func() []string {
+	claim := func(mirrors ...string) []string {
 		t.Helper()
-		sessions, err := repo.ClaimEndedScrobbleSessions(ctx)
+		sessions, err := repo.ClaimEndedScrobbleSessions(ctx, mirrors)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +178,7 @@ func TestClaimEndedScrobbleSessionsDB(t *testing.T) {
 				continue
 			}
 			ids = append(ids, session.PlaybackSessionID)
-			if ago := time.Since(session.EndedAt); ago < recent-2*time.Minute || ago > recent+2*time.Minute {
+			if ago := time.Since(session.EndedAt); len(mirrors) == 0 && (ago < recent-2*time.Minute || ago > recent+2*time.Minute) {
 				t.Errorf("%s ended %s ago, want about %s", session.MediaItemID, ago, recent)
 			}
 		}
@@ -186,5 +189,9 @@ func TestClaimEndedScrobbleSessionsDB(t *testing.T) {
 	}
 	if got := claim(); len(got) != 0 {
 		t.Fatalf("a second server claimed %v while the first is sending them", got)
+	}
+	// A provider that shows live sessions drops one only on its stop.
+	if got := claim(conn.Provider); !slices.Equal(got, old) {
+		t.Fatalf("claimed %v for a provider that mirrors sessions, want %v", got, old)
 	}
 }

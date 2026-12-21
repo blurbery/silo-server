@@ -83,6 +83,9 @@ const (
 	// tell a provider. Providers date an event when they receive it, so a late
 	// one would record the play at the wrong time.
 	endedScrobbleWindow = time.Hour
+	// endedLifecycleRetention is longer than an ended play's lifecycle row is
+	// kept (lifecycleTombstoneRetention in internal/api/handlers).
+	endedLifecycleRetention = 26 * time.Hour
 	// OpenScrobbleResweepDelay is when to sweep again after a server start. A
 	// play the restart cut off ends once it has been idle for up to 30 minutes
 	// (the lifecycle sweep's paused grace), which must fall inside
@@ -2761,7 +2764,7 @@ func (s *Service) SweepOpenScrobbles(ctx context.Context) error {
 			}
 		}
 	}
-	sessions, err := s.repo.ClaimEndedScrobbleSessions(ctx)
+	sessions, err := s.repo.ClaimEndedScrobbleSessions(ctx, s.sessionMirrors())
 	if err != nil {
 		return errors.Join(reconciliationErr, err)
 	}
@@ -2792,23 +2795,27 @@ func (s *Service) SweepOpenScrobbles(ctx context.Context) error {
 		}
 		// As at an ordinary end, a provider that keeps the pause gets one, not
 		// a stop, which could mark the title watched.
+		mirror := stopsEndedSessions(provider)
 		action := scrobbleActionStop
-		if session.LastAction != scrobbleActionStop && !stopsEndedSessions(provider) {
+		if session.LastAction != scrobbleActionStop && !mirror {
 			if session.LastAction == scrobbleActionPause && session.LastError == "" {
 				continue // it already has the pause
 			}
 			action = scrobbleActionPause
 		}
-		if session.LastAction != scrobbleActionStop && session.LastAction != scrobbleActionPause {
+		// An old session's own position stands: the saved one may be a later play's.
+		recent := s.now().Sub(session.EndedAt) <= endedScrobbleWindow
+		if session.LastAction != scrobbleActionStop && session.LastAction != scrobbleActionPause && (recent || !mirror) {
 			position, ok, err := s.cutOffPosition(ctx, conn, session)
 			if err != nil {
 				reconciliationErr = errors.Join(reconciliationErr, err)
 				continue
 			}
-			if !ok {
+			if ok {
+				session.LastProgress = position
+			} else if !mirror {
 				continue
 			}
-			session.LastProgress = position
 		}
 		endedAt := session.EndedAt
 		if endedAt.IsZero() {
@@ -2851,6 +2858,17 @@ func (s *Service) SweepOpenScrobbles(ctx context.Context) error {
 		}
 	}
 	return reconciliationErr
+}
+
+// sessionMirrors lists the providers that must hear a stop for every session.
+func (s *Service) sessionMirrors() []string {
+	mirrors := []string{}
+	for _, summary := range s.registry.List() {
+		if provider, ok := s.registry.Get(summary.Key); ok && stopsEndedSessions(provider) {
+			mirrors = append(mirrors, summary.Key)
+		}
+	}
+	return mirrors
 }
 
 // cutOffPosition is the position to report for a play that ended without a

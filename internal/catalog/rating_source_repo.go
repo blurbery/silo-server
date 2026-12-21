@@ -94,7 +94,7 @@ func (r *RatingSourceRepository) Replace(ctx context.Context, contentID string, 
 // first here puts every writer in that order, so they wait for one another
 // instead of deadlocking.
 //
-// Sources come from a refresh, which read the item's locks long before this
+// Sources come from a refresh, which read the item's locks before this
 // write. An admin may have cleared a rating and locked it since, which deleted
 // its source row, so the locks are read again here.
 func lockRatingSourceItem(ctx context.Context, tx pgx.Tx, contentID string) (ratingsLocked bool, err error) {

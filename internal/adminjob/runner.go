@@ -829,7 +829,8 @@ func (r *Runner) executeLibraryRefresh(job *models.AdminJob) {
 				return
 			case <-ticker.C:
 				current, err := r.repo.GetByID(ctx, job.ID)
-				if err == nil && (current.CancelRequested || current.ClaimGeneration != job.ClaimGeneration) {
+				// Recovery can also fail the job for good, without a later claim.
+				if err == nil && (current.CancelRequested || current.ClaimGeneration != job.ClaimGeneration || current.Status == StatusFailed) {
 					cancel()
 					return
 				}

@@ -1079,7 +1079,7 @@ func (r *serviceFakeRepo) UpdateScrobbleSession(ctx context.Context, playbackSes
 	return nil
 }
 
-func (r *serviceFakeRepo) ClaimEndedScrobbleSessions(_ context.Context) ([]ScrobbleSession, error) {
+func (r *serviceFakeRepo) ClaimEndedScrobbleSessions(_ context.Context, _ []string) ([]ScrobbleSession, error) {
 	r.scrobbleMu.Lock()
 	defer r.scrobbleMu.Unlock()
 	return append([]ScrobbleSession(nil), r.scrobbleSessions...), nil
@@ -2666,7 +2666,7 @@ func TestServiceSweepOpenScrobblesSendsWhatTheProviderLacks(t *testing.T) {
 		{name: "delivered pause", lastAction: "pause", position: 5000, wantMirror: "stop 1000"},
 		{name: "failed pause", lastAction: "pause", lastError: "offline", position: 5000, want: "pause 1000", wantMirror: "stop 1000"},
 		{name: "cut off while playing", lastAction: "start", position: 5000, want: "pause 5000", wantMirror: "stop 5000"},
-		{name: "cut off after finishing", lastAction: "start", completed: true},
+		{name: "cut off after finishing", lastAction: "start", completed: true, wantMirror: "stop 1000"},
 		{name: "undelivered stop", lastAction: "stop", position: 5000, want: "stop 1000", wantMirror: "stop 1000"},
 		{name: "scrobbling turned off", lastAction: "stop", disabled: true},
 	} {
@@ -2683,6 +2683,7 @@ func TestServiceSweepOpenScrobblesSendsWhatTheProviderLacks(t *testing.T) {
 				repo.scrobbleSessions = []ScrobbleSession{{
 					PlaybackSessionID: "playback-1", ConnectionID: "conn-1", MediaItemID: testMovieMediaID,
 					LastAction: tt.lastAction, LastError: tt.lastError, LastProgress: 1000, DurationSeconds: 7200,
+					EndedAt: time.Now().Add(-10 * time.Minute),
 				}}
 				var sent []string
 				want := tt.want

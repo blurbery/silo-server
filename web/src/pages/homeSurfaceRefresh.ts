@@ -60,12 +60,30 @@ function catalogSectionRefresh(queryClient: QueryClient): CatalogSectionRefresh 
 export function refreshSectionsForCatalogEvent(queryClient: QueryClient, libraryId?: number) {
   const refresh = catalogSectionRefresh(queryClient);
   if (refresh.loads === 0 && refresh.owed.size === 0 && Date.now() >= refresh.nextAt) {
-    refresh.nextAt = Date.now() + CATALOG_SECTION_REFRESH_GAP_MS;
-    bumpHomeRefreshSignal(queryClient);
+    refreshStaleSections(queryClient, refresh, [libraryId]);
     return;
   }
   refresh.owed.add(libraryId);
   armOwedRefresh(queryClient, refresh);
+}
+
+function refreshStaleSections(
+  queryClient: QueryClient,
+  refresh: CatalogSectionRefresh,
+  libraryIds: ReadonlyArray<number | undefined>,
+) {
+  refresh.nextAt = Date.now() + CATALOG_SECTION_REFRESH_GAP_MS;
+  // A row read that began before an event and landed after it counts as fresh,
+  // so mark the rows again.
+  void queryClient.invalidateQueries({
+    queryKey: sectionKeys.all,
+    refetchType: "none",
+    predicate: ({ queryKey }) =>
+      queryKey[1] === "home" ||
+      (!isLibraryLayoutQueryKey(queryKey) &&
+        libraryIds.some((id) => activeSectionQueryMatchesLibrary(queryKey, id))),
+  });
+  bumpHomeRefreshSignal(queryClient);
 }
 
 function armOwedRefresh(queryClient: QueryClient, refresh: CatalogSectionRefresh) {
@@ -77,18 +95,7 @@ function armOwedRefresh(queryClient: QueryClient, refresh: CatalogSectionRefresh
       if (refresh.loads > 0) return;
       const libraryIds = [...refresh.owed];
       refresh.owed.clear();
-      refresh.nextAt = Date.now() + CATALOG_SECTION_REFRESH_GAP_MS;
-      // A row read that began before an event and landed after it counts as
-      // fresh, so mark the rows again.
-      void queryClient.invalidateQueries({
-        queryKey: sectionKeys.all,
-        refetchType: "none",
-        predicate: ({ queryKey }) =>
-          queryKey[1] === "home" ||
-          (!isLibraryLayoutQueryKey(queryKey) &&
-            libraryIds.some((id) => activeSectionQueryMatchesLibrary(queryKey, id))),
-      });
-      bumpHomeRefreshSignal(queryClient);
+      refreshStaleSections(queryClient, refresh, libraryIds);
     },
     Math.max(0, refresh.nextAt - Date.now()),
   );

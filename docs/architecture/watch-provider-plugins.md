@@ -335,9 +335,11 @@ died, at the profile's saved position. It takes only plays whose lifecycle row
 ([playback lifecycle](playback-lifecycle.md)) says they ended between two and a
 half minutes and an hour ago, because a provider files an event when it receives
 it. A play that is still live on any server is left alone. An older open session
-stays open and nothing is sent for it. A provider that keeps the pause of an
-ended session, as Simkl and MDBList do, gets that pause rather than a stop, and
-nothing when it already has it.
+stays open and nothing is sent for it. Simkl and MDBList keep the pause of an
+ended session, so they get that pause rather than a stop, and nothing when they
+already have it. Any other plugin provider may show live sessions and drop one
+only on its stop, so it gets a stop for every ended session, however old, dated
+when the play ended.
 
 An episode's `title` is its own, and its `year` is its series' year, as on
 the import side. An item whose event kind differs from its catalog kind gets
