@@ -1,0 +1,272 @@
+# Choosing another profile while an audiobook plays in the web app. Builds the
+# server and web app at BEFORE_REF and FIX_REF on free ubuntu-24.04 runners,
+# scans one synthetic audiobook and one synthetic film, and drives Chrome
+# through the same profile switches on both, recording the saved positions and
+# the live sessions.
+#
+# The workflow and sim/ live on a sim/* branch of the fork. The server source
+# is checked out separately (src/).
+name: sim audiobook profile switch
+
+on:
+  push:
+    branches:
+      - 'sim/audiobook-profile-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-audiobook-profile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIX_REF: fix/audiobook-profile-switch-progress
+  BEFORE_REF: 0a394ba50f7062b3f0d2488ea98ac899af3f5bcd
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      SIM_API_PORT: '8080'
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client ffmpeg
+          pkg-config --modversion vips
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then ref="$BEFORE_REF"; else ref="$FIX_REF"; fi
+          sha=""
+          for candidate in "origin/$ref" "$ref"; do
+            if sha=$(git rev-parse --verify --quiet "${candidate}^{commit}"); then break; fi
+            sha=""
+          done
+          if [ -z "$sha" ]; then
+            git fetch --quiet --filter=blob:none origin "$ref" || true
+            sha=$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}") || { echo "::error::cannot resolve $ref"; exit 1; }
+          fi
+          git checkout --quiet --detach "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: |
+            src/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Make the media
+        run: |
+          book="$RUNNER_TEMP/media/audiobooks/Test Author/The Paper Lighthouse"
+          film="$RUNNER_TEMP/media/movies/The Paper Lighthouse Film (2001)"
+          mkdir -p "$book" "$film"
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=600x600:c0=0x24506e:c1=0xd9a441:x0=0:y0=0:x1=600:y1=600:d=1:r=1" -frames:v 1 "$book/cover.jpg"
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=600x900:c0=0x5b2a50:c1=0x3f8f7d:x0=0:y0=0:x1=600:y1=900:d=1:r=1" -frames:v 1 "$film/poster.jpg"
+          ffmpeg -loglevel error -f lavfi -i "sine=frequency=220:sample_rate=22050:duration=7200" -c:a aac -b:a 32k \
+            -metadata title="The Paper Lighthouse" -metadata album="The Paper Lighthouse" \
+            -metadata artist="Test Author" -metadata album_artist="Test Author" \
+            -movflags +faststart -f mp4 "$book/The Paper Lighthouse.m4b"
+          ffmpeg -loglevel error -f lavfi -i "testsrc2=s=640x360:r=5:d=3600" -f lavfi -i "sine=frequency=330:duration=3600" \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 10 -c:a aac -b:a 64k -movflags +faststart \
+            "$film/The Paper Lighthouse Film (2001).mp4"
+          du -ah "$RUNNER_TEMP/media"
+
+      - name: Start Silo
+        run: |
+          mkdir -p "$RUNNER_TEMP/silo-run" "$RUNNER_TEMP/silo-data"/{plugins,artwork,transcode,downloads}
+          chmod 700 "$RUNNER_TEMP/silo-data/plugins"
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          # Throwaway master key for this run only.
+          SECRET_KEY="$(openssl rand -base64 48)"
+          export SECRET_KEY
+          export REDIS_URL='redis://127.0.0.1:6379'
+          export MODE=integrated PORT="$SIM_API_PORT" JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0
+          export SILO_BACKUP_ENABLED=false
+          export SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$RUNNER_TEMP/silo-data/plugins"
+          export SILO_ARTWORK_PATH="$RUNNER_TEMP/silo-data/artwork"
+          export SILO_TRANSCODE_DIR="$RUNNER_TEMP/silo-data/transcode"
+          export SILO_DOWNLOAD_ARTIFACT_DIR="$RUNNER_TEMP/silo-data/downloads"
+          cd "$RUNNER_TEMP/silo-run"
+          nohup "$RUNNER_TEMP/silo" > "$RUNNER_TEMP/silo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/silo.pid"
+
+      - name: Install Playwright
+        working-directory: harness/sim
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          google-chrome --version
+
+      - name: Run the cases
+        working-directory: harness/sim
+        env:
+          SIM_BASE: http://127.0.0.1:8080
+          SIM_MEDIA: ${{ runner.temp }}/media
+          SIM_OUT: ${{ runner.temp }}/sim-out
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: node scenario.mjs
+
+      - name: Stop Silo and collect logs
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/silo.pid" ]; then kill "$(cat "$RUNNER_TEMP/silo.pid")" 2>/dev/null || true; fi
+          mkdir -p "$RUNNER_TEMP/sim-out"
+          cp "$RUNNER_TEMP/silo.log" "$RUNNER_TEMP/sim-out/silo.log" 2>/dev/null || true
+          cat "$RUNNER_TEMP/sim-out/summary.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-audiobook-profile-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn
+
+  web-tests:
+    name: web tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FIX_REF }}
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Test, lint and build the fix
+        working-directory: web
+        run: |
+          git log -1 --format='%h %s'
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run src/playback src/pages/audiobooks src/player src/hooks/queries
+          pnpm run lint
+          pnpm run format:check
+          pnpm run build
+          pnpm run budget:check
+
+      - name: The new test must fail when the player reads the live profile
+        working-directory: web
+        run: |
+          python3 - <<'PY'
+          p = "src/playback/PlaybackConfigProvider.tsx"
+          s = open(p).read()
+          assert "getProfileId: () => profileId," in s
+          s = s.replace("getProfileId: () => profileId,", "getProfileId: () => captureProfileRequestContext()?.profileId ?? null,")
+          open(p, "w").write(s)
+          PY
+          if pnpm exec vitest run src/playback/PlaybackConfigProvider.test.tsx; then echo "::error::still passes with a live profile"; exit 1; fi
+          git checkout -- src
+
+      - name: The new test must fail when the report names no profile
+        working-directory: web
+        run: |
+          python3 - <<'PY'
+          p = "src/hooks/queries/progress.ts"
+          s = open(p).read()
+          assert "        profileContext,\n        body: {" in s
+          s = s.replace("        profileContext,\n        body: {", "        body: {")
+          open(p, "w").write(s)
+          PY
+          if pnpm exec vitest run src/playback/PlaybackConfigProvider.test.tsx; then echo "::error::still passes without the profile"; exit 1; fi
