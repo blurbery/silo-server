@@ -1,0 +1,263 @@
+# An admin's edit saved while a metadata refresh is running. Builds the server
+# and web app without and with the fix, serves a synthetic movie library from a
+# share that lists folders slowly, saves an edit while a refresh is confirming
+# that a deleted banner is gone, and compares the title, locks and rating.
+# sim/scenario.py describes the phases.
+#
+# The workflow and sim/ live on a sim/* branch of the fork. The server source is
+# checked out separately (src/) and is not modified.
+name: sim item edit race
+
+on:
+  push:
+    branches:
+      - 'sim/item-edit-race'
+  workflow_dispatch:
+    inputs:
+      fix_ref:
+        description: Branch, tag or SHA holding the fix ("after")
+        default: fix/item-edit-refresh-race
+        required: false
+      before_ref:
+        description: Branch, tag or SHA without the fix ("before")
+        default: 0a394ba50
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-item-edit-race
+  cancel-in-progress: true
+
+env:
+  FIX_REF: ${{ inputs.fix_ref || 'fix/item-edit-refresh-race' }}
+  BEFORE_REF: ${{ inputs.before_ref || '0a394ba50' }}
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      SIM_API: http://127.0.0.1:8080
+      SIM_DSN: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      SIM_POSTGRES: ${{ job.services.postgres.id }}
+
+    steps:
+      - name: Set the paths
+        run: |
+          {
+            echo "SIM_STATE=$RUNNER_TEMP/sim-state.json"
+            echo "SIM_CONTROL=$RUNNER_TEMP/share-control"
+            echo "SIM_BACKING=$RUNNER_TEMP/media-backing"
+            echo "SIM_SHARE_LOG=$RUNNER_TEMP/share.log"
+            echo "SIM_OUT=$RUNNER_TEMP/sim-out"
+          } >> "$GITHUB_ENV"
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client fuse3 ffmpeg
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          ref: ${{ env.FIX_REF }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then git checkout --quiet --detach "$BEFORE_REF"; fi
+          echo "short=$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+          git status --short
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: |
+            src/go.sum
+            harness/sim/slowfs/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Make the media and mount the share
+        run: |
+          art="$RUNNER_TEMP/art"; mkdir -p "$art" "$SIM_CONTROL" "$SIM_OUT"
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:d=2 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/sample.mkv"
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=600x900:c0=0x1b3a4b:c1=0xd98c5f:x0=0:y0=0:x1=600:y1=900" -frames:v 1 "$art/poster.jpg"
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=1920x1080:c0=0x10202b:c1=0x7a5a48:x0=0:y0=0:x1=1920:y1=1080" -frames:v 1 "$art/fanart.jpg"
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=1000x185:c0=0x1b3a4b:c1=0xd98c5f:x0=0:y0=0:x1=1000:y1=0" -frames:v 1 "$art/banner.jpg"
+          python3 -I harness/sim/scenario.py media "$SIM_BACKING" "$RUNNER_TEMP/sample.mkv" "$art"
+          (cd harness/sim/slowfs && go build -o "$RUNNER_TEMP/slowfs" .)
+          sudo mkdir -p /mnt/media
+          sudo chown "$(id -u):$(id -g)" /mnt/media
+          nohup "$RUNNER_TEMP/slowfs" -backing "$SIM_BACKING" -mount /mnt/media -control "$SIM_CONTROL" > "$SIM_SHARE_LOG" 2> "$RUNNER_TEMP/slowfs.err" &
+          for _ in $(seq 1 30); do
+            if mountpoint -q /mnt/media; then ls /mnt/media/MOVIES | head -4; exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/slowfs.err"; exit 1
+
+      - name: Log every database statement with its time
+        run: |
+          psql "$SIM_DSN" -c "ALTER SYSTEM SET log_line_prefix = '%m|%p|'" -c "ALTER SYSTEM SET log_timezone = 'UTC'" \
+            -c "ALTER SYSTEM SET log_min_duration_statement = 0" -c "SELECT pg_reload_conf()"
+
+      - name: Start Silo
+        run: |
+          mkdir -p "$RUNNER_TEMP/silo-run" "$RUNNER_TEMP/silo-data"/{plugins,artwork,transcode,downloads}
+          chmod 700 "$RUNNER_TEMP/silo-data/plugins"
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          # Throwaway master key for this run only.
+          SECRET_KEY="$(openssl rand -base64 48)"
+          export SECRET_KEY DATABASE_URL="$SIM_DSN"
+          export REDIS_URL='redis://127.0.0.1:6379'
+          export MODE=integrated PORT=8080 JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0
+          export SILO_BACKUP_ENABLED=false
+          export SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$RUNNER_TEMP/silo-data/plugins"
+          export SILO_ARTWORK_PATH="$RUNNER_TEMP/silo-data/artwork"
+          export SILO_TRANSCODE_DIR="$RUNNER_TEMP/silo-data/transcode"
+          export SILO_DOWNLOAD_ARTIFACT_DIR="$RUNNER_TEMP/silo-data/downloads"
+          cd "$RUNNER_TEMP/silo-run"
+          nohup "$RUNNER_TEMP/silo" > "$RUNNER_TEMP/silo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/silo.pid"
+
+      - name: Set up the library
+        run: python3 -I harness/sim/scenario.py setup
+
+      - name: Find the listing between the read and the write
+        run: python3 -I harness/sim/scenario.py calibrate
+
+      - name: Save edits while a refresh is running
+        run: python3 -I harness/sim/scenario.py race
+
+      - name: Install Playwright
+        working-directory: harness/sim
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+
+      - name: Capture the edited title
+        id: capture
+        continue-on-error: true
+        working-directory: harness/sim
+        run: node capture.mjs --base "$SIM_API" --state "$SIM_STATE" --rev "$SIM_REV" --label edited --title "Harbour Lights" --out "$SIM_OUT"
+
+      - name: Later refresh, edit before a refresh, unlocked title
+        if: ${{ !cancelled() }}
+        run: python3 -I harness/sim/scenario.py controls
+
+      - name: Ordinary refreshes and edits at random moments
+        if: ${{ !cancelled() }}
+        run: python3 -I harness/sim/scenario.py natural
+
+      - name: Reset to Provider
+        if: ${{ !cancelled() }}
+        run: python3 -I harness/sim/scenario.py reset
+
+      - name: Capture the title after the reset
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        working-directory: harness/sim
+        run: node capture.mjs --base "$SIM_API" --state "$SIM_STATE" --rev "$SIM_REV" --label reset --title "Harbour Lights" --out "$SIM_OUT"
+
+      - name: Write the job summary
+        if: always()
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: |
+          python3 -I harness/sim/scenario.py summary || true
+          cat "$SIM_OUT/summary.md" "$SIM_OUT/capture-notes.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: Stop Silo and collect logs
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/silo.pid" ]; then kill "$(cat "$RUNNER_TEMP/silo.pid")" 2>/dev/null || true; fi
+          sleep 3
+          fusermount3 -u /mnt/media 2>/dev/null || true
+          cp "$RUNNER_TEMP/silo.log" "$SIM_SHARE_LOG" "$SIM_OUT/" 2>/dev/null || true
+          tail -n 40 "$RUNNER_TEMP/silo.log" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-item-edit-race-${{ matrix.rev }}
+          path: ${{ env.SIM_OUT }}/
+          retention-days: 14
+          if-no-files-found: warn

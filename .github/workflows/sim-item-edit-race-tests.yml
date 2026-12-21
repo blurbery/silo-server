@@ -1,0 +1,109 @@
+# The fix branch's own checks: the new database test against the old and the new
+# code, the packages it touches, the database contract list, and the repository
+# gates a pull request runs on changed code.
+name: sim item edit race checks
+
+on:
+  push:
+    branches:
+      - 'sim/item-edit-race'
+  workflow_dispatch:
+    inputs:
+      fix_ref:
+        description: Branch, tag or SHA to check
+        default: fix/item-edit-refresh-race
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-item-edit-race-tests
+  cancel-in-progress: true
+
+env:
+  FIX_REF: ${{ inputs.fix_ref || 'fix/item-edit-refresh-race' }}
+  UPSTREAM: https://github.com/Silo-Server/silo-server.git
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: test without the fix (must fail)
+            db: true
+            run: |
+              git checkout up/main -- internal/catalog/item_repo.go internal/catalog/rating_source_repo.go internal/scanner/podcast_scan.go
+              if go test -count=1 -run 'TestItemLockedFieldsSurviveUpsertDB|TestApplyPodcastShowMetadataKeepsLockedFields' -v ./internal/catalog ./internal/scanner; then
+                echo "::error::the tests pass without the fix"; exit 1
+              fi
+          - name: test with the fix
+            db: true
+            run: go test -race -count=3 -run 'TestItemLockedFieldsSurviveUpsertDB|TestApplyPodcastShowMetadataKeepsLockedFields' -v ./internal/catalog ./internal/scanner
+          - name: packages
+            db: true
+            run: go test -count=1 -p 1 -timeout 60m ./internal/catalog/... ./internal/metadata/... ./internal/scanner/... ./internal/catalogseed/... ./internal/adminjob/...
+          - name: database contracts
+            db: true
+            run: make test-db-contracts
+          - name: build and vet
+            run: go build ./... && go vet ./internal/... ./cmd/... && test -z "$(gofmt -l internal cmd scripts)" && go mod tidy -diff
+          - name: lint
+            lint: true
+            run: BASE_REF=up/main scripts/lint-changed.sh --timeout 60m
+          - name: repository gates
+            run: make verify-size-ratchet BASE_REF=up/main && make verify-local-paths verify-case-collisions verify-bidi
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FIX_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch upstream main
+        run: |
+          git remote add up "$UPSTREAM"
+          git fetch -q up main
+          git log -1 --format='%h %s'
+          git log -1 --format='base %h %s' up/main
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Download modules
+        run: |
+          go mod download
+          make -s embed-stub
+      - name: Install golangci-lint
+        if: matrix.lint
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Migrate the test database
+        if: matrix.db
+        run: |
+          echo "SILO_TEST_DATABASE_URL=postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable" >> "$GITHUB_ENV"
+          DATABASE_URL="postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
+      - name: Run
+        run: ${{ matrix.run }}
