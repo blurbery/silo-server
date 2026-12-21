@@ -135,7 +135,8 @@
 ./internal/scanner TestScanIndexesFileWithNonUTF8Name
 ./migrations TestScanRunForeignKeysHaveLeadingIndexesDB
 
-# Season and episode edits survive refreshes and seed imports; locked fields also follow a change of show.
+# Item, season and episode edits survive refreshes and seed imports; locked child fields also follow a change of show.
+./internal/catalog TestItemLockedFieldsSurviveUpsertDB
 ./internal/catalog TestSeasonEpisodeLockedFieldsSurviveUpsertsDB
 ./internal/catalog TestSeasonEpisodeEditsKeepTitleDetailsDB
 ./internal/catalogseed TestSeedCarriesSeasonEpisodeLocksDB
@@ -291,9 +292,9 @@
 # or under the root, never a sibling that only shares a string prefix.
 ./internal/scanner TestListRootsWithCatalogedFilesDB
 
-# A subtree scan of a deleted book folder reconciles its files, except under a
-# configured root that is now an empty directory (a lost mount).
-./internal/scanner TestScanSubtreeAudiobookVanishedBookUnderEmptyRootDB
+# A subtree or single-file scan of a deleted book reconciles its files, except
+# under a configured root that is now an empty directory (a lost mount) or gone.
+./internal/scanner TestScopedScanAudiobookVanishedBookUnderOfflineRootDB
 
 # A full audiobook or ebook scan keeps the books under a configured root that is
 # now an empty directory until the operator confirms the cleanup.
@@ -853,10 +854,12 @@
 ./internal/recommendations TestFindTasteProfileCandidatesWithGenresAboveEfSearchMaximumDB
 
 # Image cache jobs run again for artwork the target no longer holds, and for a
-# local sidecar replaced under the same name.
+# local sidecar replaced under the same name. Settled artwork keeps its job, so
+# a refresh does not cache it again.
 ./internal/metadata TestEnqueueRequeuesSucceededJobOnlyWhenAskedDB
 ./internal/metadata TestReplacedLocalSidecarRequeuesSucceededJobDB
 ./internal/metadata TestLinkSkipsCurrentStillJobsDB
+./internal/metadata TestPruneKeepsJobsOfSettledArtworkDB
 
 # Local sidecar change detection lists scanned items and stores fingerprints.
 ./internal/metadata TestLocalSidecarRepositoryDB
@@ -1309,6 +1312,9 @@
 # Expired partition drops give up on a busy parent instead of queueing its traffic.
 ./internal/partman TestDropExpiredPartitionsGivesUpOnABusyParentDB
 
+# Creating a partition, or draining the default one into it, gives up the same way and succeeds on retry.
+./internal/partman TestEnsureFuturePartitionsGivesUpOnABusyTableDB
+
 ./internal/downloads TestLocalDownloadCanceledWritePersistsFailureDB
 ./internal/downloads TestEphemeralDownloadCompletesOnlyOnWholeFileDB
 ./internal/downloads TestEphemeralDownloadRechecksProfileAccessDB
@@ -1369,6 +1375,10 @@
 # writes that know fewer of them.
 ./internal/watchsync TestListItemTitleIDsAddUpDB
 
+# Syncing the same history again leaves unchanged exports untouched, resets only
+# the ones still open, and takes a play listed twice.
+./internal/watchsync TestUpsertHistoryExportsDB
+
 # A sync flow saves only its own bookkeeping: tokens refreshed meanwhile stay,
 # its cursors merge with the stored ones, only a deferral that has ended is
 # cleared, and a connection disconnected meanwhile is not restored.
@@ -1376,6 +1386,10 @@
 
 # A late pause or resume cannot erase a Stop claim or its delivery receipt.
 ./internal/watchsync TestScrobbleStopClaimDB
+
+# The startup sweep claims only plays that ended within the last hour, once
+# across servers, and never one that is still playing.
+./internal/watchsync TestClaimEndedScrobbleSessionsDB
 
 # Plugin event deliveries: a claim takes at most its limit, never shares a row,
 # and only the latest claim records the outcome.
@@ -1627,6 +1641,10 @@
 ./internal/metadata TestRefreshLeavesIgnoredItemAloneDB
 ./internal/adminjob TestLibraryRefreshSkipsIgnoredItemsDB
 ./internal/adminjob TestLibraryDeleteRetryPublishesAfterCommitDB
+
+# An admin job that keeps losing its worker fails instead of being requeued
+# forever; storage transitions, yielding image cleanups and canceled jobs do not.
+./internal/adminjob TestStaleRecoveryStopsAJobThatKeepsLosingItsWorkerDB
 
 # A played mark later in the same second as a history removal stays visible.
 ./internal/userstore/pgstore TestImportedWritesAfterSameSecondRemovalDB
@@ -2562,7 +2580,8 @@
 # library path, except those of an offline root and those a media file inside the
 # library paths backs, missing or not. A scan that loaded the library
 # paths before an edit deletes nothing for the removed path, so it cannot take
-# the snapshots the scan of the edit wrote under the new one. A full scan writes
+# the files or snapshots the scan of the edit wrote under the new one, even when
+# the edit commits after the scan listed the files to delete. A full scan writes
 # the root and group snapshots it inferred above its library folder, a subtree
 # scan leaves the root and group snapshots above its scope alone, and one
 # Reconcile stamps all its rows with one time.

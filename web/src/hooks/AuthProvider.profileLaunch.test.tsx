@@ -2,11 +2,17 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getProfileToken, setAccessToken, setProfileToken } from "@/api/client";
+import {
+  captureProfileRequestContext,
+  getProfileToken,
+  reportProfileUnverified,
+  setAccessToken,
+  setProfileToken,
+} from "@/api/client";
 import type { Profile } from "@/api/types";
 import { queryClient } from "@/lib/query-client";
 import { getProfileLaunchMode, setProfileLaunchMode } from "@/lib/profileLaunch";
-import { storage } from "@/utils/storage";
+import { rereadSharedProfile, storage } from "@/utils/storage";
 import { AuthProvider, useAuth } from "./useAuth";
 
 // The real session client runs underneath, so the stored profile, its PIN
@@ -105,6 +111,21 @@ function rememberParentProfile() {
   localStorage.setItem(storage.KEYS.PROFILE_ID, parent.id);
   localStorage.setItem(storage.KEYS.CURRENT_PROFILE, JSON.stringify(parent));
   localStorage.setItem(storage.KEYS.PROFILE_TOKEN, "pin-proof");
+  rereadSharedProfile();
+}
+
+/** Another open tab picks a profile: it writes the browser's remembered choice. */
+function pickInAnotherTab(profile: Profile, proof: string | null) {
+  localStorage.setItem(storage.KEYS.PROFILE_ID, profile.id);
+  localStorage.setItem(storage.KEYS.CURRENT_PROFILE, JSON.stringify(profile));
+  if (proof === null) localStorage.removeItem(storage.KEYS.PROFILE_TOKEN);
+  else localStorage.setItem(storage.KEYS.PROFILE_TOKEN, proof);
+}
+
+function rememberedProfile() {
+  return [storage.KEYS.PROFILE_ID, storage.KEYS.PROFILE_TOKEN].map((key) =>
+    localStorage.getItem(key),
+  );
 }
 
 /**
@@ -123,8 +144,9 @@ function saveTab(): Record<string, string> {
 function enterTab(tab: Record<string, string>) {
   sessionStorage.clear();
   for (const [key, value] of Object.entries(tab)) sessionStorage.setItem(key, value);
-  // A loading tab reads its PIN proof into memory from its own storage, as
-  // the client does at module start. Writing it back leaves it unchanged.
+  // A loading tab reads the profile and its PIN proof into memory, as the
+  // modules do when they start. Writing the proof back leaves it unchanged.
+  rereadSharedProfile();
   setAccessToken(null);
   setProfileToken(storage.get(storage.KEYS.PROFILE_TOKEN));
 }
@@ -161,6 +183,53 @@ describe("AuthProvider profile at launch", () => {
     expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:parent");
     expect(getProfileToken()).toBe("pin-proof");
     expect(localStorage.getItem(storage.KEYS.PROFILE_TOKEN)).toBe("pin-proof");
+  });
+
+  it("keeps an open tab on its profile when another tab picks one", async () => {
+    const tab = launch();
+    await restored();
+    click("pick kid");
+
+    pickInAnotherTab(parent, "pin-proof");
+
+    // This tab still shows the kid profile, so its requests stay the kid's.
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:kid");
+    const context = captureProfileRequestContext()!;
+    expect(context).toMatchObject({ profileId: "kid", profileToken: null });
+
+    // The server refusing this tab's profile does not forget the other tab's.
+    act(() => reportProfileUnverified("kid", null, context));
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none");
+    expect(rememberedProfile()).toEqual(["parent", "pin-proof"]);
+
+    // Picking here makes it the last choice, without the other tab's proof.
+    click("pick kid");
+    expect(rememberedProfile()).toEqual(["kid", null]);
+
+    // A reload opens on the last profile picked anywhere in the browser.
+    pickInAnotherTab(parent, "pin-proof");
+    tab.unmount();
+    enterTab(saveTab());
+    launch();
+    await restored();
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:parent");
+    expect(getProfileToken()).toBe("pin-proof");
+  });
+
+  it("does not take back the remembered profile when its restore ends after another pick", async () => {
+    rememberParentProfile();
+    setProfileToken("pin-proof");
+
+    launch();
+    pickInAnotherTab(kid, null);
+    await restored();
+
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:parent");
+    expect(captureProfileRequestContext()).toMatchObject({
+      profileId: "parent",
+      profileToken: "pin-proof",
+    });
+    expect(rememberedProfile()).toEqual(["kid", null]);
   });
 
   it("asks who is watching in a new tab without a PIN proof, keeping the sign-in", async () => {

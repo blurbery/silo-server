@@ -65,7 +65,6 @@ import {
   type AdminDownloadPreparationList,
 } from "@/api/v2/adminDownloadPreparations";
 import { adminDownloadStorageRootKey } from "@/api/v2/adminDownloadStorageCache";
-import { adminStatsKey } from "@/hooks/queries/admin/stats";
 import { adminImportRunsPollInterval } from "@/hooks/queries/admin/history-import-admin";
 import { useAuth } from "@/hooks/useAuth";
 import { useIsActingAdmin } from "@/hooks/useIsActingAdmin";
@@ -536,7 +535,6 @@ function handleUserStateEvent(
   queryClient: QueryClient,
   payload: UserStatePayload,
   activeProfileID: string | null | undefined,
-  allowDashboardRefetch: boolean,
   scheduleHomeProgress: (playbackStopped: boolean) => void,
 ) {
   if (payload.profile_id && activeProfileID && payload.profile_id !== activeProfileID) {
@@ -606,6 +604,10 @@ function handleUserStateEvent(
           skipSimilarItems: payload.change !== "not_interested",
           knownRelatedIds,
           progressOnly: payload.change === "progress",
+          // A player reports its position every few seconds. One that
+          // finished the item or ended the play shows at once.
+          deferCatalogViews:
+            payload.change === "progress" && !payload.playback_stopped && !payload.played,
         }
       : { skipSimilarItems: true, progressOnly: payload.change === "progress" },
   );
@@ -618,10 +620,6 @@ function handleUserStateEvent(
       .invalidateQueries({ queryKey: sectionKeys.home(), refetchType: "none" })
       .then(() => bumpHomeRefreshSignal(queryClient));
   }
-  void queryClient.invalidateQueries({
-    queryKey: adminKeys.stats(),
-    refetchType: allowDashboardRefetch ? "active" : "none",
-  });
 }
 
 export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
@@ -821,6 +819,9 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         break;
       case "sessions":
         refreshSessions();
+        // Catalog changes may have been missed while disconnected. The live
+        // session events below leave the stats alone.
+        refreshQueries({ queryKey: adminKeys.stats() });
         break;
       case "tasks":
         // Reconnect must also catch up history/metrics for tasks that finished
@@ -986,7 +987,6 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
           queryClient,
           message.data as UserStatePayload,
           activeProfileIDRef.current,
-          allowDashboardRealtimeUpdatesRef.current,
           (playbackStopped) => {
             if (!realtimeAuthority?.profileId) return;
             const pending = homeProgressRefreshRef.current;
@@ -1200,10 +1200,9 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       updateHistoryImportCaches(queryClient, historyImportRefresh.schedule, authority, run);
     const refreshSessions = () => {
       if (!authority.profileId) return;
-      adminRefresh.schedule(
-        { queryKey: adminSessionsKey(authority), exact: true },
-        { queryKey: adminStatsKey(authority), exact: true },
-      );
+      // Not the admin stats: reading them recounts the whole library, and the
+      // active stream counts on screen come from the sessions list.
+      adminRefresh.schedule({ queryKey: adminSessionsKey(authority), exact: true });
     };
     const refreshDownloadPreparations = () => {
       if (!authority.profileId) return;

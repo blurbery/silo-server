@@ -14,6 +14,7 @@ import {
   onProfileUnverified,
   onRoleChanged,
   onSessionRejected,
+  onSessionReplaced,
   refreshAuthentication,
   setAccessToken,
   setProfileId,
@@ -21,7 +22,7 @@ import {
   setRefreshToken,
   type SessionIdentitySnapshot,
 } from "@/api/client";
-import { endProfileEpoch, storage } from "@/utils/storage";
+import { endProfileEpoch, rereadSharedProfile, storage } from "@/utils/storage";
 import { forgetBandwidthEstimate } from "@/player/bandwidth-readings";
 import { isProfileLaunchPending } from "@/lib/profileLaunch";
 import type { LoginResponse, Profile, User } from "@/api/types";
@@ -349,7 +350,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     try {
       const restoredProfile = JSON.parse(savedProfile) as Profile;
-      if (restoredProfile.id) {
+      // Restoring is not choosing: writing the id again would make it the
+      // remembered profile over one picked in another tab during this restore.
+      if (restoredProfile.id && restoredProfile.id !== storage.get(storage.KEYS.PROFILE_ID)) {
         setProfileId(restoredProfile.id);
       }
       setProfile(restoredProfile);
@@ -422,8 +425,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const followBrowserSession = useCallback(() => {
     restoreRunRef.current += 1;
     setAccessToken(null);
-    // The profile proof in memory is this tab's; take the stored one, as a
-    // page load does. The stored value itself is left as it is.
+    // The profile and its proof in memory are this tab's; take the stored
+    // ones, as a page load does. The stored values are left as they are.
+    rereadSharedProfile();
     setProfileToken(storage.get(storage.KEYS.PROFILE_TOKEN));
     queryClient.clear();
     setProfile(null);
@@ -432,6 +436,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     setRestoreAttempt((attempt) => attempt + 1);
   }, []);
+
+  useEffect(() => {
+    onSessionReplaced(followBrowserSession);
+    return () => onSessionReplaced(null);
+  }, [followBrowserSession]);
 
   // The preserved administrator tokens are a copy taken before the account
   // read, so a sign-out or sign-in during it does not reach them: isCurrent

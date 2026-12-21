@@ -110,8 +110,19 @@ func testPartyStartReconnect(t *testing.T) {
 				}
 				reconnect()
 				checkPartyPlaybackAfterRebind(t, ctx, pool, queue, observed, event)
-				if err := queue.SweepOpenScrobbles(ctx); err != nil || provider.stops.Load() != 0 {
-					t.Fatalf("startup sweep sent the first account's stop to its replacement: stops=%d err=%v", provider.stops.Load(), err)
+				// The sweep takes only plays that ended a while ago.
+				if _, err := pool.Exec(ctx, `UPDATE watch_provider_scrobble_sessions SET updated_at=now()-interval '10 minutes'
+					WHERE playback_session_id=$1`, record.SessionID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `INSERT INTO playback_session_lifecycle
+					(session_id,frontend,state,end_reason,seq,user_id,profile_id,media_file_id,requested_media_file_id,started_at,updated_at)
+					VALUES ($1,'native','stopped','expired',nextval('playback_session_lifecycle_seq'),$2,$3,$4,$4,now(),now()-interval '10 minutes')`,
+					record.SessionID, record.UserID, record.ProfileID, record.RequestedMediaFileID); err != nil {
+					t.Fatal(err)
+				}
+				if err := queue.SweepOpenScrobbles(ctx); err != nil || provider.stops.Load() != 0 || observed.pauses.Load() != 0 {
+					t.Fatalf("startup sweep sent the first account's play to its replacement: stops=%d pauses=%d err=%v", provider.stops.Load(), observed.pauses.Load(), err)
 				}
 				return
 			}

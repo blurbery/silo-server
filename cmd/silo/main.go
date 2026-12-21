@@ -1636,7 +1636,9 @@ func main() {
 	// One deny marker store and one registry of responses in flight for the
 	// native, Jellyfin-compatible and node-control serve paths, so a stop on
 	// any of them, or on another server, ends this process's open responses.
-	deps.StreamDeny, deps.OpenStreams = newStreamRevocation(appCtx, apiRedisClient)
+	var closeStreamDenyRedis func()
+	deps.StreamDeny, deps.OpenStreams, closeStreamDenyRedis = newStreamRevocation(appCtx, cfg.Redis)
+	defer closeStreamDenyRedis()
 	accessGroupStore := access.NewGroupStore(pool)
 	audiobooksService := audiobooks.New(&audiobooksSettingsAdapter{repo: settingsRepo})
 	absCompatEnabled, err := audiobooksService.ABSCompatEnabled(appCtx)
@@ -3000,9 +3002,20 @@ func main() {
 					return
 				}
 			}
-			if err := watchProviderService.SweepOpenScrobbles(ctx); err != nil {
-				slog.WarnContext(ctx, "failed to sweep open watch provider scrobbles", "component", "app", "error", err)
+			sweep := func() {
+				if err := watchProviderService.SweepOpenScrobbles(ctx); err != nil {
+					slog.WarnContext(ctx, "failed to sweep open watch provider scrobbles", "component", "app", "error", err)
+				}
 			}
+			sweep()
+			// Plays this restart cut off have not ended yet.
+			go func() {
+				select {
+				case <-time.After(watchsync.OpenScrobbleResweepDelay):
+					sweep()
+				case <-ctx.Done():
+				}
+			}()
 		})
 	}
 	// Auto-remove fully-watched movies from the watchlist (standalone behavior,
@@ -3458,15 +3471,19 @@ func main() {
 	activityPM := partman.NewManager(pool, "activity_log", partman.Weekly, 2)
 	if err := activityPM.EnsureFuturePartitions(appCtx); err != nil {
 		// Non-fatal: see the operational_logs partition incident. Writes fall
-		// back to the default partition and periodic cleanup retries.
+		// back to the default partition and KeepAhead retries.
 		slog.Warn("ensure activity log partitions; continuing in degraded mode", "error", err)
 	}
 	policyPM := partman.NewManager(pool, "policy_decisions", partman.Daily, 3)
 	if err := policyPM.EnsureFuturePartitions(appCtx); err != nil {
 		// Non-fatal: decision logs fall back to the default partition and
-		// periodic cleanup retries partition creation.
+		// KeepAhead retries partition creation.
 		slog.Warn("ensure policy decision log partitions; continuing in degraded mode", "error", err)
 	}
+	// Database maintenance creates these partitions only once a day. The
+	// operational log cleanup runs often enough to retry its own.
+	go activityPM.KeepAhead(appCtx, time.Hour)
+	go policyPM.KeepAhead(appCtx, time.Hour)
 	activityWriter, stopActivityLog := configureActivityLogging(pool, logStreamHub)
 	defer stopActivityLog()
 	deps.ActivityLogWriter = activityWriter

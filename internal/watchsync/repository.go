@@ -81,7 +81,12 @@ type Repository interface {
 	CompleteConfirmedScrobbleStop(ctx context.Context, playbackSessionID string, connectionID string, progress float64, historyID string, claimVersion time.Time, stopSentAt time.Time) error
 	FailConfirmedScrobbleStop(ctx context.Context, playbackSessionID string, connectionID string, progress float64, historyID string, claimVersion time.Time, lastError string) error
 	UpdateScrobbleSession(ctx context.Context, playbackSessionID string, connectionID string, action string, progress float64, historyID string, lastError string, stopSentAt *time.Time) error
-	ListOpenScrobbleSessions(ctx context.Context) ([]ScrobbleSession, error)
+	// ClaimEndedScrobbleSessions returns the scrobble sessions whose play ended
+	// within endedScrobbleWindow and whose end the provider may not have heard
+	// of. A play that is still live, on any server, is not returned, nor is one
+	// that ended longer ago: a provider dates an event when it receives it. Each
+	// claim holds for confirmedStopLease, so two servers do not both send it.
+	ClaimEndedScrobbleSessions(ctx context.Context) ([]ScrobbleSession, error)
 	ListPendingScrobbleReconciliations(ctx context.Context) ([]ScrobbleSession, error)
 	MarkScrobbleHistoryReconciled(ctx context.Context, playbackSessionID, connectionID string, reconciledAt time.Time) error
 	ListScrobbleStops(ctx context.Context, connectionID string, mediaItemIDs []string) (map[string][]time.Time, error)
@@ -1344,27 +1349,76 @@ const mediaDurationQuery = `
 	`
 
 func (r *PostgresRepository) UpsertHistoryExports(ctx context.Context, exports []HistoryExport) error {
-	for _, export := range exports {
-		_, err := r.pool.Exec(ctx, `
-			INSERT INTO watch_provider_history_exports (
-				connection_id, history_id, media_item_id, watched_at, provider_item_key, status,
-				attempt_count, last_attempt_at, last_error
-			)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT (connection_id, history_id) DO UPDATE SET
-				provider_item_key = EXCLUDED.provider_item_key,
-				status = CASE
-					WHEN watch_provider_history_exports.status IN ('sent', 'satisfied_by_scrobble', 'not_found')
-						OR watch_provider_history_exports.attempt_count >= 5
-					THEN watch_provider_history_exports.status
-					ELSE EXCLUDED.status
-				END,
-				updated_at = now()
-		`, export.ConnectionID, export.HistoryID, export.MediaItemID, export.WatchedAt, export.ProviderItemKey,
-			export.Status, export.AttemptCount, export.LastAttemptAt, export.LastError)
-		if err != nil {
-			return fmt.Errorf("upsert history export: %w", err)
+	for len(exports) > 0 {
+		n := historyExportUpsertBatchLen(exports)
+		if err := r.upsertHistoryExportBatch(ctx, exports[:n]); err != nil {
+			return err
 		}
+		exports = exports[n:]
+	}
+	return nil
+}
+
+// upsertHistoryExportBatch upserts exports in one statement. No two may share
+// a connection and history ID; see historyExportUpsertBatchLen.
+//
+// A sync offers every completed play each time, and nearly all are already
+// stored as they are. The join drops those before the insert: ON CONFLICT locks
+// every row it meets, which writes to it even when its WHERE skips the update.
+// The conflict branch applies the status rule again, to the row as it is then,
+// because another writer may have settled the export since the join read it.
+func (r *PostgresRepository) upsertHistoryExportBatch(ctx context.Context, exports []HistoryExport) error {
+	n := len(exports)
+	connectionIDs := make([]string, n)
+	historyIDs := make([]string, n)
+	mediaItemIDs := make([]string, n)
+	watchedAts := make([]time.Time, n)
+	providerItemKeys := make([]string, n)
+	statuses := make([]string, n)
+	attemptCounts := make([]int, n)
+	lastAttemptAts := make([]*time.Time, n)
+	lastErrors := make([]string, n)
+	for i, export := range exports {
+		connectionIDs[i] = export.ConnectionID
+		historyIDs[i] = export.HistoryID
+		mediaItemIDs[i] = export.MediaItemID
+		watchedAts[i] = export.WatchedAt
+		providerItemKeys[i] = export.ProviderItemKey
+		statuses[i] = export.Status
+		attemptCounts[i] = export.AttemptCount
+		lastAttemptAts[i] = export.LastAttemptAt
+		lastErrors[i] = export.LastError
+	}
+	// Ordered so two syncs of one connection lock rows in the same order.
+	if _, err := r.pool.Exec(ctx, `
+		INSERT INTO watch_provider_history_exports (
+			connection_id, history_id, media_item_id, watched_at, provider_item_key, status,
+			attempt_count, last_attempt_at, last_error
+		)
+		SELECT incoming.connection_id::uuid, incoming.history_id, incoming.media_item_id, incoming.watched_at,
+			incoming.provider_item_key, incoming.status, incoming.attempt_count, incoming.last_attempt_at,
+			incoming.last_error
+		FROM unnest(
+			$1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::text[], $6::text[],
+			$7::int[], $8::timestamptz[], $9::text[]
+		) AS incoming(
+			connection_id, history_id, media_item_id, watched_at, provider_item_key, status,
+			attempt_count, last_attempt_at, last_error
+		)
+		LEFT JOIN watch_provider_history_exports stored
+			ON stored.connection_id = incoming.connection_id::uuid
+			AND stored.history_id = incoming.history_id
+		WHERE stored.id IS NULL
+			OR stored.provider_item_key <> incoming.provider_item_key
+			OR stored.status <> `+nextHistoryExportStatusSQL("stored", "incoming")+`
+		ORDER BY incoming.connection_id, incoming.history_id
+		ON CONFLICT (connection_id, history_id) DO UPDATE SET
+			provider_item_key = EXCLUDED.provider_item_key,
+			status = `+nextHistoryExportStatusSQL("watch_provider_history_exports", "EXCLUDED")+`,
+			updated_at = now()
+	`, connectionIDs, historyIDs, mediaItemIDs, watchedAts, providerItemKeys, statuses,
+		attemptCounts, lastAttemptAts, lastErrors); err != nil {
+		return fmt.Errorf("upsert history exports: %w", err)
 	}
 	return nil
 }
@@ -2009,20 +2063,42 @@ func (r *PostgresRepository) FailConfirmedScrobbleStop(ctx context.Context, play
 	return nil
 }
 
-func (r *PostgresRepository) ListOpenScrobbleSessions(ctx context.Context) ([]ScrobbleSession, error) {
+func (r *PostgresRepository) ClaimEndedScrobbleSessions(ctx context.Context) ([]ScrobbleSession, error) {
 	rows, err := r.pool.Query(ctx, `
+		WITH ended AS (
+			SELECT s.playback_session_id, s.connection_id, lc.updated_at AS ended_at
+			FROM playback_session_lifecycle lc
+			JOIN watch_provider_scrobble_sessions s ON s.playback_session_id = lc.session_id::text
+			WHERE lc.state = 'stopped'
+				-- The server that ended the play, or an earlier claim, may
+				-- still be telling the provider.
+				AND lc.updated_at BETWEEN now() - $1::interval AND now() - $2::interval
+				AND s.updated_at < now() - $2::interval
+				AND s.stop_sent_at IS NULL
+				AND s.last_action NOT IN (`+reservedScrobbleActions+`)
+				-- The viewer started the title again: its events are newer.
+				AND NOT EXISTS (
+					SELECT 1 FROM watch_provider_scrobble_sessions n
+					WHERE n.connection_id = s.connection_id AND n.media_item_id = s.media_item_id
+						AND n.started_at > s.started_at
+				)
+			FOR UPDATE OF s SKIP LOCKED
+		), claimed AS (
+			UPDATE watch_provider_scrobble_sessions s
+			SET updated_at = now()
+			FROM ended e
+			WHERE s.playback_session_id = e.playback_session_id AND s.connection_id = e.connection_id
+			RETURNING s.*, e.ended_at
+		)
 		SELECT playback_session_id, connection_id::text, media_item_id, provider_item_key, kind,
 			imdb_id, tmdb_id, tvdb_id, series_imdb_id, series_tmdb_id, series_tvdb_id,
 			season_number, episode_number, history_id, started_at, last_progress,
-			duration_seconds, completed, last_action, stop_sent_at, last_error, party_provider_account_id
-		FROM watch_provider_scrobble_sessions
-		WHERE stop_sent_at IS NULL
-			AND last_action NOT IN ('stop_confirming', 'stop_retry', 'party_start_pending', 'party_start_sending',
-			                        'party_stop_pending', 'party_stop_sending', 'party_stop_abandoned')
+			duration_seconds, completed, last_action, stop_sent_at, last_error, party_provider_account_id, ended_at
+		FROM claimed
 		ORDER BY started_at ASC
-	`)
+	`, endedScrobbleWindow, confirmedStopLease)
 	if err != nil {
-		return nil, fmt.Errorf("list open scrobble sessions: %w", err)
+		return nil, fmt.Errorf("claim ended scrobble sessions: %w", err)
 	}
 	defer rows.Close()
 	var sessions []ScrobbleSession
@@ -2051,13 +2127,14 @@ func (r *PostgresRepository) ListOpenScrobbleSessions(ctx context.Context) ([]Sc
 			&session.StopSentAt,
 			&session.LastError,
 			&session.PartyProviderAccountID,
+			&session.EndedAt,
 		); err != nil {
-			return nil, fmt.Errorf("scan open scrobble session: %w", err)
+			return nil, fmt.Errorf("scan ended scrobble session: %w", err)
 		}
 		sessions = append(sessions, session)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate open scrobble sessions: %w", err)
+		return nil, fmt.Errorf("iterate ended scrobble sessions: %w", err)
 	}
 	return sessions, nil
 }

@@ -90,10 +90,11 @@ const PROFILE_SELECTION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether this tab shares the browser's remembered profile ("shared", in
+ * Whether this tab opens on the browser's remembered profile ("shared", in
  * localStorage) or keeps its own ("tab", in sessionStorage). A browser set to
- * ask who is watching gives every new tab its own choice, so opening a tab
- * never takes the profile away from another one mid-playback.
+ * ask who is watching gives every new tab its own choice. In both, an open tab
+ * keeps the profile it has: opening or using another one never takes it away
+ * mid-playback.
  *
  * Fixed for the life of the tab on first use, from the launch setting at that
  * moment: changing the setting to "ask" takes effect in new tabs, and
@@ -117,6 +118,7 @@ function profileScope(): ProfileScope {
   if (stored === "shared" || stored === "tab") return stored;
   const scope: ProfileScope = getRaw(STORAGE_KEYS.PROFILE_LAUNCH) === "ask" ? "tab" : "shared";
   setSession(PROFILE_SCOPE_KEY, scope);
+  rereadSharedProfile();
   return scope;
 }
 
@@ -145,25 +147,70 @@ function setTabProfileValue(key: string, value: string): void {
   setSession(`${TAB_PROFILE_PREFIX}${key}`, value);
 }
 
+/**
+ * The profile choice a "shared" tab is using: the remembered one as this page
+ * load first read it, then whatever this tab chose. Every open tab writes the
+ * remembered choice, so reading it live would send this tab's requests as a
+ * profile picked in another tab while its pages still show the old one.
+ *
+ * In memory only, so a reload opens on the last profile chosen in the browser.
+ */
+let sharedProfile: { epoch: string; values: Map<string, string | null> } | null = null;
+
+/** Makes a "shared" tab take the browser's remembered profile again, as a page load does. */
+export function rereadSharedProfile(): void {
+  sharedProfile = null;
+}
+
+/** This tab's choice, or null once another tab changed the signed-in account. */
+function sharedProfileValues(): Map<string, string | null> | null {
+  sharedProfile ??= {
+    epoch: currentProfileEpoch(),
+    values: new Map([...PROFILE_SELECTION_KEYS].map((key) => [key, getRaw(key)])),
+  };
+  return sharedProfile.epoch === currentProfileEpoch() ? sharedProfile.values : null;
+}
+
+function getSharedProfileValue(key: string): string | null {
+  const values = sharedProfileValues();
+  return values ? (values.get(key) ?? null) : getRaw(key);
+}
+
+/**
+ * Changes this tab's choice. Choosing a profile always makes it the remembered
+ * one. Its other values, and clearing it, reach the remembered choice only
+ * while that is still this tab's profile, so a PIN proof never lands beside
+ * another tab's profile and a refused one never forgets that profile.
+ */
+function writeSharedProfileValue(key: string, value: string | null): void {
+  const values = sharedProfileValues();
+  const choosing = key === STORAGE_KEYS.PROFILE_ID && value !== null;
+  const remembered =
+    !values || getRaw(STORAGE_KEYS.PROFILE_ID) === (values.get(STORAGE_KEYS.PROFILE_ID) ?? null);
+  values?.set(key, value);
+  if (choosing || remembered) {
+    if (value === null) removeRaw(key);
+    else setRaw(key, value);
+  }
+  // The first choice under the new account becomes this tab's own.
+  if (!values && choosing) rereadSharedProfile();
+}
+
 function get(key: StorageKey): string | null {
-  if (PROFILE_SELECTION_KEYS.has(key) && profileScope() === "tab") return getTabProfileValue(key);
-  return getRaw(key);
+  if (!PROFILE_SELECTION_KEYS.has(key)) return getRaw(key);
+  return profileScope() === "tab" ? getTabProfileValue(key) : getSharedProfileValue(key);
 }
 
 function set(key: StorageKey, value: string): void {
-  if (PROFILE_SELECTION_KEYS.has(key) && profileScope() === "tab") {
-    setTabProfileValue(key, value);
-    return;
-  }
-  setRaw(key, value);
+  if (!PROFILE_SELECTION_KEYS.has(key)) setRaw(key, value);
+  else if (profileScope() === "tab") setTabProfileValue(key, value);
+  else writeSharedProfileValue(key, value);
 }
 
 function remove(key: StorageKey): void {
-  if (PROFILE_SELECTION_KEYS.has(key) && profileScope() === "tab") {
-    removeSession(`${TAB_PROFILE_PREFIX}${key}`);
-    return;
-  }
-  removeRaw(key);
+  if (!PROFILE_SELECTION_KEYS.has(key)) removeRaw(key);
+  else if (profileScope() === "tab") removeSession(`${TAB_PROFILE_PREFIX}${key}`);
+  else writeSharedProfileValue(key, null);
 }
 
 export const storage = { KEYS: STORAGE_KEYS, get, set, remove };
@@ -188,6 +235,7 @@ export function adoptTabProfileSelection(): void {
   }
   clearTabProfileSelection();
   setSession(PROFILE_SCOPE_KEY, "shared");
+  rereadSharedProfile();
 }
 
 /**
@@ -198,6 +246,7 @@ export function endProfileEpoch(): void {
   setRaw(PROFILE_EPOCH_KEY, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
   for (const key of PROFILE_SELECTION_KEYS) removeRaw(key);
   clearTabProfileSelection();
+  rereadSharedProfile();
 }
 
 const HOME_BANNER_PREFIX = "silo-home-banner:";

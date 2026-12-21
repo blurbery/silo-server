@@ -1,6 +1,7 @@
 import type { Query, QueryClient } from "@tanstack/react-query";
 import { API_READ_TIMEOUT_MS } from "@/api/requestDeadline";
 import type {
+  CatalogResponse,
   HomeSectionItemsResponse,
   ItemDetail,
   SeasonDetailResponse,
@@ -23,6 +24,7 @@ import {
   sectionKeys,
   shuffleKeys,
   watchlistKeys,
+  type CatalogParams,
 } from "./keys";
 import { sectionShowsWholeList } from "./homeRowLimit";
 import { PERSONAL_STATE_WRITE_KEY } from "./personalStateWrites";
@@ -50,6 +52,12 @@ interface InvalidateMediaSurfaceOptions {
   skipSimilarItems?: boolean;
   // Progress has a separate Home refresh and does not change favorites.
   progressOnly?: boolean;
+  /**
+   * The item only moved its resume position. Catalog views on screen wait for
+   * the shared refresh (scheduleProgressCatalogRefresh), as a player reports
+   * its position every few seconds. Needs itemId.
+   */
+  deferCatalogViews?: boolean;
   // Items already found related to itemId, such as through a watch detail
   // dropped since (dropInactiveWatchDetail), which was the only link from an
   // episode to its series.
@@ -76,6 +84,20 @@ const MEDIA_SURFACE_REFRESH_DELAY_MS = 600;
 // sustained event stream (a history import, a watch-provider sync) re-arms the
 // timer indefinitely and the surfaces never refresh at all.
 const MEDIA_SURFACE_REFRESH_MAX_WAIT_MS = 3000;
+// How long catalog views on screen may show an older resume position. The same
+// wait Home gives ordinary progress.
+const PROGRESS_CATALOG_REFRESH_MS = 30_000;
+// Rule and sort fields whose answer moves with a profile's plays: the watch
+// related "personalized" fields of the server's query definitions
+// (internal/catalog/query_definition.go).
+const PROGRESS_QUERY_FIELDS: ReadonlySet<unknown> = new Set([
+  "watched",
+  "in_progress",
+  "last_watched",
+  "progress",
+  "date_viewed",
+  "plays",
+]);
 const MEDIA_SURFACE_PREFIXES = [
   itemKeys.all,
   progressKeys.all,
@@ -513,6 +535,67 @@ function isWatchedKey(queryKey: readonly unknown[], options: InvalidateMediaSurf
   );
 }
 
+// isSharedCatalogView reports a catalog query that isn't keyed by one item: a
+// browse page, its letter index or count, audiobook groups, a box set.
+function isSharedCatalogView(queryKey: readonly unknown[]): boolean {
+  return queryKeyStartsWith(queryKey, catalogKeys.all) && getQueryKeyItemId(queryKey) === undefined;
+}
+
+function queryFingerprintUsesProgress(fingerprint: string | undefined): boolean {
+  if (!fingerprint) return false;
+  let found = false;
+  JSON.parse(fingerprint, (key, value: unknown) => {
+    if (key === "field" && PROGRESS_QUERY_FIELDS.has(value)) found = true;
+    return value;
+  });
+  return found;
+}
+
+// progressMayChangeCatalogView reports whether new resume positions for
+// itemIds can change what a shared catalog view shows. A browse whose rules
+// and order ignore plays keeps its titles, letters and count, so only a page
+// holding one of the items (its card draws the position) can change. A source
+// the server resolves, such as a section or collection, may have such rules
+// itself, and so may any view not named here (audiobook groups count the books
+// in progress), so those always count as changed.
+function progressMayChangeCatalogView(query: Query, itemIds: ReadonlySet<string>): boolean {
+  const kind = query.queryKey[1];
+  if (kind === "facetValues" || kind === "ruleLanguages" || kind === "customTags") return false;
+  if (kind !== "list" && kind !== "letters" && kind !== "count" && kind !== "filters") return true;
+  const params = query.queryKey[2] as Partial<CatalogParams> | undefined;
+  if (params?.source !== undefined && params.source !== "query") return true;
+  if (kind === "filters") return false;
+  if (queryFingerprintUsesProgress(params?.query_fingerprint)) return true;
+  if (kind !== "list") return false;
+  // A page still on its first read may have read the older position.
+  const page = query.state.data as CatalogResponse | undefined;
+  return page === undefined || page.items.some((item) => itemIds.has(item.content_id));
+}
+
+const progressCatalogRefreshes = new WeakMap<QueryClient, Set<string>>();
+
+// scheduleProgressCatalogRefresh refreshes the catalog views on screen that new
+// resume positions can change, once per PROGRESS_CATALOG_REFRESH_MS for every
+// item reported meanwhile. The timer isn't re-armed: a playing book would put
+// it off for as long as it plays.
+function scheduleProgressCatalogRefresh(queryClient: QueryClient, itemIds: ReadonlySet<string>) {
+  const pending = progressCatalogRefreshes.get(queryClient);
+  if (pending) {
+    itemIds.forEach((id) => pending.add(id));
+    return;
+  }
+  const reported = new Set(itemIds);
+  progressCatalogRefreshes.set(queryClient, reported);
+  setTimeout(() => {
+    progressCatalogRefreshes.delete(queryClient);
+    void sweepMediaQueries(
+      queryClient,
+      (query) =>
+        isSharedCatalogView(query.queryKey) && progressMayChangeCatalogView(query, reported),
+    ).catch(() => {});
+  }, PROGRESS_CATALOG_REFRESH_MS);
+}
+
 export async function invalidateMediaSurfaceQueries(
   queryClient: QueryClient,
   options: InvalidateMediaSurfaceOptions = {},
@@ -538,11 +621,31 @@ export async function invalidateMediaSurfaceQueries(
     !cacheHasItemDetail(queryClient, options.itemId)
       ? { ...options, refreshItemKeyedLists: true, listOwnerIds: itemKeyedListOwners(queryClient) }
       : options;
-  const matches = (query: Query) =>
-    shouldInvalidateMediaSurfaceQuery(query.queryKey, scoped, relatedIds);
+  const deferredFor = options.deferCatalogViews ? relatedIds : undefined;
+  if (deferredFor) scheduleProgressCatalogRefresh(queryClient, deferredFor);
+  await sweepMediaQueries(
+    queryClient,
+    (query) =>
+      shouldInvalidateMediaSurfaceQuery(query.queryKey, scoped, relatedIds) &&
+      // A view nobody is looking at is marked stale right away: that costs no
+      // request, and it opens with the new position.
+      !(
+        deferredFor &&
+        isSharedCatalogView(query.queryKey) &&
+        (query.isActive() || !progressMayChangeCatalogView(query, deferredFor))
+      ),
+    options.skipFirstReadHold,
+  );
+}
+
+async function sweepMediaQueries(
+  queryClient: QueryClient,
+  matches: (query: Query) => boolean,
+  skipFirstReadHold = false,
+) {
   const runningLetterIndexes = refetchLetterIndexesWhenDone(queryClient, matches);
   const holdsCatalogLists =
-    !options.skipFirstReadHold && holdCatalogListsForFirstReads(queryClient, matches);
+    !skipFirstReadHold && holdCatalogListsForFirstReads(queryClient, matches);
   await queryClient.invalidateQueries({
     predicate: (query) =>
       matches(query) &&
@@ -759,6 +862,10 @@ export function scheduleMediaSurfaceInvalidation(
     progressOnly: existing
       ? Boolean(existing.options.progressOnly && options.progressOnly)
       : options.progressOnly,
+    // A completion or a stop coalesced with plain reports must show at once.
+    deferCatalogViews: existing
+      ? Boolean(existing.options.deferCatalogViews && options.deferCatalogViews)
+      : options.deferCatalogViews,
     watchedKeys: [...(existing?.options.watchedKeys ?? []), ...(options.watchedKeys ?? [])],
     // A later event without a series (one whose lookup failed, say) mustn't
     // drop the series an earlier event for the same item named.

@@ -2,6 +2,7 @@ package watchsync
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -121,5 +122,69 @@ func TestScrobbleStopClaimDB(t *testing.T) {
 				t.Fatalf("receipt lost after stale pause and resume: state=%v err=%v", state, err)
 			}
 		})
+	}
+}
+
+// The sweep claims only plays that ended lately. It runs at every server start,
+// so an older open session would be replayed as if it had just stopped, and a
+// play another server still streams would be stopped at the provider.
+func TestClaimEndedScrobbleSessionsDB(t *testing.T) {
+	ctx := t.Context()
+	repo, conn, _ := newSyncStateTestConnection(t)
+	add := func(item, action, state string, endedAgo time.Duration) string {
+		t.Helper()
+		id := uuid.NewString()
+		if _, err := repo.pool.Exec(ctx, `INSERT INTO watch_provider_scrobble_sessions
+			(playback_session_id,connection_id,media_item_id,last_action,started_at,updated_at)
+			VALUES ($1,$2,$3,$4,now()-$5::interval-interval '2 hours',now()-$5::interval)`,
+			id, conn.ID, item, action, endedAgo); err != nil {
+			t.Fatal(err)
+		}
+		if state == "" {
+			return id
+		}
+		if _, err := repo.pool.Exec(ctx, `INSERT INTO playback_session_lifecycle
+			(session_id,frontend,state,end_reason,seq,user_id,profile_id,media_file_id,requested_media_file_id,started_at,updated_at)
+			VALUES ($1::uuid,'native',$2,CASE WHEN $2='stopped' THEN 'expired' END,nextval('playback_session_lifecycle_seq'),
+			        $3,$4,1,1,now()-interval '3 hours',now()-$5::interval)`,
+			id, state, conn.UserID, conn.ProfileID, endedAgo); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const recent = 20 * time.Minute
+	add("from-before-lifecycles", "pause", "", 30*24*time.Hour)
+	add("ended-yesterday", "pause", "stopped", 20*time.Hour)
+	add("still-playing", "start", "playing", recent)
+	add("just-ended", "start", "stopped", time.Second)
+	add("stop-confirming", "stop_confirming", "stopped", recent)
+	add("watched-again", "start", "stopped", 2*recent)
+	want := []string{
+		add("watched-again", "start", "stopped", recent),
+		add("undelivered-stop", "stop", "stopped", recent-time.Minute),
+	}
+	claim := func() []string {
+		t.Helper()
+		sessions, err := repo.ClaimEndedScrobbleSessions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, session := range sessions {
+			if session.ConnectionID != conn.ID {
+				continue
+			}
+			ids = append(ids, session.PlaybackSessionID)
+			if ago := time.Since(session.EndedAt); ago < recent-2*time.Minute || ago > recent+2*time.Minute {
+				t.Errorf("%s ended %s ago, want about %s", session.MediaItemID, ago, recent)
+			}
+		}
+		return ids
+	}
+	if got := claim(); !slices.Equal(got, want) {
+		t.Fatalf("claimed %v, want %v", got, want)
+	}
+	if got := claim(); len(got) != 0 {
+		t.Fatalf("a second server claimed %v while the first is sending them", got)
 	}
 }

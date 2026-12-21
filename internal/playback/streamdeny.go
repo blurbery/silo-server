@@ -41,7 +41,12 @@ const (
 	// streamDenyLookupTimeout keeps a slow Redis from stalling a segment
 	// request; a lookup past it fails open like any other Redis error.
 	streamDenyLookupTimeout = time.Second
-	streamDenyWarnEvery     = time.Minute
+	// streamDenyWriteTimeout bounds the write of one marker. It is longer
+	// than a lookup's because a lost marker leaves the session's tokens
+	// valid until they expire, and short enough that a stop still finishes
+	// while Redis is stalled.
+	streamDenyWriteTimeout = 5 * time.Second
+	streamDenyWarnEvery    = time.Minute
 	// streamDenyCacheSweepAt is the cache size past which expired entries are
 	// swept on insert (at most once per cache window).
 	streamDenyCacheSweepAt = 1024
@@ -80,7 +85,9 @@ type streamDenyEntry struct {
 }
 
 // NewStreamDeny returns the marker store backed by client, or nil when there
-// is no Redis client.
+// is no Redis client. The store bounds its calls with context deadlines, which
+// end a stalled socket read only on a client that honors them there
+// (cache.NewDeadlineRedisClientForRole).
 func NewStreamDeny(client *redis.Client) *StreamDeny {
 	if client == nil {
 		return nil
@@ -113,6 +120,8 @@ func StreamDenyKey(sessionID string) string {
 // first so this replica refuses the session immediately even if the Redis
 // write fails; the write failure is logged and otherwise ignored, because the
 // session is already stopped and nothing useful can be done with the error.
+// The write has its own time limit, streamDenyWriteTimeout, and not ctx's: a
+// caller that disconnected or ran out of time has still ended the session.
 // It also ends the responses this process is still writing for the session;
 // the other API servers end theirs at their next WatchOpen pass.
 func (d *StreamDeny) Deny(ctx context.Context, sessionID string) {
@@ -121,7 +130,9 @@ func (d *StreamDeny) Deny(ctx context.Context, sessionID string) {
 	}
 	d.remember(sessionID, true)
 	d.cutOpen(ctx, d.openStreams(), sessionID, streamDenySignalLocal)
-	if err := d.client.Set(ctx, StreamDenyKey(sessionID), streamDenyValue, MaxTokenTTL).Err(); err != nil && d.shouldWarn() {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), streamDenyWriteTimeout)
+	defer cancel()
+	if err := d.client.Set(writeCtx, StreamDenyKey(sessionID), streamDenyValue, MaxTokenTTL).Err(); err != nil && d.shouldWarn() {
 		d.logger().WarnContext(ctx, "stream deny marker write failed; session may keep serving until its tokens expire",
 			"component", "playback", "session", sessionID, "playback_session_id", sessionID, "error", err)
 	}

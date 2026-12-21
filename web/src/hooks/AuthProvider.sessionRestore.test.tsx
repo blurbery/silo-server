@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import authenticationRequired from "../../../contracts/api/v2/fixtures/authentication_required.json";
 
-import { getAccessToken, setAccessToken } from "@/api/client";
+import { getAccessToken, refreshAuthentication, setAccessToken } from "@/api/client";
 import {
   clearStoredImpersonationAdminSession,
   loadStoredImpersonationAdminSession,
@@ -299,6 +299,33 @@ describe("AuthProvider session restore", () => {
       expect(screen.getByTestId("outage")).toHaveTextContent("restored:true:false"),
     );
     expect(storage.get(storage.KEYS.REFRESH_TOKEN)).toBe("refresh-laura");
+  });
+
+  it("follows another account's sign-in from another tab at the next refresh", async () => {
+    const tokenFor = (name: string, userId: number) =>
+      `${name}.${btoa(JSON.stringify({ user_id: userId, session_id: `session-${userId}` }))}.sig`;
+    render(<Harness oauthPage={false} />);
+    await server.answer(await server.held("POST /api/v2/auth/refresh"), 200, {
+      access_token: tokenFor("access", 1),
+      refresh_token: tokenFor("refresh", 1),
+      expires_in: 3600,
+    });
+    await server.answer(await server.held("GET /api/v2/account/me"), 200, laura);
+    await waitFor(() => expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura"));
+
+    storage.set(storage.KEYS.REFRESH_TOKEN, tokenFor("refresh", 2));
+    await act(async () => {
+      expect(await refreshAuthentication()).toBe(false);
+    });
+    const refresh = await server.held("POST /api/v2/auth/refresh");
+    expect(refresh.body).toEqual({ refresh_token: tokenFor("refresh", 2) });
+    await server.answer(refresh, 200, {
+      access_token: "access-sam",
+      refresh_token: "refresh-sam",
+      expires_in: 3600,
+    });
+    await server.answer(await server.held("GET /api/v2/account/me", "Bearer access-sam"), 200, sam);
+    await waitFor(() => expect(screen.getByTestId("auth")).toHaveTextContent("restored:sam"));
   });
 
   it("discards the stored session when the boot refresh is refused", async () => {

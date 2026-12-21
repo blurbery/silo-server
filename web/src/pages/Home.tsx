@@ -24,7 +24,7 @@ import { planNextHomeSectionBatch } from "./homeSectionQueue";
 import { buildHomeSectionViewModel, type HomeSectionSlot } from "./homeSectionState";
 import { collectCachedHomeSections } from "./homeSectionCache";
 import { useDedupedSections } from "./sectionDedupe";
-import { useSectionRefreshSignal } from "./homeSurfaceRefresh";
+import { useHoldCatalogRefreshWhile, useSectionRefreshSignal } from "./homeSurfaceRefresh";
 import { useUICustomization } from "@/hooks/useUICustomization";
 import {
   carouselCardWidthClasses,
@@ -272,6 +272,7 @@ export default function Home() {
         });
     });
   }, [completedIds, inFlightIds, layout, queryClient]);
+  useHoldCatalogRefreshWhile(isLoading || layout.some(({ id }) => !completedIds.has(id)));
 
   // Background widgets in the shell wait for this (see startupPriority).
   const hasFirstContent =
@@ -370,8 +371,8 @@ export default function Home() {
   const hasHeroSlot = heroSlot !== null;
   // Remember whether this profile's Home has a banner once that is settled,
   // so the next cold load's skeleton reserves one only when it will be drawn.
-  // The profile is the one Home opened with: another tab can change the stored
-  // one while this Home is still loading.
+  // The profile is the one Home opened with: the active one can change while
+  // this Home is still loading.
   const [profileId] = useState(() => storage.get(storage.KEYS.PROFILE_ID));
   const heroSettled = data !== undefined && viewModel.hero?.state !== "loading";
   useEffect(() => {

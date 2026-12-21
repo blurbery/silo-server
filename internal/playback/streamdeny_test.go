@@ -17,12 +17,15 @@ import (
 // TTL each SET carried, an injectable error, and call counts so tests can see
 // when the cache short-circuits Redis.
 type fakeStreamDenyClient struct {
-	mu    sync.Mutex
-	keys  map[string]fakeStreamDenyKey
-	err   error
-	gets  int
-	sets  int
-	mgets int
+	mu   sync.Mutex
+	keys map[string]fakeStreamDenyKey
+	err  error
+	// stalled makes Set wait for its context, like a Redis that accepts a
+	// command and never answers it.
+	stalled bool
+	gets    int
+	sets    int
+	mgets   int
 }
 
 type fakeStreamDenyKey struct {
@@ -36,9 +39,16 @@ func newFakeStreamDenyClient() *fakeStreamDenyClient {
 
 func (f *fakeStreamDenyClient) Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 	cmd := redis.NewStatusCmd(ctx)
+	if f.stalled {
+		<-ctx.Done()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sets++
+	if err := ctx.Err(); err != nil {
+		cmd.SetErr(err)
+		return cmd
+	}
 	if f.err != nil {
 		cmd.SetErr(f.err)
 		return cmd
@@ -172,6 +182,28 @@ func TestStreamDenyWritesMarkerWithTokenLifetime(t *testing.T) {
 	if deny.Denied(t.Context(), "") {
 		t.Fatal("empty session id reported as denied")
 	}
+}
+
+// A caller that disconnected has still ended the session, so its marker is
+// written for the other servers. A Redis that never answers holds a caller
+// without a deadline only for the write's own limit.
+func TestStreamDenyWriteHasItsOwnTimeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		deny, client, _, _ := newTestStreamDeny(t)
+		gone, cancel := context.WithCancel(t.Context())
+		cancel()
+		deny.Deny(gone, "sid-1")
+		if _, ok := client.keys[StreamDenyKey("sid-1")]; !ok {
+			t.Fatal("no marker written for a caller that disconnected")
+		}
+
+		client.stalled = true
+		start := time.Now()
+		deny.Deny(t.Context(), "sid-2")
+		if waited := time.Since(start); waited != streamDenyWriteTimeout {
+			t.Fatalf("a stalled write held its caller for %s, want %s", waited, streamDenyWriteTimeout)
+		}
+	})
 }
 
 func TestStreamDenyCachesLookupsPerSession(t *testing.T) {
