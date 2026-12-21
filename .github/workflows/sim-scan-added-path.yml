@@ -1,0 +1,218 @@
+# Simulation: a library path added while a full scan is running. Builds the
+# server and web app before and after the fix on free ubuntu-24.04 runners,
+# serves one movie library through a FUSE share that lists some folders slowly,
+# edits the library's paths during a full scan and compares the file rows.
+#
+# The workflow and sim/ live on a sim/* branch of the fork. The server source
+# is checked out separately (src/).
+name: sim scan added path
+
+on:
+  push:
+    branches:
+      - 'sim/scan-added-path'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-scan-added-path
+  cancel-in-progress: true
+
+env:
+  FIX_REF: fix/scan-delete-added-path
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      SIM_API_PORT: '8080'
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client fuse3 ffmpeg
+          pkg-config --modversion vips
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          # "before" is the upstream commit the fix branch starts from.
+          git fetch --quiet --filter=blob:none origin "$FIX_REF"
+          fix=$(git rev-parse FETCH_HEAD)
+          git fetch --quiet --filter=blob:none https://github.com/Silo-Server/silo-server.git main
+          if [ "$SIM_REV" = before ]; then sha=$(git merge-base "$fix" FETCH_HEAD); else sha=$fix; fi
+          git checkout --quiet --detach "$sha"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: |
+            src/go.sum
+            harness/sim/slowfs/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Make the media and mount the share
+        run: |
+          backing="$RUNNER_TEMP/media-backing"
+          mkdir -p "$backing/Archive" "$backing/New Arrivals" "$RUNNER_TEMP/slowfs-control" "$RUNNER_TEMP/shots"
+          movie() { # folder, title, year, color
+            local d="$backing/$1/$2 ($3)"
+            mkdir -p "$d"
+            cp "$RUNNER_TEMP/sample.mkv" "$d/$2 ($3).mkv"
+            ffmpeg -nostdin -loglevel error -f lavfi -i "color=c=$4:s=400x600" -frames:v 1 "$d/poster.jpg"
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<movie><title>%s</title><year>%s</year><plot>A made-up film for testing.</plot></movie>\n' "$2" "$3" > "$d/movie.nfo"
+          }
+          ffmpeg -loglevel error -f lavfi -i testsrc2=s=320x180:r=5:d=60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$RUNNER_TEMP/sample.mkv"
+          for i in $(seq -w 1 60); do movie Archive "Archive Reel $i" "$((1950 + 10#$i))" "0x334455"; done
+          movie "New Arrivals" "Harbor Lanterns" 2021 "0xB5651D"
+          movie "New Arrivals" "Granite Orchard" 2019 "0x2E8B57"
+          (cd harness/sim/slowfs && go build -o "$RUNNER_TEMP/slowfs" .)
+          sudo mkdir -p /mnt/media
+          sudo chown "$(id -u):$(id -g)" /mnt/media
+          nohup "$RUNNER_TEMP/slowfs" -backing "$backing" -mount /mnt/media \
+            -control "$RUNNER_TEMP/slowfs-control" > "$RUNNER_TEMP/slowfs.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if mountpoint -q /mnt/media; then ls /mnt/media; exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/slowfs.log"; exit 1
+
+      - name: Start Silo
+        run: |
+          mkdir -p "$RUNNER_TEMP/silo-run" "$RUNNER_TEMP/silo-data"/{plugins,artwork,transcode,downloads}
+          chmod 700 "$RUNNER_TEMP/silo-data/plugins"
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          # Throwaway master key for this run only.
+          SECRET_KEY="$(openssl rand -base64 48)"
+          export SECRET_KEY
+          export REDIS_URL='redis://127.0.0.1:6379'
+          export MODE=integrated PORT="$SIM_API_PORT" JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0
+          export SILO_BACKUP_ENABLED=false
+          export SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$RUNNER_TEMP/silo-data/plugins"
+          export SILO_ARTWORK_PATH="$RUNNER_TEMP/silo-data/artwork"
+          export SILO_TRANSCODE_DIR="$RUNNER_TEMP/silo-data/transcode"
+          export SILO_DOWNLOAD_ARTIFACT_DIR="$RUNNER_TEMP/silo-data/downloads"
+          cd "$RUNNER_TEMP/silo-run"
+          nohup "$RUNNER_TEMP/silo" > "$RUNNER_TEMP/silo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/silo.pid"
+
+      - name: Install Playwright
+        working-directory: harness/sim
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+
+      - name: Run the scenario
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sim-out"
+          (cd harness/sim && nohup node capture.mjs "$RUNNER_TEMP/shots" > "$RUNNER_TEMP/sim-out/capture.log" 2>&1 &)
+          python3 -I harness/sim/scenario.py --api "http://127.0.0.1:$SIM_API_PORT" --pid-file "$RUNNER_TEMP/silo.pid" \
+            --dsn "$DATABASE_URL" --control "$RUNNER_TEMP/slowfs-control" --shots "$RUNNER_TEMP/shots" \
+            --backing "$RUNNER_TEMP/media-backing" --out "$RUNNER_TEMP/sim-out" --rev "$SIM_REV" --sha "$SIM_SHA"
+
+      - name: Stop Silo and collect logs
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/sim-out/$SIM_REV-summary.md" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          cat "$RUNNER_TEMP/sim-out/capture.log" || true
+          if [ -f "$RUNNER_TEMP/silo.pid" ]; then kill "$(cat "$RUNNER_TEMP/silo.pid")" 2>/dev/null || true; fi
+          sleep 2
+          fusermount3 -u /mnt/media 2>/dev/null || true
+          cp "$RUNNER_TEMP/silo.log" "$RUNNER_TEMP/sim-out/silo.log" 2>/dev/null || true
+          tail -n 40 "$RUNNER_TEMP/silo.log" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-scan-added-path-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn
