@@ -73,12 +73,14 @@ jobs:
       SIM_REV: ${{ matrix.rev }}
       SIM_API: http://127.0.0.1:8080
       SIM_DSN: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
-      SIM_POSTGRES: ${{ job.services.postgres.id }}
 
     steps:
       - name: Set the paths
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           {
+            echo "SIM_POSTGRES=$POSTGRES_CONTAINER"
             echo "SIM_STATE=$RUNNER_TEMP/sim-state.json"
             echo "SIM_CONTROL=$RUNNER_TEMP/share-control"
             echo "SIM_BACKING=$RUNNER_TEMP/media-backing"
