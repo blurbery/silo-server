@@ -2,6 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import authenticationRequired from "../../../contracts/api/v2/fixtures/authentication_required.json";
+
 import {
   captureProfileRequestContext,
   getProfileToken,
@@ -10,9 +12,14 @@ import {
   setProfileToken,
 } from "@/api/client";
 import type { Profile } from "@/api/types";
+import { wasSignedOut } from "@/lib/externalSignIn";
+import {
+  loadStoredImpersonationAdminSession,
+  saveStoredImpersonationAdminSession,
+} from "@/lib/impersonationSession";
 import { queryClient } from "@/lib/query-client";
 import { getProfileLaunchMode, setProfileLaunchMode } from "@/lib/profileLaunch";
-import { rereadSharedProfile, storage } from "@/utils/storage";
+import { rereadProfileChoice, storage } from "@/utils/storage";
 import { AuthProvider, useAuth } from "./useAuth";
 
 // The real session client runs underneath, so the stored profile, its PIN
@@ -35,6 +42,8 @@ const parent = { id: "parent", name: "parent", has_pin: true } as Profile;
 
 function createServer(profiles: ReturnType<typeof v2Profile>[]) {
   const operations: string[] = [];
+  const refusedAccessTokens = new Set<string>();
+  let refreshes = 0;
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(raw, "http://silo.test");
@@ -51,16 +60,27 @@ function createServer(profiles: ReturnType<typeof v2Profile>[]) {
       case "GET /api/v2/auth/providers":
         return json({ items: [] });
       case "POST /api/v2/auth/refresh":
-        return json({ access_token: "access", refresh_token: "refresh-2", expires_in: 3600 });
-      case "GET /api/v2/account/me":
-        return json(account);
+        refreshes += 1;
+        return json({
+          access_token: `access-${refreshes}`,
+          refresh_token: "refresh-2",
+          expires_in: 3600,
+        });
+      case "GET /api/v2/account/me": {
+        const bearer = new Headers(init?.headers).get("Authorization")?.replace("Bearer ", "");
+        if (!bearer || !refusedAccessTokens.has(bearer)) return json(account);
+        return new Response(JSON.stringify(authenticationRequired), {
+          status: 401,
+          headers: { "Content-Type": "application/problem+json" },
+        });
+      }
       case "GET /api/v2/profiles":
         return json({ items: profiles, avatar_upload_enabled: false });
       default:
         return new Response(null, { status: 404 });
     }
   }) as unknown as typeof fetch;
-  return { fetch: fetchImpl, operations };
+  return { fetch: fetchImpl, operations, refusedAccessTokens };
 }
 
 function Probe() {
@@ -111,7 +131,7 @@ function rememberParentProfile() {
   localStorage.setItem(storage.KEYS.PROFILE_ID, parent.id);
   localStorage.setItem(storage.KEYS.CURRENT_PROFILE, JSON.stringify(parent));
   localStorage.setItem(storage.KEYS.PROFILE_TOKEN, "pin-proof");
-  rereadSharedProfile();
+  rereadProfileChoice();
 }
 
 /** Another open tab picks a profile: it writes the browser's remembered choice. */
@@ -120,6 +140,27 @@ function pickInAnotherTab(profile: Profile, proof: string | null) {
   localStorage.setItem(storage.KEYS.CURRENT_PROFILE, JSON.stringify(profile));
   if (proof === null) localStorage.removeItem(storage.KEYS.PROFILE_TOKEN);
   else localStorage.setItem(storage.KEYS.PROFILE_TOKEN, proof);
+}
+
+const EPOCH_KEY = "silo-profile-epoch";
+
+/**
+ * Another open tab signs in (`refreshToken`) or out (null). It sends one
+ * storage event per write, in the order the provider writes them.
+ */
+function changeSessionInAnotherTab(refreshToken: string | null, epoch: string) {
+  const write = (key: string, value: string | null) => {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: value }));
+  };
+  act(() => {
+    write(storage.KEYS.REFRESH_TOKEN, refreshToken);
+    write(storage.KEYS.PROFILE_ID, null);
+    write(storage.KEYS.PROFILE_TOKEN, null);
+    write(storage.KEYS.CURRENT_PROFILE, null);
+    write(EPOCH_KEY, epoch);
+  });
 }
 
 function rememberedProfile() {
@@ -146,7 +187,7 @@ function enterTab(tab: Record<string, string>) {
   for (const [key, value] of Object.entries(tab)) sessionStorage.setItem(key, value);
   // A loading tab reads the profile and its PIN proof into memory, as the
   // modules do when they start. Writing the proof back leaves it unchanged.
-  rereadSharedProfile();
+  rereadProfileChoice();
   setAccessToken(null);
   setProfileToken(storage.get(storage.KEYS.PROFILE_TOKEN));
 }
@@ -230,6 +271,93 @@ describe("AuthProvider profile at launch", () => {
       profileToken: "pin-proof",
     });
     expect(rememberedProfile()).toEqual(["kid", null]);
+  });
+
+  it("follows another tab's sign-out, then its sign-in to the same account", async () => {
+    rememberParentProfile();
+    setProfileToken("pin-proof");
+    launch();
+    await restored();
+
+    changeSessionInAnotherTab(null, "signed-out");
+    await waitFor(() => expect(screen.getByTestId("auth")).toHaveTextContent("restored:none:none"));
+    // The login page must not send this tab back through single sign-on.
+    expect(wasSignedOut()).toBe(true);
+    expect(getProfileToken()).toBeNull();
+
+    changeSessionInAnotherTab("refresh-9", "signed-in");
+    await restored();
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none");
+    expect(wasSignedOut()).toBe(false);
+    // Following sets nothing off in the other tab.
+    expect(localStorage.getItem(EPOCH_KEY)).toBe("signed-in");
+    const exchanges = server.operations.filter((name) => name === "POST /api/v2/auth/refresh");
+    expect(exchanges).toHaveLength(2);
+  });
+
+  it("keeps its account and profile beside another tab's session until its own is refused", async () => {
+    launch();
+    await restored();
+    click("pick kid");
+    const accountReads = () =>
+      server.operations.filter((name) => name === "GET /api/v2/account/me").length;
+
+    // As when an administrator starts viewing as a user in the other tab.
+    changeSessionInAnotherTab("refresh-viewed", "viewing");
+    pickInAnotherTab(parent, "pin-proof");
+    await waitFor(() => expect(accountReads()).toBe(2));
+    await act(async () => {});
+
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:kid");
+    const context = captureProfileRequestContext()!;
+    expect(context).toMatchObject({ profileId: "kid", profileToken: null });
+    act(() => reportProfileUnverified("kid", null, context));
+    expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none");
+    click("pick kid");
+    expect(rememberedProfile()).toEqual(["parent", "pin-proof"]);
+    expect(localStorage.getItem(storage.KEYS.REFRESH_TOKEN)).toBe("refresh-viewed");
+
+    server.refusedAccessTokens.add("access-1");
+    changeSessionInAnotherTab("refresh-9", "signed-in");
+    await waitFor(() =>
+      expect(screen.getByTestId("auth")).toHaveTextContent("restored:laura:none"),
+    );
+    expect(localStorage.getItem(EPOCH_KEY)).toBe("signed-in");
+  });
+
+  it("tells other tabs about a sign-out only once all of it is stored", async () => {
+    rememberParentProfile();
+    launch();
+    await restored();
+    saveStoredImpersonationAdminSession({
+      accessToken: "access-admin",
+      refreshToken: "refresh-admin",
+      returnPath: "/",
+    });
+    const seen: unknown[] = [];
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === EPOCH_KEY) {
+        seen.push([
+          localStorage.getItem(storage.KEYS.REFRESH_TOKEN),
+          loadStoredImpersonationAdminSession(),
+          ...rememberedProfile(),
+        ]);
+      }
+      setItem.call(this, key, value);
+    });
+
+    try {
+      click("sign out");
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(seen).toEqual([[null, null, null, null]]);
   });
 
   it("asks who is watching in a new tab without a PIN proof, keeping the sign-in", async () => {

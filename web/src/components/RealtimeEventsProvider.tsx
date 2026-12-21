@@ -114,6 +114,13 @@ interface UserStatePayload {
   not_interested?: boolean;
 }
 
+/**
+ * How long after one event-driven read of the admin stats the next may start.
+ * Reading them recounts the whole library, which takes seconds on a large one,
+ * and a scan or metadata refresh sends events for as long as it runs.
+ */
+export const ADMIN_STATS_REFRESH_GAP_MS = 30_000;
+
 const CATALOG_ITEM_CHANGED_EVENTS = new Set([
   "catalog.item.changed",
   "library.item_added",
@@ -792,6 +799,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
   function handleSnapshot(
     message: EventsSnapshotMessage,
     refreshSessions: () => void,
+    refreshAdminStats: () => void,
     refreshQueries: (...filters: QueryFilters[]) => void,
     refreshHistoryImports: (run?: HistoryImportRun) => void,
     refreshDownloadPreparations: () => void,
@@ -821,7 +829,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         refreshSessions();
         // Catalog changes may have been missed while disconnected. The live
         // session events below leave the stats alone.
-        refreshQueries({ queryKey: adminKeys.stats() });
+        refreshAdminStats();
         break;
       case "tasks":
         // Reconnect must also catch up history/metrics for tasks that finished
@@ -888,6 +896,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
     message: EventsEventMessage,
     realtimeAuthority: ProfileRequestContextSnapshot | null,
     refreshSessions: () => void,
+    refreshAdminStats: () => void,
     refreshQueries: (...filters: QueryFilters[]) => void,
     refreshHistoryImports: (run?: HistoryImportRun) => void,
     refreshDownloadPreparations: () => void,
@@ -924,6 +933,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
             // libraries, so the admin library lists stay untouched.
             includeLibraryLists: !isItemChange,
           });
+          refreshAdminStats();
         }
         break;
       case "jobs":
@@ -1196,6 +1206,18 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
         );
       },
     );
+    const adminStatsRefresh = createRealtimeQueryRefreshScheduler(
+      queryClient,
+      authorityActive,
+      () => allowDashboardRealtimeUpdatesRef.current,
+      ADMIN_STATS_REFRESH_GAP_MS,
+    );
+    const refreshAdminStats = () => {
+      const stats = { queryKey: adminKeys.stats() };
+      // Stale at once, so a dashboard opened during the gap reads them again.
+      void queryClient.invalidateQueries({ ...stats, refetchType: "none" });
+      adminStatsRefresh.schedule(stats);
+    };
     const refreshHistoryImports = (run?: HistoryImportRun) =>
       updateHistoryImportCaches(queryClient, historyImportRefresh.schedule, authority, run);
     const refreshSessions = () => {
@@ -1378,6 +1400,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
             handleSnapshot(
               message,
               refreshSessions,
+              refreshAdminStats,
               adminRefresh.schedule,
               refreshHistoryImports,
               refreshDownloadPreparations,
@@ -1389,6 +1412,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
               message,
               authority,
               refreshSessions,
+              refreshAdminStats,
               adminRefresh.schedule,
               refreshHistoryImports,
               refreshDownloadPreparations,
@@ -1460,6 +1484,7 @@ export function RealtimeEventsProvider({ children }: { children: ReactNode }) {
       closedByEffect = true;
       connectionStateRef.current = "disconnected";
       adminRefresh.cancel();
+      adminStatsRefresh.cancel();
       historyImportRefresh.cancel();
       clearReconnect();
       // The server job outlives this socket: keep waiting on it by polling.

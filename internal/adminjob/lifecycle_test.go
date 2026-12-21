@@ -181,6 +181,10 @@ func TestStaleRecoveryStopsAJobThatKeepsLosingItsWorkerDB(t *testing.T) {
 		if err != nil || job == nil || job.ID != id {
 			t.Fatalf("claim %d = %+v, %v", claim, job, err)
 		}
+		runner.requeueStaleJobs()
+		if job, err = r.GetByID(t.Context(), id); err != nil || job.Status != StatusRunning {
+			t.Fatalf("claim %d with a fresh heartbeat = %+v, %v; want still running", claim, job, err)
+		}
 		want := StatusQueued
 		if claim == maxStaleClaims {
 			want = StatusFailed

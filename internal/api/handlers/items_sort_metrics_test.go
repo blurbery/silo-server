@@ -110,13 +110,13 @@ func TestListSortMetricsIncludesEbookReaderProgress(t *testing.T) {
 }
 
 // TestListSortMetricsDatesSeriesByEpisodeViews checks that a series card in a
-// date viewed sort shows its store rollup's latest episode play, since plays
-// are recorded against episodes (#4638).
+// date viewed or plays sort shows its store rollup's latest episode play or
+// play count, since plays are recorded against episodes (#4638).
 func TestListSortMetricsDatesSeriesByEpisodeViews(t *testing.T) {
 	ctx := context.Background()
 	store := seriesViewedAtStore{UserStore: newProfileTestStore(t), viewedAt: map[string]string{
 		"series-watched": "2026-05-28T10:00:00Z",
-	}}
+	}, plays: map[string]int{"series-watched": 3}}
 	items := []*models.MediaItem{
 		{ContentID: "series-watched", Type: "series", Title: "Watched"},
 		{ContentID: "series-unseen", Type: "series", Title: "Unseen"},
@@ -129,14 +129,27 @@ func TestListSortMetricsDatesSeriesByEpisodeViews(t *testing.T) {
 	if got := metrics["series-unseen"]; got != nil {
 		t.Fatalf("unwatched series was dated: %#v", got)
 	}
+
+	metrics = (&ItemsHandler{}).listSortMetrics(ctx, items, "plays", catalog.AccessFilter{}, nil, store, 0, "profile-1")
+	if got := metrics["series-watched"]; got == nil || got.PlayCount == nil || *got.PlayCount != 3 {
+		t.Fatalf("series-watched plays metrics = %#v", got)
+	}
+	if got := metrics["series-unseen"]; got != nil {
+		t.Fatalf("unwatched series was counted: %#v", got)
+	}
 }
 
 // seriesViewedAtStore adds a fixed series rollup to a user store; only
-// SeriesLatestViewedAt answers.
+// SeriesLatestViewedAt and SeriesPlayCounts answer.
 type seriesViewedAtStore struct {
 	userstore.UserStore
 	userstore.SeriesEpisodeRollupStore
 	viewedAt map[string]string
+	plays    map[string]int
+}
+
+func (s seriesViewedAtStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {
+	return s.plays, nil
 }
 
 func (s seriesViewedAtStore) SeriesLatestViewedAt(_ context.Context, _ string, seriesIDs []string) (map[string]string, error) {

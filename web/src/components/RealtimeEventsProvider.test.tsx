@@ -36,6 +36,7 @@ import {
 import type { ItemDetail, TaskInfo } from "@/api/types";
 import { invalidateCatalogState } from "./realtimeCatalogInvalidation";
 import {
+  ADMIN_STATS_REFRESH_GAP_MS,
   buildEventsUrl,
   EVENTS_ACCESS_CHANGED_CLOSE_CODE,
   EVENTS_AUTHORITY_UNAVAILABLE_CLOSE_CODE,
@@ -757,6 +758,53 @@ describe("RealtimeEventsProvider", () => {
     });
     expect(loadSessions).toHaveBeenCalledTimes(2);
     expect(loadStats).toHaveBeenCalledTimes(1);
+  });
+
+  // A scan or metadata refresh sends catalog events for as long as it runs. A
+  // read per sweep would start recounts faster than a large library answers.
+  it("spaces the admin stats reads of a catalog event stream, but not a library deletion's", async () => {
+    setProfileId("primary");
+    mockState.profile = { id: "primary", has_pin: false };
+    mockState.pathname = "/admin";
+    const queryClient = new QueryClient();
+    const statsKey = adminStatsKey(captureProfileRequestContext()!);
+    const reads: number[] = [];
+    const loadStats = async () => {
+      reads.push(Date.now());
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      return { total_files: reads.length };
+    };
+    queryClient.setQueryData(statsKey, { total_files: 0 });
+    await renderProvider(queryClient, <Observe queryKey={statsKey} queryFn={loadStats} />);
+    const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    const emit = (channel: string, event: string, data: unknown) =>
+      act(async () =>
+        FakeWebSocket.instances[0]!.emitMessage({ type: "event", channel, event, data }),
+      );
+    const catalogEvent = () =>
+      emit("catalog", "catalog.item.changed", { library_id: 3, content_id: "movie-1" });
+
+    let lastEventAt = 0;
+    for (let sent = 0; sent < 20; sent += 1) {
+      lastEventAt = Date.now();
+      await catalogEvent();
+      await advance(2_000);
+    }
+    await advance(40_000);
+    // At once, once more while the events continue, and after the last one.
+    expect(reads).toHaveLength(3);
+    expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(ADMIN_STATS_REFRESH_GAP_MS);
+    expect(reads[2]!).toBeGreaterThan(lastEventAt);
+
+    await catalogEvent();
+    expect(reads).toHaveLength(3);
+    await emit("jobs", "job.completed", {
+      id: "delete-1",
+      job_type: "delete_library",
+      status: "completed",
+      requested_at: "2026-01-01T00:00:00Z",
+    });
+    expect(reads).toHaveLength(4);
   });
 
   it("patches preparation progress in place and re-reads the list on other changes", async () => {

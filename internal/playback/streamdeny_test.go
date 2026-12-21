@@ -192,7 +192,7 @@ func TestStreamDenyWritesMarkerWithTokenLifetime(t *testing.T) {
 // and the marker still lands once Redis answers.
 func TestStreamDenyWriteHasItsOwnTimeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		deny, client, _, _ := newTestStreamDeny(t)
+		deny, client, clock, _ := newTestStreamDeny(t)
 		gone, cancel := context.WithCancel(t.Context())
 		cancel()
 		deny.Deny(gone, "sid-1")
@@ -206,7 +206,12 @@ func TestStreamDenyWriteHasItsOwnTimeLimit(t *testing.T) {
 		if waited := time.Since(start); waited != streamDenyWriteWait {
 			t.Fatalf("a stalled write held its caller for %s, want %s", waited, streamDenyWriteWait)
 		}
-		time.Sleep(client.stall)
+		// Redis has no marker yet, so a late request must not revive the session.
+		clock.Advance(streamDenyCacheTTL)
+		if !deny.Denied(t.Context(), "sid-2") {
+			t.Fatal("the session is served again while its marker is still being written")
+		}
+		<-time.After(client.stall)
 		synctest.Wait()
 		if _, ok := client.keys[StreamDenyKey("sid-2")]; !ok {
 			t.Fatal("the marker was dropped when its caller stopped waiting")

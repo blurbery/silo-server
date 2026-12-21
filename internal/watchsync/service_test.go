@@ -1079,7 +1079,19 @@ func (r *serviceFakeRepo) UpdateScrobbleSession(ctx context.Context, playbackSes
 	return nil
 }
 
-func (r *serviceFakeRepo) ClaimEndedScrobbleSessions(_ context.Context, _ []string) ([]ScrobbleSession, error) {
+func (r *serviceFakeRepo) withScrobbleSweepLock(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+func (r *serviceFakeRepo) canSweepScrobble(context.Context, ScrobbleSession, Connection) (bool, error) {
+	return true, nil
+}
+
+func (r *serviceFakeRepo) recordSweptScrobble(ctx context.Context, session ScrobbleSession, action, lastError string, stopSentAt *time.Time) error {
+	return r.UpdateScrobbleSession(ctx, session.PlaybackSessionID, session.ConnectionID, action, session.LastProgress, session.HistoryID, lastError, stopSentAt)
+}
+
+func (r *serviceFakeRepo) listEndedScrobbles(context.Context, []string, []string) ([]ScrobbleSession, error) {
 	r.scrobbleMu.Lock()
 	defer r.scrobbleMu.Unlock()
 	return append([]ScrobbleSession(nil), r.scrobbleSessions...), nil
@@ -2659,6 +2671,7 @@ func TestServiceSweepOpenScrobblesSendsWhatTheProviderLacks(t *testing.T) {
 		lastError  string
 		position   float64 // saved progress
 		completed  bool
+		superseded bool
 		disabled   bool
 		want       string
 		wantMirror string
@@ -2668,6 +2681,7 @@ func TestServiceSweepOpenScrobblesSendsWhatTheProviderLacks(t *testing.T) {
 		{name: "cut off while playing", lastAction: "start", position: 5000, want: "pause 5000", wantMirror: "stop 5000"},
 		{name: "cut off after finishing", lastAction: "start", completed: true, wantMirror: "stop 1000"},
 		{name: "undelivered stop", lastAction: "stop", position: 5000, want: "stop 1000", wantMirror: "stop 1000"},
+		{name: "title finished by a later play", lastAction: "stop", completed: true, superseded: true, want: "stop 0", wantMirror: "stop 0"},
 		{name: "scrobbling turned off", lastAction: "stop", disabled: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2683,7 +2697,7 @@ func TestServiceSweepOpenScrobblesSendsWhatTheProviderLacks(t *testing.T) {
 				repo.scrobbleSessions = []ScrobbleSession{{
 					PlaybackSessionID: "playback-1", ConnectionID: "conn-1", MediaItemID: testMovieMediaID,
 					LastAction: tt.lastAction, LastError: tt.lastError, LastProgress: 1000, DurationSeconds: 7200,
-					EndedAt: time.Now().Add(-10 * time.Minute),
+					EndedAt: time.Now().Add(-10 * time.Minute), Superseded: tt.superseded,
 				}}
 				var sent []string
 				want := tt.want

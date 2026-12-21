@@ -1087,6 +1087,9 @@ func (qb *QueryBuilder) buildInProgressClause(rule QueryRule) (string, error) {
 	if qb.mediaScope == "ebook" {
 		return qb.buildEbookInProgressClause(value), nil
 	}
+	if MediaScopeMatchesItemType(qb.mediaScope, "series") {
+		return qb.seriesInProgressClause(value), nil
+	}
 	qb.args = append(qb.args, qb.userID, qb.profileID)
 	clause := fmt.Sprintf(`EXISTS (
 		SELECT 1
@@ -1925,6 +1928,9 @@ func (qb *QueryBuilder) ebookDateViewedSortPlan() (string, []string, []any) {
 	return "sort_ebook_viewed.viewed_at", []string{joinSQL}, []any{qb.userID, qb.profileID}
 }
 
+// playsSortPlan counts each title's finished plays: its visible history rows,
+// or one for a finished progress row without any. A series counts its
+// episodes' plays, which is where they are recorded.
 func (qb *QueryBuilder) playsSortPlan() (string, []string, []any) {
 	if qb.mediaScope == "ebook" {
 		return qb.ebookPlaysSortPlan()
@@ -1976,7 +1982,18 @@ func (qb *QueryBuilder) playsSortPlan() (string, []string, []any) {
 		COALESCE(sort_history_plays.play_count, 0),
 		COALESCE(sort_progress_plays.completed_play_count, 0)
 	), 0)`
-	return expr, []string{historyJoin, progressJoin}, []any{qb.userID, qb.profileID}
+	joins := []string{historyJoin, progressJoin}
+	// As in dateViewedSortPlan, only a scope that can hold a series pays for
+	// the lookup in episodes.
+	if MediaScopeMatchesItemType(qb.mediaScope, "series") {
+		joins = append(joins, qb.seriesPlaysJoin())
+		expr = `NULLIF(GREATEST(
+		COALESCE(sort_history_plays.play_count, 0),
+		COALESCE(sort_progress_plays.completed_play_count, 0),
+		COALESCE(sort_series_plays.play_count, 0)
+	), 0)`
+	}
+	return expr, joins, []any{qb.userID, qb.profileID}
 }
 
 func (qb *QueryBuilder) ebookPlaysSortPlan() (string, []string, []any) {

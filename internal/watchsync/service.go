@@ -79,18 +79,6 @@ const (
 	// Callers of ScrobbleStopConfirmed must leave at least this much time.
 	ConfirmedStopDispatchTimeout = 2 * time.Minute
 	confirmedStopLease           = ConfirmedStopDispatchTimeout + 30*time.Second
-	// endedScrobbleWindow is how long after a play ended the sweep may still
-	// tell a provider. Providers date an event when they receive it, so a late
-	// one would record the play at the wrong time.
-	endedScrobbleWindow = time.Hour
-	// endedLifecycleRetention is longer than an ended play's lifecycle row is
-	// kept (lifecycleTombstoneRetention in internal/api/handlers).
-	endedLifecycleRetention = 26 * time.Hour
-	// OpenScrobbleResweepDelay is when to sweep again after a server start. A
-	// play the restart cut off ends once it has been idle for up to 30 minutes
-	// (the lifecycle sweep's paused grace), which must fall inside
-	// endedScrobbleWindow by then.
-	OpenScrobbleResweepDelay = 35 * time.Minute
 
 	// importedWatchSamePlayWindow is how close a provider's watch time must be
 	// to a scrobble stop the connection sent for a watched import to treat it
@@ -962,9 +950,10 @@ func (s *Service) executeSyncRun(ctx context.Context, conn Connection, run SyncR
 		if !ok {
 			flowErrors = append(flowErrors, fmt.Sprintf("provider %q does not implement watched export", conn.Provider))
 		} else {
-			result, err := s.ExportWatched(ctx, conn, cfg, exporter)
+			result, warnings, err := s.exportWatchedOnce(ctx, conn, cfg, exporter)
 			run.OutboundFound = result.LocalFound
 			run.OutboundSent = result.Sent
+			run.Warning = appendWarning(run.Warning, warnings)
 			afterFlow("watched export", err)
 		}
 	}
@@ -2746,158 +2735,6 @@ func (s *Service) handleScrobbleError(ctx context.Context, conn Connection, err 
 		return err, s.persistConnectionError(ctx, conn, err.Error())
 	}
 	return err, nil
-}
-
-// SweepOpenScrobbles tells providers about plays that ended without them
-// hearing of it: a stop or a last pause that was not delivered, or a play whose
-// server died. It leaves live plays alone, so a play a restart cut off is
-// reported by a sweep after it has ended; see OpenScrobbleResweepDelay.
-func (s *Service) SweepOpenScrobbles(ctx context.Context) error {
-	var reconciliationErr error
-	pending, err := s.repo.ListPendingScrobbleReconciliations(ctx)
-	if err != nil {
-		reconciliationErr = err
-	} else {
-		for _, session := range pending {
-			if err := s.reconcileScrobbleHistory(ctx, session); err != nil {
-				reconciliationErr = errors.Join(reconciliationErr, err)
-			}
-		}
-	}
-	sessions, err := s.repo.ClaimEndedScrobbleSessions(ctx, s.sessionMirrors())
-	if err != nil {
-		return errors.Join(reconciliationErr, err)
-	}
-	// One title lookup covers every open session, so a slow catalog costs the
-	// sweep one timeout, not one per session.
-	mediaItemIDs := make([]string, 0, len(sessions))
-	for _, session := range sessions {
-		if session.MediaItemID != "" {
-			mediaItemIDs = append(mediaItemIDs, session.MediaItemID)
-		}
-	}
-	titles := s.mediaTitles(ctx, mediaItemIDs)
-	for _, session := range sessions {
-		conn, ok, err := s.repo.GetConnectionByID(ctx, session.ConnectionID)
-		if err != nil {
-			return err
-		}
-		if !ok || !conn.ScrobbleEnabled || (conn.RateLimitedUntil != nil && conn.RateLimitedUntil.After(s.now())) {
-			continue
-		}
-		provider, ok := s.registry.Get(conn.Provider)
-		if !ok || !provider.Capabilities().ScrobblePlayback {
-			continue
-		}
-		scrobbler, ok := provider.(Scrobbler)
-		if !ok {
-			continue
-		}
-		// As at an ordinary end, a provider that keeps the pause gets one, not
-		// a stop, which could mark the title watched.
-		mirror := stopsEndedSessions(provider)
-		action := scrobbleActionStop
-		if session.LastAction != scrobbleActionStop && !mirror {
-			if session.LastAction == scrobbleActionPause && session.LastError == "" {
-				continue // it already has the pause
-			}
-			action = scrobbleActionPause
-		}
-		// An old session's own position stands: the saved one may be a later play's.
-		recent := s.now().Sub(session.EndedAt) <= endedScrobbleWindow
-		if session.LastAction != scrobbleActionStop && session.LastAction != scrobbleActionPause && (recent || !mirror) {
-			position, ok, err := s.cutOffPosition(ctx, conn, session)
-			if err != nil {
-				reconciliationErr = errors.Join(reconciliationErr, err)
-				continue
-			}
-			if ok {
-				session.LastProgress = position
-			} else if !mirror {
-				continue
-			}
-		}
-		endedAt := session.EndedAt
-		if endedAt.IsZero() {
-			endedAt = s.now()
-		}
-		event := scrobbleWithTitles(scrobbleEventFromSession(session, conn, endedAt), titles)
-		if session.PartyProviderAccountID != nil && action == scrobbleActionStop {
-			// Share the party stop lease with terminal playback and recovery.
-			// A reconnect during setup must not redirect this session.
-			call, cancel := context.WithTimeout(ctx, ConfirmedStopDispatchTimeout)
-			err := s.dispatchScrobbleConfirmed(call, provider, scrobbler, conn, event, func() ScrobbleEvent { return event })
-			cancel()
-			reconciliationErr = errors.Join(reconciliationErr, err)
-			continue
-		}
-		cfg, err := s.serverConfig(ctx, conn.Provider)
-		if err != nil {
-			_ = s.repo.UpdateScrobbleSession(ctx, session.PlaybackSessionID, session.ConnectionID, action, session.LastProgress, session.HistoryID, err.Error(), nil)
-			continue
-		}
-		conn, err = s.refreshConnectionIfNeeded(ctx, provider, cfg, conn)
-		if err != nil {
-			_ = s.repo.UpdateScrobbleSession(ctx, session.PlaybackSessionID, session.ConnectionID, action, session.LastProgress, session.HistoryID, err.Error(), nil)
-			continue
-		}
-		if repo := s.repo.partyStore(); repo != nil {
-			// The refresh may have outlived an opt-out, a rebind or a late stop.
-			current, err := repo.canDispatchScrobble(ctx, session.PlaybackSessionID, conn)
-			if err != nil {
-				reconciliationErr = errors.Join(reconciliationErr, err)
-				continue
-			}
-			if !current {
-				continue
-			}
-		}
-		if err := s.dispatchScrobble(ctx, scrobbler, cfg, conn, event, action, nil); err == nil && action == scrobbleActionPause {
-			// A sent stop closes the row; a delivered pause shows in its state.
-			_ = s.repo.UpdateScrobbleSession(ctx, session.PlaybackSessionID, session.ConnectionID, action, session.LastProgress, session.HistoryID, "", nil)
-		}
-	}
-	return reconciliationErr
-}
-
-// sessionMirrors lists the providers that must hear a stop for every session.
-func (s *Service) sessionMirrors() []string {
-	mirrors := []string{}
-	for _, summary := range s.registry.List() {
-		if provider, ok := s.registry.Get(summary.Key); ok && stopsEndedSessions(provider) {
-			mirrors = append(mirrors, summary.Key)
-		}
-	}
-	return mirrors
-}
-
-// cutOffPosition is the position to report for a play that ended without a
-// final event. Its scrobble session holds only where it last started or
-// resumed. The next progress import would bring that older position back, so
-// the profile's saved position is reported instead. ok is false when the title
-// is finished: an unfinished event would undo that at the provider, and
-// watched export carries the play.
-func (s *Service) cutOffPosition(ctx context.Context, conn Connection, session ScrobbleSession) (position float64, ok bool, err error) {
-	if s.storeProvider == nil {
-		return session.LastProgress, true, nil
-	}
-	store, err := s.storeProvider.ForUser(ctx, conn.UserID)
-	if err != nil {
-		return 0, false, fmt.Errorf("open user store: %w", err)
-	}
-	progress, err := store.GetProgress(ctx, conn.ProfileID, session.MediaItemID)
-	if err != nil {
-		return 0, false, fmt.Errorf("read progress of an ended play: %w", err)
-	}
-	switch {
-	case progress == nil:
-		return session.LastProgress, true, nil
-	case progress.PositionSeconds > 0:
-		return progress.PositionSeconds, true, nil
-	default:
-		// Completed outlives a rewatch, which has a position again.
-		return session.LastProgress, !progress.Completed, nil
-	}
 }
 
 func (s *Service) reconcileScrobbleHistory(ctx context.Context, session ScrobbleSession) error {

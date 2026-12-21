@@ -25,6 +25,7 @@
 ./internal/catalog TestCatalogSearchSortsByProfilePlaysDB
 ./internal/catalog TestCatalogQuerySortsDateViewedUnwatchedLastDB
 ./internal/catalog TestCatalogQuerySortsSeriesByEpisodeDateViewedDB
+./internal/catalog TestSeriesCreditedWithEpisodePlaysDB
 ./internal/catalog TestCatalogStreamsWatchedEpisodesByDateViewedDB
 ./internal/catalog TestCatalogVideoAddedCursorPagesDB
 ./internal/catalog TestListResolutionsOrdersHighestFirstDB
@@ -91,6 +92,7 @@
 ./cmd/silo TestABSAccountManagerAppliesAccountRulesDB
 ./cmd/silo TestABSAdminUserCreateIsAuditedDB
 ./internal/api/handlers TestAdminStatsLeaveOutFilesAndItemsHeldByRemovalGraceDB
+./internal/api/handlers TestAdminStatsCountLiveScrobblesDB
 ./internal/sections TestRuleRowsReadTheViewersWatchStatePostgres
 ./internal/sections TestSmartCollectionRowWithDisplayFilterReadsTheViewersWatchStatePostgres
 ./internal/scanner TestFileRepositoryPreservesFirstSeenScanProvenance
@@ -112,6 +114,9 @@
 ./internal/scanner TestHDR10PlusBackfillWaitsADayAfterANoFrameReadDB
 ./internal/scanner TestAttachmentBitrateBackfillRecomputesFontHeavyFilesOnceDB
 ./internal/scanner TestAttachmentBitrateBackfillResumesAfterStorageStallDB
+./internal/scanner TestRescanKeepsProbeWhenOnlySidecarsChangeDB
+./internal/scanner TestScanFileRechecksSidecarWriteAfterConcurrentScanDB
+./internal/scanner TestSidecarRescanRepairsLegacyVideoTracksDB
 ./internal/scanner TestRescanKeepsSidecarsItCouldNotListDB
 ./internal/scanner TestScanStateCarriesProbeRejectionDB
 ./internal/scanner TestRescanKeepsProbeFactsOfARejectedUnchangedFileDB
@@ -859,6 +864,11 @@
 ./internal/metadata TestReplacedLocalSidecarRequeuesSucceededJobDB
 ./internal/metadata TestLinkSkipsCurrentStillJobsDB
 
+# Undoing an admin's artwork pick copies the provider image again, and a cache
+# job whose slot shows another image by then is not recorded as done.
+./internal/metadata TestUndoneArtworkPickCopiesTheProviderImageAgainDB
+./internal/metadata TestSupersededArtworkJobIsNotRecordedAsDoneDB
+
 # Local sidecar change detection lists scanned items and stores fingerprints.
 ./internal/metadata TestLocalSidecarRepositoryDB
 ./internal/metadata TestApplyEpisodeRenumberDB
@@ -1385,9 +1395,13 @@
 # A late pause or resume cannot erase a Stop claim or its delivery receipt.
 ./internal/watchsync TestScrobbleStopClaimDB
 
-# The startup sweep claims only plays that ended within the last hour, once
-# across servers, and never one that is still playing.
-./internal/watchsync TestClaimEndedScrobbleSessionsDB
+# The scrobble sweep takes only plays that have ended, holds a play back while
+# a newer one of its title is live, keeps the play's date across failed
+# attempts, and runs on one server at a time.
+./internal/watchsync TestListEndedScrobblesDB
+./internal/watchsync TestScrobbleSweepKeepsThePlaysDateDB
+./internal/watchsync TestScrobbleSweepWaitsForANewerPlayDB
+./internal/watchsync TestScrobbleSweepRunsOnOneServerDB
 
 # Plugin event deliveries: a claim takes at most its limit, never shares a row,
 # and only the latest claim records the outcome.
@@ -1887,6 +1901,10 @@
 
 # An audiobook enrichment match keeps the fields an admin locked.
 ./internal/audiobooks TestPersistKeepsAdminLockedFieldsDB
+# Ebook and manga enrichment keep an edit an admin saved and locked while the
+# providers were answering.
+./internal/ebooks TestEbookEnrichmentKeepsFieldsLockedDuringProviderCallsDB
+./internal/manga TestMangaEnrichmentKeepsFieldsLockedDuringProviderCallsDB
 
 # Audiobook enrichment failures back off, honor retry-after, and stop at a
 # terminal failed outcome; failures do not reset the no-match count.
@@ -2007,6 +2025,11 @@
 
 # Watch-sync admission commits one manual reservation across repository instances.
 ./internal/watchsync TestSyncRunAdmissionDB
+
+# Two servers syncing one connection at once send each play once, and a manual
+# sync near its deadline skips the export when every lock session is in use.
+./internal/watchsync TestScheduledSyncsSendAPlayOnceDB
+./internal/watchsync TestSyncSkipsExportWhenLockSessionsAreBusyDB
 
 # Backups: the full restore round trip (needs the PostgreSQL 18 client), the
 # manifest written last and the sweep, the cluster-wide subsystem lock, the

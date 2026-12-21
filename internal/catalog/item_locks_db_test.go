@@ -11,6 +11,40 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
+// providerItem is a series with every lockable field filled by a provider.
+func providerItem(contentID string) *models.MediaItem {
+	return &models.MediaItem{
+		ContentID: contentID, Type: "series", Status: "matched", DefaultMetadataLanguage: "en",
+		Title: "Provider", SortTitle: "provider", OriginalTitle: "Provider original",
+		Overview: "Provider overview", Tagline: "Provider tagline",
+		Year: 2001, Runtime: 100, ContentRating: "PG",
+		Genres: []string{"Drama"}, Studios: []string{"Provider studio"}, Networks: []string{"Provider network"},
+		Countries: []string{"US"}, Keywords: []string{"provider"},
+		RatingIMDB: new(7.2), RatingTMDB: new(7.5), RatingRTCritic: new(90), RatingRTAudience: new(85),
+		ReleaseDate: new("2001-01-01"), DigitalReleaseDate: new("2001-02-01"), PhysicalReleaseDate: new("2001-03-01"),
+		FirstAirDate: new("2001-01-02"), LastAirDate: new("2001-01-03"),
+		AirTime: new("20:00"), AirTimezone: new("America/New_York"),
+	}
+}
+
+// lockedEdit changes and locks every field an admin can edit.
+func lockedEdit() *MetadataUpdate {
+	locks := []int{
+		fieldNameLocked, fieldOverviewLocked, fieldGenresLocked, fieldStudiosLocked, fieldRatingLocked, fieldRuntimeLocked,
+		fieldTagsLocked, fieldContentRatingLocked, fieldAirScheduleLocked, fieldReleaseDatesLocked,
+	}
+	return &MetadataUpdate{
+		Title: new("Edited"), SortTitle: new("edited"), OriginalTitle: new("Edited original"),
+		Overview: new("Edited overview"), Tagline: new("Edited tagline"),
+		Year: new(1999), Runtime: new(55), ContentRating: new("R"),
+		Genres: new([]string{"Comedy"}), Studios: new([]string{"Edited"}), Networks: new([]string{"Edited"}), Countries: new([]string{"DE"}),
+		RatingTMDB: new(5.5), RatingRTCritic: new(40), RatingRTAudience: new(45),
+		ReleaseDate: new("1999-01-01"), FirstAirDate: new("1999-01-02"), LastAirDate: new("1999-01-03"),
+		AirTime: new("18:00"), AirTimezone: new("Europe/Berlin"),
+		Clear: []string{columnRatingIMDB}, LockedFields: &locks,
+	}
+}
+
 // A refresh writes an item with whatever it read earlier. An edit an admin
 // saved and locked after that read must survive the write, for every lockable
 // field and the values kept beside it: the rating's age and the per-source
@@ -31,18 +65,7 @@ func TestItemLockedFieldsSurviveUpsertDB(t *testing.T) {
 		return strconv.Itoa(*age)
 	}
 
-	if err := items.Upsert(ctx, &models.MediaItem{
-		ContentID: contentID, Type: "series", Status: "matched", DefaultMetadataLanguage: "en",
-		Title: "Provider", SortTitle: "provider", OriginalTitle: "Provider original",
-		Overview: "Provider overview", Tagline: "Provider tagline",
-		Year: 2001, Runtime: 100, ContentRating: "PG",
-		Genres: []string{"Drama"}, Studios: []string{"Provider studio"}, Networks: []string{"Provider network"},
-		Countries: []string{"US"}, Keywords: []string{"provider"},
-		RatingIMDB: new(7.2), RatingTMDB: new(7.5), RatingRTCritic: new(90), RatingRTAudience: new(85),
-		ReleaseDate: new("2001-01-01"), DigitalReleaseDate: new("2001-02-01"), PhysicalReleaseDate: new("2001-03-01"),
-		FirstAirDate: new("2001-01-02"), LastAirDate: new("2001-01-03"),
-		AirTime: new("20:00"), AirTimezone: new("America/New_York"),
-	}); err != nil {
+	if err := items.Upsert(ctx, providerItem(contentID)); err != nil {
 		t.Fatal(err)
 	}
 	sources := []models.ItemRatingSource{
@@ -58,20 +81,7 @@ func TestItemLockedFieldsSurviveUpsertDB(t *testing.T) {
 	}
 
 	// The edit commits between the refresh's read above and its write below.
-	locks := []int{
-		fieldNameLocked, fieldOverviewLocked, fieldGenresLocked, fieldStudiosLocked, fieldRatingLocked, fieldRuntimeLocked,
-		fieldTagsLocked, fieldContentRatingLocked, fieldAirScheduleLocked, fieldReleaseDatesLocked,
-	}
-	if err := items.UpdateMetadata(ctx, contentID, &MetadataUpdate{
-		Title: new("Edited"), SortTitle: new("edited"), OriginalTitle: new("Edited original"),
-		Overview: new("Edited overview"), Tagline: new("Edited tagline"),
-		Year: new(1999), Runtime: new(55), ContentRating: new("R"),
-		Genres: new([]string{"Comedy"}), Studios: new([]string{"Edited"}), Networks: new([]string{"Edited"}), Countries: new([]string{"DE"}),
-		RatingTMDB: new(5.5), RatingRTCritic: new(40), RatingRTAudience: new(45),
-		ReleaseDate: new("1999-01-01"), FirstAirDate: new("1999-01-02"), LastAirDate: new("1999-01-03"),
-		AirTime: new("18:00"), AirTimezone: new("Europe/Berlin"),
-		Clear: []string{columnRatingIMDB}, LockedFields: &locks,
-	}); err != nil {
+	if err := items.UpdateMetadata(ctx, contentID, lockedEdit()); err != nil {
 		t.Fatal(err)
 	}
 	// Lockable, but no edit writes them: they change here to show the lock holds them.

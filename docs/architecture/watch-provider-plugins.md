@@ -199,9 +199,11 @@ window coalesce. Older active rows are marked failed; that retirement commits
 even when its completion time causes a cooldown response.
 
 Scheduled insertion takes the same row lock and skips a live manual reservation
-within that window. Scheduled runs retain their existing overlap behavior with
-other scheduled runs and have no new timeout or takeover policy. A manual
-request can still retire an older scheduled row without stopping that worker.
+within that window. Every API node runs the scheduled sync, and admission does not
+stop scheduled runs on different nodes from overlapping. They have no timeout or
+takeover policy, and a manual request can retire an older scheduled row without
+stopping that worker. The watched-history export guards itself against the runs
+that overlap (see [Watched-history export](#watched-history-export)).
 Both producers reserve before taking the process-local execution guard, and only
 a newly created reservation starts work.
 
@@ -289,6 +291,29 @@ only for a play the provider accepted, `REJECTED` for one the provider cannot
 take, and `RETRY` for one it cannot confirm. Silo records `APPLIED` as sent and
 never sends that play again.
 
+One sync at a time exports a connection's watched history. Runs on different nodes
+can overlap, and a play stays pending until the provider has answered, so two runs
+draining one backlog would send the same plays twice. The export therefore runs
+under a PostgreSQL advisory lock keyed by the connection (`WithWatchedExportLock`),
+held from the read of local history to the last stored result. A scheduled or manual
+run that finds the lock held skips the export with a warning and carries on with its
+other flows. The lock has no time limit, so it also covers a run longer than the
+sync interval. It lives on a database session outside the pool, at most four per
+node and never more than the pool's size. A run that finds them all in use waits up
+to a minute for one, and never into the last three minutes before its own deadline.
+Then it skips the export with a warning that says so, and its other flows still run.
+A skipped export sends nothing and is not queued to run later: its plays wait for
+the connection's next sync, unless the run holding the lock sends them.
+
+Once it holds the lock, a run reads the connection again. It sends nothing if watched
+export was turned off meanwhile, or, with a warning, if the connection moved to
+another provider account.
+
+PostgreSQL releases the lock when it closes the session of a node that died. The next
+sync then resumes the backlog, and resends the plays of a call whose results that node
+had not stored. A live mark-watched event sends only its own plays and does not take
+the lock.
+
 Mark unwatched keeps the plays in Silo's history, so Silo sends a provider no
 history removals: the server reports the `export_unwatched` capability as false
 whatever a plugin's descriptor declares, and the `export_unwatched_enabled`
@@ -331,15 +356,28 @@ connection and the play was recorded in local watch history.
 An API server sweeps open scrobble sessions when it starts, and once more 35
 minutes later. The sweep reports a play that ended without its provider hearing
 of it: an undelivered stop or last pause, or a play cut off by a server that
-died, at the profile's saved position. It takes only plays whose lifecycle row
+died. A play still live on any server is left alone, and so is one whose
+connection has scrobbling off or is rate limited. One server sweeps at a time,
+under a PostgreSQL advisory lock.
+
+Simkl and MDBList keep the pause of an ended session, so they get that pause
+rather than a stop, and nothing when they already have it. They file an event
+when they receive it, so the sweep takes only plays whose lifecycle row
 ([playback lifecycle](playback-lifecycle.md)) says they ended between two and a
-half minutes and an hour ago, because a provider files an event when it receives
-it. A play that is still live on any server is left alone. An older open session
-stays open and nothing is sent for it. Simkl and MDBList keep the pause of an
-ended session, so they get that pause rather than a stop, and nothing when they
-already have it. Any other plugin provider may show live sessions and drop one
-only on its stop, so it gets a stop for every ended session, however old, dated
-when the play ended.
+half minutes and an hour ago, and skips one whose title was started again since.
+An older open session stays open and nothing is sent for it.
+
+Any other plugin provider may show live sessions and drop one only on its stop,
+so it gets a stop for every ended session, however old. The event's
+`occurred_at` is when the play ended. The sweep keeps that time as the session's
+`updated_at` before it sends, because the lifecycle row is pruned after a day,
+and a failed attempt does not change it. When the title was started again on the
+connection, the stop waits until that newer play has ended, then carries the
+profile's saved position: a provider that keys by title would otherwise end its
+current session or go back to the old position.
+
+A play cut off without a final event is reported at the profile's saved position,
+or at its own last known one once an hour has passed.
 
 An episode's `title` is its own, and its `year` is its series' year, as on
 the import side. An item whose event kind differs from its catalog kind gets

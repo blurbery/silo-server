@@ -963,9 +963,7 @@ func (r *Runner) requeueStaleJobs() {
 	ctx, cancel := context.WithTimeout(r.executionContext(), 30*time.Second)
 	defer cancel()
 
-	now := time.Now().UTC()
-	before := now.Add(-r.staleAfter)
-	failed, err := r.repo.FailStaleAtClaimLimit(ctx, before, now.Add(r.retention))
+	failed, err := r.repo.FailStaleAtClaimLimit(ctx, r.staleAfter, time.Now().UTC().Add(r.retention))
 	if err != nil {
 		// Requeueing now could run a job past its limit. The next pass retries.
 		slog.Warn("admin jobs: failed to stop repeatedly interrupted jobs", "error", err)
@@ -976,7 +974,7 @@ func (r *Runner) requeueStaleJobs() {
 		r.publishJob(ctx, notifications.TypeJobFailed, job)
 	}
 
-	if requeued, err := r.repo.RequeueStaleRunning(ctx, before); err != nil {
+	if requeued, err := r.repo.RequeueStaleRunning(ctx, r.staleAfter); err != nil {
 		slog.Warn("admin jobs: failed to requeue stale jobs", "error", err)
 	} else if requeued > 0 {
 		slog.Info("admin jobs: requeued stale jobs", "count", requeued)

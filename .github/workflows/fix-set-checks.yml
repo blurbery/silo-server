@@ -1,0 +1,79 @@
+# Test branch only. Runs what the shared CI cannot run on a fork whose caches
+# are empty and whose main is older than upstream's: the API test shards, a race
+# pass over the changed packages, and lint and contract checks against upstream.
+name: Fix set checks
+
+on:
+  push:
+    branches: [test/main-audit-fixes]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fix-set-checks
+  cancel-in-progress: true
+
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+  UPSTREAM: https://github.com/Silo-Server/silo-server.git
+
+jobs:
+  go:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: apiv2 tests
+            run: go test -count=1 -timeout 60m -gcflags=github.com/Silo-Server/silo-server/internal/apiv2=-l ./internal/apiv2
+          - name: handler tests
+            run: go test -count=1 -timeout 60m ./internal/api/handlers
+          - name: server tests
+            run: go test -count=1 -timeout 60m ./cmd/... ./internal/api ./internal/contractspec ./internal/plugins/eventcontract
+          - name: race
+            run: >-
+              go test -race -count=1 -timeout 60m ./internal/playback ./internal/ratelimit ./internal/nodepool
+              ./internal/watchsync ./internal/adminjob ./internal/partman ./internal/jellycompat
+          - name: contract
+            run: make verify-apiv2-contract BASE_REF=up/main
+          - name: size
+            run: make verify-size-ratchet BASE_REF=up/main
+          - name: lint
+            lint: true
+            run: BASE_REF=up/main scripts/lint-changed.sh --timeout 60m
+          - name: router lint
+            lint: true
+            run: >-
+              golangci-lint run --timeout 60m --config .golangci-router-recovery.yml --tests=false
+              --max-same-issues=0 --max-issues-per-linter=0 --uniq-by-line=false ./...
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch upstream main
+        run: |
+          git remote add up "$UPSTREAM"
+          git fetch -q up main
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download modules
+        run: |
+          go mod download
+          make -s embed-stub
+      - name: Install golangci-lint
+        if: matrix.lint
+        run: |
+          go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Run
+        run: ${{ matrix.run }}

@@ -68,6 +68,7 @@ type Repository interface {
 	UpdateRatingCursors(ctx context.Context, connectionID, providerAccountID string, remove []string, set map[string]string) error
 	WithRatingSyncLock(ctx context.Context, connectionID string, wait bool, fn func(context.Context) error) (bool, error)
 	WithTokenRefreshLock(ctx context.Context, connectionID string, fn func(context.Context) error) error
+	WithWatchedExportLock(ctx context.Context, connectionID string, fn func(context.Context) error) (bool, error)
 	ListDroppedEventConnections(ctx context.Context, userID int, profileID string) ([]Connection, error)
 	ListDroppedSyncStates(ctx context.Context, connectionID, providerAccountID string, seriesIDs []string) ([]DroppedSyncState, error)
 	UpsertDroppedSyncStates(ctx context.Context, states []DroppedSyncState) error
@@ -81,15 +82,7 @@ type Repository interface {
 	CompleteConfirmedScrobbleStop(ctx context.Context, playbackSessionID string, connectionID string, progress float64, historyID string, claimVersion time.Time, stopSentAt time.Time) error
 	FailConfirmedScrobbleStop(ctx context.Context, playbackSessionID string, connectionID string, progress float64, historyID string, claimVersion time.Time, lastError string) error
 	UpdateScrobbleSession(ctx context.Context, playbackSessionID string, connectionID string, action string, progress float64, historyID string, lastError string, stopSentAt *time.Time) error
-	// ClaimEndedScrobbleSessions returns the scrobble sessions whose play ended
-	// within endedScrobbleWindow and whose end the provider may not have heard
-	// of. A play that is still live, on any server, is not returned, nor is one
-	// that ended longer ago or whose title was started again since: a provider
-	// dates an event when it receives it. mirrors names the providers that show
-	// live sessions and drop one only on its stop, so for them every ended
-	// session is returned, however old. Each claim holds for
-	// confirmedStopLease, so two servers do not both send it.
-	ClaimEndedScrobbleSessions(ctx context.Context, mirrors []string) ([]ScrobbleSession, error)
+	scrobbleSweepStore
 	ListPendingScrobbleReconciliations(ctx context.Context) ([]ScrobbleSession, error)
 	MarkScrobbleHistoryReconciled(ctx context.Context, playbackSessionID, connectionID string, reconciledAt time.Time) error
 	ListScrobbleStops(ctx context.Context, connectionID string, mediaItemIDs []string) (map[string][]time.Time, error)
@@ -170,8 +163,14 @@ type PostgresRepository struct {
 	// tokenRefreshLock serializes a connection's token refresh; see
 	// WithTokenRefreshLock.
 	tokenRefreshLock connectionLock
+	// watchedExportLock admits one run at a time to a connection's watched
+	// export; see WithWatchedExportLock.
+	watchedExportLock connectionLock
 	// Only the session cap is needed here. Row locks order party starts.
 	partyStartLock connectionLock
+	// scrobbleSweepLock admits one server at a time to the scrobble sweep. It
+	// has a single key for all connections.
+	scrobbleSweepLock connectionLock
 }
 
 // connectionLock is one class of cluster-wide advisory lock keyed by
@@ -189,6 +188,10 @@ type connectionLock struct {
 	// connections; see sessionLimit.
 	sessionsOnce sync.Once
 	sessions     chan struct{}
+	// sessionWait, when set, makes a try wait up to this long for one of those
+	// sessions, then fail with errLockSessionsBusy, instead of reporting the
+	// lock as held when other connections use them all; see waitForLockSession.
+	sessionWait time.Duration
 }
 
 // maxLockSessions bounds the database sessions one node opens for each lock
@@ -208,8 +211,11 @@ func (l *connectionLock) sessionLimit(pool *pgxpool.Pool) chan struct{} {
 
 func NewPostgresRepository(pool *pgxpool.Pool, cipher *secret.Cipher) *PostgresRepository {
 	r := &PostgresRepository{pool: pool, cipher: cipher, now: time.Now}
+	r.scrobbleSweepLock.class, r.scrobbleSweepLock.name = scrobbleSweepLockClass, "scrobble sweep"
 	r.ratingLock.class, r.ratingLock.name = ratingSyncLockClass, "rating sync"
 	r.tokenRefreshLock.class, r.tokenRefreshLock.name = tokenRefreshLockClass, "token refresh"
+	r.watchedExportLock.class, r.watchedExportLock.name = watchedExportLockClass, "watched export"
+	r.watchedExportLock.sessionWait = maxExportSessionWait
 	return r
 }
 
@@ -993,8 +999,9 @@ func (r *PostgresRepository) DeleteRatingSyncStates(ctx context.Context, connect
 
 // Advisory lock classes, one per connectionLock.
 const (
-	ratingSyncLockClass   = 0x57535254
-	tokenRefreshLockClass = 0x57535446
+	ratingSyncLockClass    = 0x57535254
+	tokenRefreshLockClass  = 0x57535446
+	watchedExportLockClass = 0x57535745
 )
 
 // WithRatingSyncLock runs fn while holding a cluster-wide advisory lock for the
@@ -1017,7 +1024,8 @@ func (r *PostgresRepository) WithTokenRefreshLock(ctx context.Context, connectio
 
 // withConnectionLock runs fn while holding lock's advisory lock for
 // connectionID. With wait false it reports false when the lock is held
-// elsewhere; with wait true it blocks until the lock is free or ctx ends. The
+// elsewhere, or when no session is free and the class has no sessionWait;
+// with wait true it blocks until the lock is free or ctx ends. The
 // lock lives on its own database session opened outside the pool, so holding
 // it never takes a pool connection that fn needs, even in a one-connection
 // pool. On this node only one caller per connection holds or waits for that
@@ -1044,16 +1052,22 @@ func (r *PostgresRepository) withConnectionLock(ctx context.Context, lock *conne
 	}
 	defer func() { <-slot }()
 
-	// A try that finds every session in use reports the lock as busy rather
-	// than waiting, so a scheduled sync moves on to its next connection.
+	// Unless the class sets a sessionWait, a try that finds every session in
+	// use reports the lock as busy rather than waiting, so a scheduled sync
+	// moves on to its next connection.
 	sessions := lock.sessionLimit(r.pool)
-	if wait {
+	switch {
+	case wait:
 		select {
 		case sessions <- struct{}{}:
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
-	} else {
+	case lock.sessionWait > 0:
+		if err := waitForLockSession(ctx, sessions, lock.sessionWait); err != nil {
+			return false, err
+		}
+	default:
 		select {
 		case sessions <- struct{}{}:
 		default:
@@ -2066,86 +2080,6 @@ func (r *PostgresRepository) FailConfirmedScrobbleStop(ctx context.Context, play
 	return nil
 }
 
-func (r *PostgresRepository) ClaimEndedScrobbleSessions(ctx context.Context, mirrors []string) ([]ScrobbleSession, error) {
-	rows, err := r.pool.Query(ctx, `
-		WITH ended AS (
-			SELECT s.playback_session_id, s.connection_id, COALESCE(lc.updated_at, s.updated_at) AS ended_at
-			FROM watch_provider_scrobble_sessions s
-			JOIN watch_provider_connections c ON c.id = s.connection_id
-			LEFT JOIN playback_session_lifecycle lc ON lc.session_id::text = s.playback_session_id
-			WHERE s.stop_sent_at IS NULL
-				AND s.last_action NOT IN (`+reservedScrobbleActions+`)
-				-- The server that ended the play, or an earlier claim, may
-				-- still be telling the provider.
-				AND s.updated_at < now() - $2::interval
-				AND ((lc.state = 'stopped' AND lc.updated_at < now() - $2::interval
-						AND (c.provider = ANY($3::text[])
-							OR (lc.updated_at >= now() - $1::interval
-								-- The viewer started the title again: its events are newer.
-								AND NOT EXISTS (
-									SELECT 1 FROM watch_provider_scrobble_sessions n
-									WHERE n.connection_id = s.connection_id AND n.media_item_id = s.media_item_id
-										AND n.started_at > s.started_at
-								))))
-					-- The row of an ended play is pruned after a day.
-					OR (lc.session_id IS NULL AND c.provider = ANY($3::text[]) AND s.updated_at < now() - $4::interval))
-			FOR UPDATE OF s SKIP LOCKED
-		), claimed AS (
-			UPDATE watch_provider_scrobble_sessions s
-			SET updated_at = now()
-			FROM ended e
-			WHERE s.playback_session_id = e.playback_session_id AND s.connection_id = e.connection_id
-			RETURNING s.*, e.ended_at
-		)
-		SELECT playback_session_id, connection_id::text, media_item_id, provider_item_key, kind,
-			imdb_id, tmdb_id, tvdb_id, series_imdb_id, series_tmdb_id, series_tvdb_id,
-			season_number, episode_number, history_id, started_at, last_progress,
-			duration_seconds, completed, last_action, stop_sent_at, last_error, party_provider_account_id, ended_at
-		FROM claimed
-		ORDER BY started_at ASC
-	`, endedScrobbleWindow, confirmedStopLease, mirrors, endedLifecycleRetention)
-	if err != nil {
-		return nil, fmt.Errorf("claim ended scrobble sessions: %w", err)
-	}
-	defer rows.Close()
-	var sessions []ScrobbleSession
-	for rows.Next() {
-		var session ScrobbleSession
-		if err := rows.Scan(
-			&session.PlaybackSessionID,
-			&session.ConnectionID,
-			&session.MediaItemID,
-			&session.ProviderItemKey,
-			&session.Kind,
-			&session.IMDbID,
-			&session.TMDBID,
-			&session.TVDBID,
-			&session.SeriesIMDbID,
-			&session.SeriesTMDBID,
-			&session.SeriesTVDBID,
-			&session.SeasonNumber,
-			&session.EpisodeNumber,
-			&session.HistoryID,
-			&session.StartedAt,
-			&session.LastProgress,
-			&session.DurationSeconds,
-			&session.Completed,
-			&session.LastAction,
-			&session.StopSentAt,
-			&session.LastError,
-			&session.PartyProviderAccountID,
-			&session.EndedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan ended scrobble session: %w", err)
-		}
-		sessions = append(sessions, session)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ended scrobble sessions: %w", err)
-	}
-	return sessions, nil
-}
-
 func (r *PostgresRepository) ListPendingScrobbleReconciliations(ctx context.Context) ([]ScrobbleSession, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT playback_session_id, connection_id::text, media_item_id, provider_item_key, kind,
@@ -2188,14 +2122,16 @@ func (r *PostgresRepository) ListPendingScrobbleReconciliations(ctx context.Cont
 // scrobble stop for a play Silo recorded, for each of mediaItemIDs that has
 // one. A stop still in flight counts at its attempt: the provider may already
 // hold its copy before stop_sent_at is written, and a stop it never received
-// left no copy to match.
+// left no copy to match. A stop the sweep sent counts at the play's end too,
+// which updated_at holds: the event is dated so, and the provider may file it
+// under either time.
 func (r *PostgresRepository) ListScrobbleStops(ctx context.Context, connectionID string, mediaItemIDs []string) (map[string][]time.Time, error) {
 	stops := make(map[string][]time.Time)
 	if len(mediaItemIDs) == 0 {
 		return stops, nil
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT media_item_id, COALESCE(stop_sent_at, updated_at)
+		SELECT media_item_id, stop_sent_at, updated_at
 		FROM watch_provider_scrobble_sessions
 		WHERE connection_id = $1::uuid AND media_item_id = ANY($2)
 			AND history_id <> '' AND last_action LIKE 'stop%'
@@ -2206,11 +2142,15 @@ func (r *PostgresRepository) ListScrobbleStops(ctx context.Context, connectionID
 	defer rows.Close()
 	for rows.Next() {
 		var mediaItemID string
-		var stopSentAt time.Time
-		if err := rows.Scan(&mediaItemID, &stopSentAt); err != nil {
+		var stopSentAt *time.Time
+		var updatedAt time.Time
+		if err := rows.Scan(&mediaItemID, &stopSentAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scan scrobble stop: %w", err)
 		}
-		stops[mediaItemID] = append(stops[mediaItemID], stopSentAt)
+		stops[mediaItemID] = append(stops[mediaItemID], updatedAt)
+		if stopSentAt != nil {
+			stops[mediaItemID] = append(stops[mediaItemID], *stopSentAt)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate scrobble stops: %w", err)
@@ -2226,7 +2166,7 @@ func (r *PostgresRepository) MarkScrobbleHistoryReconciled(
 ) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE watch_provider_scrobble_sessions
-		SET history_reconciled_at = $3, last_error = '', updated_at = now()
+		SET history_reconciled_at = $3, last_error = ''
 		WHERE playback_session_id = $1 AND connection_id = $2::uuid
 	`, playbackSessionID, connectionID, reconciledAt)
 	if err != nil {

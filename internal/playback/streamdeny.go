@@ -131,7 +131,9 @@ func (d *StreamDeny) Deny(ctx context.Context, sessionID string) {
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.remember(sessionID, true)
+	// Until the write settles a lookup can miss the marker, so this process
+	// answers from its own record for as long as the write may take.
+	d.rememberFor(sessionID, true, streamDenyWriteTimeout+streamDenyCacheTTL)
 	d.cutOpen(ctx, d.openStreams(), sessionID, streamDenySignalLocal)
 	written := make(chan struct{})
 	go func() {
@@ -256,6 +258,10 @@ func (d *StreamDeny) cached(sessionID string) (denied, ok bool) {
 }
 
 func (d *StreamDeny) remember(sessionID string, denied bool) {
+	d.rememberFor(sessionID, denied, streamDenyCacheTTL)
+}
+
+func (d *StreamDeny) rememberFor(sessionID string, denied bool, ttl time.Duration) {
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -275,7 +281,7 @@ func (d *StreamDeny) remember(sessionID string, denied bool) {
 	if _, holds := d.cache[sessionID]; len(d.cache) >= streamDenyCacheMax && !denied && !holds {
 		return
 	}
-	d.cache[sessionID] = streamDenyEntry{denied: denied, expires: now.Add(streamDenyCacheTTL)}
+	d.cache[sessionID] = streamDenyEntry{denied: denied, expires: now.Add(ttl)}
 }
 
 // shouldWarn admits one warning per streamDenyWarnEvery across both paths.
