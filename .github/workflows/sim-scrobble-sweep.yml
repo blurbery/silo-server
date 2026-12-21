@@ -1,0 +1,174 @@
+# What a restarted API server tells watch providers about plays that already
+# ended. Builds Silo at BEFORE_REF and FIX_REF on free ubuntu-24.04 runners and
+# drives two servers that share PostgreSQL and Redis, with the published Simkl,
+# MDBList and Floppy plugins talking to a recording stub instead of the real
+# services: the runner resolves their API hosts to itself.
+name: sim-scrobble-sweep
+
+on:
+  push:
+    branches:
+      - 'sim/scrobble-sweep*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-scrobble-sweep-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIX_REF: fix/scrobble-sweep-stale-stops
+  BEFORE_REF: 0a394ba50f7062b3f0d2488ea98ac899af3f5bcd
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client ffmpeg
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then ref="$BEFORE_REF"; else ref="origin/$FIX_REF"; fi
+          sha=$(git rev-parse --verify "${ref}^{commit}")
+          git checkout --quiet --detach "$sha"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Install Playwright
+        working-directory: harness/sim
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+
+      - name: Make six two-hour test films
+        run: |
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=160x90:r=1 -f lavfi -i anullsrc=r=8000:cl=mono -t 7200 \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 8k -movflags +faststart "$RUNNER_TEMP/film.mp4"
+          for f in "Sherlock Jr. (1924) {imdb-tt0015324}" "His Girl Friday (1940) {imdb-tt0032599}" "Night of the Living Dead (1968) {imdb-tt0063350}" \
+                   "Charade (1963) {imdb-tt0056923}" "Nosferatu (1922) {imdb-tt0013442}" "The General (1926) {imdb-tt0017925}"; do
+            mkdir -p "$RUNNER_TEMP/media/$f"; cp "$RUNNER_TEMP/film.mp4" "$RUNNER_TEMP/media/$f/$f.mp4"
+          done
+
+      - name: Put the stub in place of the provider services
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout stub.key -out stub.crt -subj "/CN=sim stub" \
+            -addext "subjectAltName=DNS:api.simkl.com,DNS:api.mdblist.com" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+          sudo cp stub.crt /usr/local/share/ca-certificates/sim-stub.crt
+          sudo update-ca-certificates
+          echo "127.0.0.1 api.simkl.com api.mdblist.com" | sudo tee -a /etc/hosts
+          sudo nohup python3 -I "$GITHUB_WORKSPACE/harness/sim/provider_stub.py" "$PWD/stub.crt" "$PWD/stub.key" > stub.log 2>&1 &
+          for _ in $(seq 1 20); do curl -fsS https://api.simkl.com/users/settings && curl -fsS https://api.mdblist.com/user && exit 0; sleep 1; done
+          cat stub.log; exit 1
+
+      - name: Run the scenario
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: |
+          openssl rand -base64 48 > "$RUNNER_TEMP/secret-key"
+          python3 -I harness/sim/scenario.py --rev "$SIM_REV" --sha "$SIM_SHA" --out "$RUNNER_TEMP/sim-out" --resweep
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/sim-out/"*-summary.md "$RUNNER_TEMP/sim-out/"*-capture-notes.md >> "$GITHUB_STEP_SUMMARY" || true
+          curl -s http://127.0.0.1:9911/__state > "$RUNNER_TEMP/sim-out/$SIM_REV-stub-state.json" || true
+          cp "$RUNNER_TEMP"/silo-*.log "$RUNNER_TEMP/stub.log" "$RUNNER_TEMP/sim-out/" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-scrobble-sweep-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn
