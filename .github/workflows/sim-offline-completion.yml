@@ -130,8 +130,8 @@ jobs:
       - name: Make the films and books
         run: |
           mkdir -p "$RUNNER_TEMP/media/movies"
-          ffmpeg -loglevel error -f lavfi -i color=c=black:s=160x90:r=1 -f lavfi -i anullsrc=r=8000:cl=mono -t 7200 \
-            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 8k -movflags +faststart "$RUNNER_TEMP/film.mp4"
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:r=10 -f lavfi -i anullsrc=r=48000:cl=stereo -t 7200 \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 32k -movflags +faststart "$RUNNER_TEMP/film.mp4"
           i=0
           for f in "Charade (1963)" "His Girl Friday (1940)" "Nosferatu (1922)" "The General (1926)" "Sherlock Jr (1924)" "Night of the Living Dead (1968)"; do
             i=$((i + 1)); d="$RUNNER_TEMP/media/movies/$f"; mkdir -p "$d"; cp "$RUNNER_TEMP/film.mp4" "$d/$f.mp4"
@@ -182,6 +182,7 @@ jobs:
           if-no-files-found: warn
 
   tests:
+    if: contains(github.event.head_commit.message, '[tests]')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     services:

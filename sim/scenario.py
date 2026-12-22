@@ -178,7 +178,9 @@ class Sim:
                     "subtitles": {k: False for k in ("embedded_text", "sidecar_text", "ass_styling", "embedded_bitmap", "sidecar_bitmap", "font_attachments")},
                     "features": [], "auth_header_refresh": True, "validated_claims": [], "transformations": []}}},
         })
-        session = out["session_id"]
+        session = out.get("session_id")
+        if not session:
+            raise RuntimeError(f"no session for {title}: {json.dumps(out)[:1500]}")
         report = {"installation_id": installation, "position": upto, "is_paused": False}
         self.tv.call("POST", f"/api/v2/playback/{session}/progress", {**report, "sequence": 1})
         time.sleep(2)
