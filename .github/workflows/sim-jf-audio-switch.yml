@@ -167,6 +167,7 @@ jobs:
         env:
           RUN: '^(TestAudioSwitchRestartRemovesTheOldTracksSegments|TestRestartKeepsAnAudioSwitchMadeWhileItRuns|TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary)$'
         run: |
+          set -o pipefail
           go mod download && make -s embed-stub
           git checkout -q "$BEFORE_REF" -- internal/playback/transcode.go internal/jellycompat/streams.go
           if go test -count=1 -run "$RUN" ./internal/playback/ ./internal/jellycompat/ 2>&1 | tee before.txt; then echo "::error::passed without the fix"; exit 1; fi

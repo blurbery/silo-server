@@ -112,8 +112,11 @@ class Play:
         self.id, self.source = info["PlaySessionId"], info["MediaSources"][0]
         url = sim.jellyfin + self.source["TranscodingUrl"]
         master = self.text(url)
-        variant = next(l for l in master.splitlines() if l and not l.startswith("#"))
-        self.playlist_url = urllib.parse.urljoin(url, variant)
+        # An encoded stream answers the master URL with its media playlist.
+        self.playlist_url = url
+        if "#EXTINF" not in master:
+            variant = next(l for l in master.splitlines() if l and not l.startswith("#"))
+            self.playlist_url = urllib.parse.urljoin(url, variant)
         self.load()
         self.report("Playing", 0, ENGLISH)
 
@@ -257,10 +260,15 @@ class Sim:
         ahead = play.fetch_all(range(at, at + 16))
         behind = play.fetch_all(range(at - 10, at))
         settled = play.fetch_all(range(at, at + 16))
+        # The playlist a client that asks for it again would get.
+        play.load()
+        numbers = sorted(play.segments)
+        now = max(n for n in numbers if play.segments[n][0] <= max(position, play.segments[numbers[0]][0]))
+        reloaded = play.fetch_all(range(now, now + 6))
         play.report("Stopped", position)
         time.sleep(1)
         return {"position": position, "segment_at_position": at, "switch_status": status, "switch_ms": took,
-                "before_switch": first, "ahead": ahead, "behind": behind, "ahead_again": settled, "ffmpeg": self.restarts(offset)}
+                "before_switch": first, "ahead": ahead, "behind": behind, "ahead_again": settled, "after_reload": reloaded, "ffmpeg": self.restarts(offset)}
 
     def seek(self):
         """Seeks far ahead and back on one track: the segments made earlier must
@@ -347,14 +355,14 @@ def main():
         try:
             r = results[name] = run()
         except Exception as e:  # keep the other scenarios
-            results[name] = {"failed": repr(e)}
-            parts.append(f"### {title}\nfailed: {e!r}")
+            results[name] = {"failed": repr(e)[:500]}
+            parts.append(f"### {title}\nfailed: {repr(e)[:500]}")
             save()
             continue
         save()
         parts.append(f"### {title}\nThe report returned {r['switch_status']} after {r['switch_ms']} ms.")
         for key, label in (("before_switch", "Before the switch"), ("ahead", "Buffer refill, right after the switch"),
-                           ("behind", "Seek back"), ("ahead_again", "The first range again")):
+                           ("behind", "Seek back"), ("ahead_again", "The first range again"), ("after_reload", "From the position in a freshly loaded playlist")):
             parts.append(f"{label}: {tally(r[key])}\n```\n{describe(r[key][-16:])}\n```")
         parts.append(f"FFmpeg runs: `{json.dumps(r['ffmpeg'])}`")
     log("seek")
