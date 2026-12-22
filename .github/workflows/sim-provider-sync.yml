@@ -1,0 +1,264 @@
+# How often a watch provider receives each watched play when several API
+# servers sync. Builds Silo at BEFORE_REF and FIX_REF on free ubuntu-24.04
+# runners and drives up to three servers that share PostgreSQL and Redis, with
+# the published Simkl and MDBList plugins talking to a recording stub instead of
+# the real services: the runner resolves their API hosts to itself.
+name: sim-provider-sync
+
+on:
+  push:
+    branches:
+      - 'sim/provider-sync'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-provider-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIX_REF: fix/provider-sync-single-node
+  BEFORE_REF: 3164ca79e87bed50735e5d0a609645d91b110973
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client ffmpeg
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then ref="$BEFORE_REF"; else ref="origin/$FIX_REF"; fi
+          sha=$(git rev-parse --verify "${ref}^{commit}")
+          git checkout --quiet --detach "$sha"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Look for a server already built from this commit
+        id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/silo
+          key: sim-silo-${{ steps.rev.outputs.short }}
+
+      - name: Set up Go
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Set up pnpm
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Build the web app
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Keep the built server
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/silo
+          key: sim-silo-${{ steps.rev.outputs.short }}
+
+      - name: Make 250 five-second test films
+        run: |
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:r=10 -f lavfi -i anullsrc=r=48000:cl=stereo -t 5 \
+            -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 32k -movflags +faststart "$RUNNER_TEMP/film.mp4"
+          for i in $(seq 1 250); do
+            f=$(printf 'Sim Film %03d (%d) {imdb-tt9%06d}' "$i" "$((1950 + i % 70))" "$i")
+            mkdir -p "$RUNNER_TEMP/media/$f"; cp "$RUNNER_TEMP/film.mp4" "$RUNNER_TEMP/media/$f/$f.mp4"
+          done
+
+      - name: Put the stub in place of the provider services
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout stub.key -out stub.crt -subj "/CN=sim stub" \
+            -addext "subjectAltName=DNS:api.simkl.com,DNS:api.mdblist.com" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+          sudo cp stub.crt /usr/local/share/ca-certificates/sim-stub.crt
+          sudo update-ca-certificates
+          echo "127.0.0.1 api.simkl.com api.mdblist.com" | sudo tee -a /etc/hosts
+          sudo nohup python3 -I "$GITHUB_WORKSPACE/harness/sim/provider_stub.py" "$PWD/stub.crt" "$PWD/stub.key" > stub.log 2>&1 &
+          for _ in $(seq 1 20); do curl -fsS https://api.simkl.com/users/settings && curl -fsS https://api.mdblist.com/user && exit 0; sleep 1; done
+          cat stub.log; exit 1
+
+      - name: Run the scenario
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: |
+          openssl rand -base64 48 > "$RUNNER_TEMP/secret-key"
+          python3 -I harness/sim/scenario.py --rev "$SIM_REV" --sha "$SIM_SHA" --out "$RUNNER_TEMP/sim-out"
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/sim-out/"*-summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          curl -s http://127.0.0.1:9911/__state > "$RUNNER_TEMP/sim-out/$SIM_REV-stub-state.json" || true
+          cp "$RUNNER_TEMP"/silo-*.log "$RUNNER_TEMP/stub.log" "$RUNNER_TEMP/sim-out/" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-provider-sync-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      CGO_ENABLED: '1'
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+      GOLANGCI_LINT_VERSION: v2.15.0
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg
+      - name: Check out the fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fix/provider-sync-single-node
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare
+        run: |
+          git remote add up https://github.com/Silo-Server/silo-server.git
+          git fetch -q up main
+          git log -1 --format='%H %s'
+          make -s embed-stub
+          DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
+      - name: Watch-sync package with PostgreSQL and the race detector
+        run: go test -race -count=1 ./internal/watchsync/
+      - name: New tests, named
+        if: always()
+        run: go test -count=1 -v -run 'TestScheduledSyncsSendAPlayOnceDB|TestSyncSkipsExportWhenLockSessionsAreBusyDB|TestWaitForLockSessionIsBounded|TestSyncReadsTheConnectionUnderTheExportLock' ./internal/watchsync/ | grep -E '^(=== RUN|---|    ---|ok|FAIL|PASS)' | grep -v RUN
+      - name: New tests without the export lock (must fail)
+        if: always()
+        run: |
+          python3 -I - <<'PY'
+          p = "internal/watchsync/service.go"
+          s = open(p).read()
+          old = "result, warnings, err := s.exportWatchedOnce(ctx, conn, cfg, exporter)"
+          assert s.count(old) == 1
+          open(p, "w").write(s.replace(old, "var warnings []string\n\t\t\tresult, err := s.ExportWatched(ctx, conn, cfg, exporter)"))
+          PY
+          if go test -count=1 -v -run 'TestScheduledSyncsSendAPlayOnceDB|TestSyncSkipsExportWhenLockSessionsAreBusyDB|TestSyncReadsTheConnectionUnderTheExportLock' ./internal/watchsync/ > out.txt; then cat out.txt; echo "passed without the lock"; exit 1; fi
+          grep -vE '^(=== |time=)' out.txt
+          rm out.txt
+          git checkout -q internal/watchsync/service.go
+      - name: Watch-sync database contracts
+        if: always()
+        run: |
+          grep '^./internal/watchsync ' scripts/ci/db-contracts.txt > "$RUNNER_TEMP/contracts.txt"
+          wc -l < "$RUNNER_TEMP/contracts.txt"
+          go run ./scripts/ci/dbpins -list "$RUNNER_TEMP/contracts.txt"
+      - name: Format, vet, size and changed-line lint
+        if: always()
+        run: |
+          test -z "$(gofmt -l internal/watchsync)"
+          go vet ./internal/watchsync/ ./internal/apiv2/ ./cmd/silo/
+          make verify-local-paths
+          BASE_REF=up/main make verify-size-ratchet
+          go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          PATH="$(go env GOPATH)/bin:$PATH" BASE_REF=up/main make lint-changed
