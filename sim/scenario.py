@@ -14,8 +14,10 @@ Phases, each its own command so web captures can run in between:
              which folder listing falls between the item read and the item write.
   race       Refresh three titles on the slow share. While that listing is
              pending, save an edit through the admin API: a new title and
-             overview and a cleared IMDb rating, with their locks, as the
-             Edit Metadata dialog sends them.
+             overview and cleared IMDb and Rotten Tomatoes ratings, with
+             their locks, as the Edit Metadata dialog sends them. An edit that
+             lands outside the read-to-write gap is counted as missed and the
+             title is put back and tried again.
   controls   Fast share. A later refresh of an edited title after its NFO
              changed, an edit saved before a refresh, and an unlocked title.
   natural    Fast share, nothing deleted. Time the read-to-write gap of
@@ -29,6 +31,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import statistics
 import subprocess
 import sys
@@ -63,7 +66,8 @@ def nfo(title, number, overview):
   <plot>{overview}</plot>
   <genre>Drama</genre>
   <uniqueid type="tmdb" default="true">{number}</uniqueid>
-  <ratings><rating name="imdb" max="10"><value>8.4</value><votes>1200</votes></rating></ratings>
+  <ratings><rating name="imdb" max="10"><value>8.4</value><votes>1200</votes></rating>
+    <rating name="tomatometerallcritics" max="100"><value>91</value></rating></ratings>
 </movie>
 """
 
@@ -228,7 +232,7 @@ class Sim:
 
     def stored(self, title):
         cid = self.item(title)
-        row = self.rows(f"SELECT title, overview, rating_imdb, locked_fields FROM media_items WHERE content_id = '{cid}'")[0]
+        row = self.rows(f"SELECT title, overview, rating_imdb, rating_rt_critic, locked_fields FROM media_items WHERE content_id = '{cid}'")[0]
         row["rating_sources"] = [r["source"] for r in self.rows(
             f"SELECT source FROM media_item_rating_sources WHERE content_id = '{cid}' ORDER BY source")]
         row["locked_fields"] = sorted(row["locked_fields"] or [])
@@ -237,7 +241,7 @@ class Sim:
     def served(self, title):
         """The same fields as the title page and Edit Metadata read them."""
         d = self.call("GET", f"/api/v2/catalog/items/{self.item(title)}")
-        return {k: d.get(k) for k in ("title", "overview", "rating_imdb", "locked_fields")}
+        return {k: d.get(k) for k in ("title", "overview", "rating_imdb", "rating_rt_critic", "locked_fields")}
 
     def refresh(self, title, mode="quick"):
         return self.call("POST", f"/api/v2/admin/items/{self.item(title)}/refresh-metadata", {"mode": mode})["id"]
@@ -256,7 +260,7 @@ class Sim:
 
     def edit(self, title, new_title=None):
         self.call("PATCH", f"/api/v2/admin/items/{self.item(title)}/metadata", {
-            "title": new_title or edited(title), "overview": EDIT_OVERVIEW, "rating_imdb": None,
+            "title": new_title or edited(title), "overview": EDIT_OVERVIEW, "rating_imdb": None, "rating_rt_critic": None,
             "locked_fields": [NAME, OVERVIEW, RATING],
         })
 
@@ -304,6 +308,31 @@ class Sim:
         chain = self.rows("SELECT DISTINCT capability_id, content_level, enabled FROM library_provider_chains ORDER BY 1, 2")
         self.result("setup", {"titles": len(rows), "provider_chain": chain, "example": self.stored(RACE[0])})
 
+    def held(self, title, since):
+        """The listing the refresh waits on between its item read and write.
+
+        The scan part of a refresh writes the item first. After that write, a
+        listing starts right after an item read twice: when the refresh begins,
+        and when it confirms the banner is gone. The second is the one.
+        """
+        statements = self.statements(self.item(title), since)
+        first_write = next((t for t, k in statements if k == "write"), None)
+        if first_write is None:
+            return None
+        pairs = [(start, end) for start, end in self.listings(title, since)
+                 if start >= first_write and any(k == "read" and 0 <= start - t <= 100 for t, k in statements)]
+        return pairs[1] if len(pairs) > 1 else None
+
+    def gap(self, title, since, listing):
+        """The item read just before the listing and the write just after it, or None."""
+        start, end = listing
+        statements = self.statements(self.item(title), since)
+        read = next((t for t, k in reversed(statements) if k == "read" and 0 <= start - t <= 100), None)
+        write = next((t for t, k in statements if k == "write" and t >= start), None)
+        if read is None or write is None or not 0 <= write - end <= 100:
+            return None
+        return read, write
+
     def calibrate(self):
         title = CALIBRATE
         os.remove(self.media(title, "banner.jpg"))
@@ -313,66 +342,81 @@ class Sim:
         done = ms()
         self.share(0)
         time.sleep(1)
-        listings, statements = self.listings(title, since), self.statements(self.item(title), since)
-        writes = [t for t, kind in statements if kind == "write"]
-        found = None
-        for w in writes:
-            for index, (start, end) in enumerate(listings):
-                reads = [t for t, kind in statements if kind == "read" and t <= start]
-                if end and end <= w <= end + 1000 and reads and start - reads[-1] <= 1000:
-                    found = {"listing_index": index, "read": reads[-1] - since, "listing": [start - since, end - since], "write": w - since}
-                    break
-            if found:
-                break
+        listing = self.held(title, since)
+        gap = self.gap(title, since, listing) if listing else None
         self.result("calibrate", {
             "listing_ms": LISTING_MS, "refresh_ms": done - since,
-            "listings": [[a - since, (b or 0) - since] for a, b in listings],
-            "statements": [[t - since, k] for t, k in statements], "window": found,
+            "listings": [[a - since, b and b - since] for a, b in self.listings(title, since)],
+            "statements": [[t - since, k] for t, k in self.statements(self.item(title), since)],
+            "gap": gap and {"read": gap[0] - since, "listing": [t - since for t in listing], "write": gap[1] - since},
         })
-        if not found:
-            sys.exit("calibrate: no folder listing falls between an item read and the write that follows it")
+        if not gap:
+            log("calibrate: found no listing between an item read and the write after it")
+
+    def put_back(self, title):
+        """Undoes a missed trial: provider values, no locks, banner stored again."""
+        self.share(0)
+        shutil.copy(self.media(NATURAL[0], "banner.jpg"), self.media(title, "banner.jpg"))
+        self.wait_job(self.refresh(title, "reset"))
+        deadline = time.monotonic() + 90
+        while not self.rows(f"SELECT 1 FROM media_items WHERE content_id = '{self.item(title)}' AND banner_path <> '' AND banner_source_path <> ''"):
+            if time.monotonic() > deadline:
+                sys.exit(f"race: the banner of {title} did not come back")
+            time.sleep(1)
+        time.sleep(5)
+
+    def trial(self, title):
+        before = self.stored(title)
+        os.remove(self.media(title, "banner.jpg"))
+        self.share(LISTING_MS)
+        since = ms()
+        job = self.refresh(title)
+        while True:
+            status = self.rows(f"SELECT status FROM admin_jobs WHERE id = '{job}'")[0]["status"]
+            if status not in ("queued", "running"):
+                self.share(0)
+                log(f"race: {title}: the refresh ended before its held listing was seen")
+                return None
+            if self.held(title, since):
+                break
+            time.sleep(0.2)
+        sent = ms()
+        self.edit(title)
+        replied = ms()
+        saved = self.stored(title)
+        self.wait_job(job)
+        self.share(0)
+        time.sleep(1)
+        listing = self.held(title, since)
+        gap = self.gap(title, since, listing)
+        if not gap or not gap[0] < sent < replied < gap[1]:
+            log(f"race: {title}: missed; listing {listing}, gap {gap}, edit {sent}-{replied}")
+            return None
+        after = self.stored(title)
+        return {
+            "title": title,
+            "timeline_ms": {"refresh requested": 0, "refresh reads the item": gap[0] - since,
+                            "folder listing starts": listing[0] - since, "edit sent": sent - since, "edit answered": replied - since,
+                            "folder listing ends": listing[1] - since, "refresh writes the item": gap[1] - since},
+            "before_the_edit": before, "right_after_the_save": saved, "after_the_refresh": after, "served": self.served(title),
+            "edit_kept": after == saved,
+        }
 
     def race(self):
-        index = self.state["results"]["calibrate"]["window"]["listing_index"]
-        trials = []
+        trials, missed = [], 0
         for title in RACE:
-            before = self.stored(title)
-            os.remove(self.media(title, "banner.jpg"))
-            self.share(LISTING_MS)
-            since = ms()
-            job = self.refresh(title)
-            deadline = time.monotonic() + 120
-            while len(self.listings(title, since)) <= index:
-                if time.monotonic() > deadline:
-                    sys.exit(f"race: listing {index} of {title} never started")
-                time.sleep(0.05)
-            time.sleep(0.4)
-            sent = ms()
-            self.edit(title)
-            replied = ms()
-            saved = self.stored(title)
-            self.wait_job(job)
-            self.share(0)
-            time.sleep(1)
-            start, end = self.listings(title, since)[index]
-            statements = self.statements(self.item(title), since)
-            reads = [t for t, k in statements if k == "read" and t <= start]
-            writes = [t for t, k in statements if k == "write" and t >= end]
-            edits = [t for t, k in statements if k == "edit"]
-            inside = bool(reads and writes and edits) and reads[-1] < sent and replied < end <= writes[0]
-            after = self.stored(title)
-            trials.append({
-                "title": title, "edit_landed_inside_window": inside,
-                "timeline_ms": {"refresh requested": 0, "refresh reads the item": reads[-1] - since if reads else None,
-                                "folder listing starts": start - since, "edit sent": sent - since, "edit answered": replied - since,
-                                "folder listing ends": end - since, "refresh writes the item": writes[0] - since if writes else None},
-                "before_edit": before, "right_after_the_save": saved, "after_the_refresh": after, "served": self.served(title),
-                "edit_kept": (after["title"], after["overview"], after["rating_imdb"], after["rating_sources"])
-                             == (edited(title), EDIT_OVERVIEW, None, []),
-            })
+            for attempt in range(5):
+                if attempt:
+                    missed += 1
+                    self.put_back(title)
+                done = self.trial(title)
+                if done:
+                    trials.append(done)
+                    break
         self.result("race", trials)
-        if not all(t["edit_landed_inside_window"] for t in trials):
-            sys.exit("race: an edit missed the window; the trial proves nothing")
+        self.result("race_missed", missed)
+        if len(trials) != len(RACE):
+            sys.exit("race: not every title got an edit inside the gap")
 
     def controls(self):
         self.share(0)
@@ -439,11 +483,11 @@ class Sim:
     def summary(self):
         r, md = self.state["results"], [f"### {self.args.rev} ({self.args.sha})", ""]
         if "race" in r:
-            md += ["| Title | Edit inside the window | Title after | IMDb rating after | Rating sources | Locks |", "|---|---|---|---|---|---|"]
+            md += ["| Title | Edit kept | Title after | IMDb | RT critics | Rating sources | Locks |", "|---|---|---|---|---|---|---|"]
             for t in r["race"]:
                 a = t["after_the_refresh"]
-                md.append(f"| {t['title']} | {t['edit_landed_inside_window']} | {a['title']} | {a['rating_imdb']} | {a['rating_sources']} | {a['locked_fields']} |")
-            md += ["", "```json", json.dumps(r["race"][0], indent=1), "```"]
+                md.append(f"| {t['title']} | {t['edit_kept']} | {a['title']} | {a['rating_imdb']} | {a['rating_rt_critic']} | {a['rating_sources']} | {a['locked_fields']} |")
+            md += ["", f"Edits that missed the gap and were tried again: {r.get('race_missed')}", "", "```json", json.dumps(r["race"], indent=1), "```"]
         for key in ("calibrate", "controls", "natural", "reset"):
             if key in r:
                 md += ["", f"**{key}**", "", "```json", json.dumps(r[key], indent=1), "```"]

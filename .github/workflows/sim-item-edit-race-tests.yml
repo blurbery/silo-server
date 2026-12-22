@@ -6,7 +6,7 @@ name: sim item edit race checks
 on:
   push:
     branches:
-      - 'sim/item-edit-race'
+      - 'sim/item-edit-race-checks'
   workflow_dispatch:
     inputs:
       fix_ref:
