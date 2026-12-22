@@ -1,0 +1,107 @@
+name: batch 3 checks
+on:
+  push:
+    branches: ['sim/batch3']
+permissions:
+  contents: read
+concurrency:
+  group: batch3
+  cancel-in-progress: true
+jobs:
+  go:
+    name: go ${{ matrix.fix }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {fix: single-file-scan-offline-root, pkgs: './internal/scanner', tests: 'TestListRootsWithCatalogedFilesDB|TestScanFileReconcilesVanishedBookDB|TestScanSubtreeAudiobookVanishedBookUnderEmptyRootDB|TestScopedScanAudiobookVanishedBookUnderOfflineRootDB'}
+          - {fix: stream-deny-redis-deadline, pkgs: './cmd/silo ./internal/playback', tests: 'TestDirectCoordinationStoreEndsAStalledReadAtTheContextDeadline|TestStreamDeny|TestStreamRevocation'}
+          - {fix: partition-create-lock-timeout, pkgs: './internal/partman ./internal/policy', tests: 'TestCleanupDecisionLogsOnceAfterAPartitionError|TestDropExpiredPartitionsGivesUpOnABusyParentDB|TestEnsureFuturePartitionsGivesUpOnABusyTableDB'}
+          - {fix: enrichment-lock-race, pkgs: './internal/ebooks ./internal/manga ./internal/catalog', tests: 'KeepsFieldsLockedDuringProviderCallsDB|TestEbookEnrichmentStoresWorkClaimsDB|TestMangaWithoutAnAuthorNeedsTheWholeTitle'}
+          - {fix: artwork-undo-stale-job, pkgs: './internal/metadata', tests: 'TestSupersededArtworkJobIsNotRecordedAsDoneDB|TestUndoneArtworkPickCopiesTheProviderImageAgainDB'}
+          - {fix: font-request-ffmpeg-leak, pkgs: './internal/api/handlers', tests: 'TestHandleStream_AbortsSessionWhenDirectPlayFileDisappearsAfterPreflight|TestStreamAbortStopsTheTranscode|TestSubtitleFontServiceReconstructsAndChecksAdmission'}
+          - {fix: api-key-tier-change, pkgs: './internal/ratelimit', tests: 'TestMemoryLimiter'}
+          - {fix: copy-throttle-duration, pkgs: './internal/playback', tests: 'TestTranscodeThrottler'}
+          - {fix: node-health-local-verdict, pkgs: './internal/nodepool', tests: 'TestPoolReloadKeepsThisServersOwnHealthVerdict'}
+          - {fix: watch-export-batching, pkgs: './internal/watchsync', tests: 'TestUpsertHistoryExportsDB'}
+          - {fix: watchlist-row-episode-load, pkgs: './internal/catalog ./internal/api/handlers', tests: 'TestHiddenSeriesIDs'}
+          - {fix: audiobook-progress-refetch, pkgs: './internal/api/handlers', tests: 'TestSyncProgressReportsWatchedItems'}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env: {POSTGRES_USER: silo, POSTGRES_PASSWORD: silo, POSTGRES_DB: silo}
+        ports: ['5432:5432']
+        options: >-
+          --shm-size 256m --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:alpine
+        ports: ['6379:6379']
+    env:
+      CGO_ENABLED: '1'
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      SILO_SKIP_BACKUP_BEFORE_MIGRATE: 'true'
+      SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fix/${{ matrix.fix }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git log -1 --format='tested commit %H %s'
+          git remote add up https://github.com/Silo-Server/silo-server.git && git fetch -q up main
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go mod download && make -s embed-stub
+      - run: DATABASE_URL="$SILO_TEST_DATABASE_URL" go run ./cmd/silo/ --migrate-only > /dev/null
+      - name: named tests with the fix
+        run: go test -count=1 -v -run '${{ matrix.tests }}' ${{ matrix.pkgs }} 2>&1 | grep -E '^(=== RUN|--- |\s+--- |ok|FAIL|PASS|\s+\S+_test.go)' ; exit ${PIPESTATUS[0]}
+      - name: whole packages with the fix
+        if: always()
+        run: go test -count=1 -timeout 40m ${{ matrix.pkgs }} 2>&1 | grep -E '^(--- FAIL|\s+--- FAIL|ok|FAIL|panic|\s+\S+_test.go)' ; exit ${PIPESTATUS[0]}
+      - name: named tests without the fix (failure expected)
+        if: always()
+        continue-on-error: true
+        run: |
+          base=$(git merge-base HEAD up/main)
+          git diff --name-only --diff-filter=M "$base" HEAD -- '*.go' ':!*_test.go' | xargs git checkout -q "$base" --
+          git status --short
+          go test -count=1 -run '${{ matrix.tests }}' ${{ matrix.pkgs }} 2>&1 | grep -vE 'level=|^time=' | tail -60
+  web:
+    name: web ${{ matrix.fix }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: [audiobook-progress-refetch, admin-stats-recount]
+    defaults: {run: {working-directory: web}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fix/${{ matrix.fix }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git log -1 --format='tested commit %H %s'; git remote add up https://github.com/Silo-Server/silo-server.git && git fetch -q up main
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with: {package_json_file: web/package.json}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: {node-version: 24, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run src/components src/hooks/queries
+      - run: pnpm exec tsc -b && pnpm exec eslint src/components src/hooks/queries
+        if: always()
+      - name: tests without the fix (failure expected)
+        if: always()
+        continue-on-error: true
+        run: |
+          base=$(git merge-base HEAD up/main)
+          git diff --name-only --relative --diff-filter=M "$base" HEAD -- src ':!*.test.*' | xargs git checkout -q "$base" --
+          git status --short
+          pnpm exec vitest run src/components/RealtimeEventsProvider.test.tsx
