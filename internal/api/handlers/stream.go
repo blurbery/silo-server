@@ -751,6 +751,7 @@ func (h *StreamHandler) SubtitleFonts(ctx context.Context, in SubtitleFontReques
 	// playing, and a running transcode can still have it open.
 	if err := preflightPlaybackFile(ctx, file, h.MissingMarker, h.EventsHub); err != nil {
 		if isPlaybackFileMissing(err) {
+			h.abortPlaybackSession(ctx, session)
 			return nil, apiError(http.StatusNotFound, "not_found", "Source media file is missing")
 		}
 		return nil, apiError(http.StatusInternalServerError, "internal_error", "Failed to access source media file")
@@ -822,9 +823,6 @@ func (h *StreamHandler) abortPlaybackSession(ctx context.Context, session *playb
 	// StopSession removed the only record of the session's transcode that a
 	// later stop or expiry would close it from. This runs after the end is
 	// recorded, because stopping a node can take seconds.
-	if h.TeardownSession != nil {
-		defer h.TeardownSession(ctx, session)
-	}
 	h.finalizeSessionAbort(ctx, session, true, "stream_abort")
 	// An earlier stop that won the row and never finished is finished as
 	// that stop by the playback handler, which has its writers.
