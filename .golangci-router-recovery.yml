@@ -1,7 +1,9 @@
 version: "2"
 
 run:
-  timeout: 15m
+  # Fork: a run without a saved analysis cache exceeds upstream's 15m, and the
+  # cache is only saved after a run passes.
+  timeout: 45m
   allow-serial-runners: true
   tests: false
   modules-download-mode: readonly
