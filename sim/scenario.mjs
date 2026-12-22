@@ -81,11 +81,24 @@ async function setup() {
     name: "Movies", type: "movies", paths: ["/mnt/media/MOVIES"], realtime_monitoring: false, trailer_kinds: [],
   });
   library = sql("SELECT id FROM media_folders LIMIT 1");
+  // The titles are made up, so only the built-in NFO provider reads them. The
+  // folder is empty until the chain is saved.
+  const chain = await api("GET", `/api/v2/libraries/${library}/providers`);
+  const levels = chain.levels.map((level) => ({
+    content_level: level.content_level,
+    entries: level.entries.filter((e) => e.local).map(({ local, provider_slug, ...entry }) => entry),
+  }));
+  await api("PUT", `/api/v2/libraries/${library}/providers`, { levels });
+  await sleep(5000);
+  fs.renameSync(path.join(process.env.SIM_BACKING, "READY"), path.join(process.env.SIM_BACKING, "MOVIES"));
+  await sleep(1000);
+  await api("POST", "/api/v2/scan", { library_id: library });
   for (let i = 0; ; i++) {
-    const [all, ready] = sql("SELECT count(*), count(*) FILTER (WHERE status = 'matched' AND coalesce(poster_path, '') <> '') FROM media_items").split("|").map(Number);
-    if (i % 10 === 0) log(`library: ${ready} of ${all} titles matched with a poster`);
+    const [all, ready] = sql("SELECT count(*), count(*) FILTER (WHERE status = 'matched' AND coalesce(poster_path, '') <> '' AND coalesce(tmdb_id, '') <> '') FROM media_items").split("|").map(Number);
+    if (i % 10 === 0) log(`library: ${ready} of ${all} titles matched with an ID and a poster`);
     if (ready === TITLES) break;
-    if (i > 400) throw new Error(`the library settled at ${ready} of ${TITLES} titles`);
+    if (i > 140) log(sql("SELECT row_to_json(t) FROM (SELECT content_id, title, status, tmdb_id, poster_path, refresh_failures FROM media_items LIMIT 3) t"));
+    if (i > 140) throw new Error(`the library settled at ${ready} of ${TITLES} titles`);
     await sleep(3000);
   }
   let position = 100;
@@ -143,7 +156,7 @@ async function calibrate() {
   for (const ms of [0, 100]) {
     listingDelay(ms);
     const job = await startRefresh();
-    times[ms] = (await waitRefresh(job)) - job.at;
+    times[ms] = (await waitRefresh(job, 240_000)) - job.at;
   }
   const perMs = (times[100] - times[0]) / 100;
   const chosen = Math.max(0, Math.round((REFRESH_SECONDS * 1000 - times[0]) / Math.max(perMs, 1)));

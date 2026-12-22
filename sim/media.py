@@ -21,7 +21,7 @@ def main(root, sample, art, posters):
         for first in FIRST:
             title = f"{first} {SECOND[g]}"
             name = f"{title} ({YEAR})"
-            d = os.path.join(root, "MOVIES", name)
+            d = os.path.join(root, "READY", name)
             os.makedirs(d, exist_ok=True)
             for src, dst in ((sample, name + ".mkv"), (f"{art}/poster{number % posters}.jpg", "poster.jpg"),
                              (f"{art}/fanart{number % posters}.jpg", "fanart.jpg")):
