@@ -43393,7 +43393,7 @@ export interface components {
       /** @description Empty, never null */
       creators: string[];
       /** @description Empty, never null. The creators (series), then directors, then writers, as people with photos. A person holding several of these jobs appears once for each. director and creators carry the same names as plain strings */
-      crew: components["schemas"]["RequestMediaCrewMember"][];
+      crew?: components["schemas"]["RequestMediaCrewMember"][];
       director?: string;
       /**
        * Format: date

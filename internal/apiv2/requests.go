@@ -111,7 +111,7 @@ type RequestMediaDetail struct {
 	Cast                []RequestMediaCastMember `json:"cast" doc:"Empty, never null. In display order, at most 24 people. A series lists its cast across every season, the people in the most episodes first, each with the character they played longest; when that cast is unavailable it lists the latest season's in billing order"`
 	Director            string                   `json:"director,omitempty"`
 	Creators            []string                 `json:"creators" doc:"Empty, never null"`
-	Crew                []RequestMediaCrewMember `json:"crew" doc:"Empty, never null. The creators (series), then directors, then writers, as people with photos. A person holding several of these jobs appears once for each. director and creators carry the same names as plain strings"`
+	Crew                []RequestMediaCrewMember `json:"crew" required:"false" doc:"Empty, never null. The creators (series), then directors, then writers, as people with photos. A person holding several of these jobs appears once for each. director and creators carry the same names as plain strings"`
 	Recommendations     []RequestMediaResult     `json:"recommendations" doc:"Empty, never null"`
 	Availability        string                   `json:"availability" doc:"missing or available in this server's catalog" example:"missing"`
 	LibraryContentID    string                   `json:"library_content_id,omitempty" doc:"The catalog item when the media is available"`

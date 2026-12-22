@@ -909,6 +909,11 @@ jobs:
       - name: Normalize tracked source mtimes
         run: python3 .ci-tools/scripts/ci/content_mtimes.py
 
+      # Fork: parpkg rejects any `go list` output, including the download
+      # notices of a cold module cache, which the fork often starts from.
+      - name: Download Go modules
+        run: go mod download
+
       - name: Run Go tests
         shell: bash
         env:
@@ -1502,7 +1507,7 @@ jobs:
         # Fork: manual runs on sync/ branches also validate the image.
         if: >-
           (github.event_name == 'push' && contains(fromJSON('["refs/heads/main","refs/heads/apiv2"]'), github.ref)) ||
-          (github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'sync/'))
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'sync/') && matrix.part != 'checks')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-dist-${{ github.sha }}
