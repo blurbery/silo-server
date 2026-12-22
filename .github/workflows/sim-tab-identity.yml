@@ -204,6 +204,7 @@ jobs:
         if: always()
         run: |
           cat "$SIM_OUT"/*.md | tee -a "$GITHUB_STEP_SUMMARY" || true
+          cp "$RUNNER_TEMP/silo.log" "$SIM_OUT/$SIM_REV-server.log" || true
           tail -n 20 "$RUNNER_TEMP/silo.log" || true
 
       - name: Upload results
