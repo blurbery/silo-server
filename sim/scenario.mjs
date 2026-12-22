@@ -406,18 +406,25 @@ async function mainPhase() {
     await note("tab 1 was reloaded");
   });
 
-  // Two admin tabs each start viewing as a user, then both end it. Both have
-  // the dialog open before either confirms it.
+  // Both admin tabs view as a user. In between, tab 1 picks the administrator's
+  // profile again from the menu: before the fix that is what gets its admin
+  // pages working again after tab 2 started viewing. No page is reloaded.
   await run("view-as-twice", BOTH, async ({ one, two, note, shot }) => {
     await signIn(one, "admin");
     await open(one, `/admin/users/${userId("carol")}`);
     await open(two, `/admin/users/${userId("sam")}`);
-    await openViewAs(one);
-    await openViewAs(two);
     await viewAs(two, "sam");
-    await note("both tabs opened the View as user dialog, and tab 2 confirmed it for Sam");
+    await note("tab 2 started viewing as Sam");
+    await follow(one, "/");
+    await profileMenu(one);
+    await press(one.getByRole("menuitem", { name: "Switch Profile" }));
+    await pick(one, "Admin");
+    await follow(one, "/admin");
+    await follow(one, "/admin/users");
+    await follow(one, `/admin/users/${userId("carol")}`);
+    await note("tab 1 picked the Admin profile again and opened Carol's account");
     await viewAs(one, "carol");
-    await note("tab 1 confirmed its dialog for Carol");
+    await note("tab 1 started viewing as Carol");
     await endViewing(one);
     await note("tab 1 pressed End session");
     await one.reload({ waitUntil: "networkidle" });
@@ -428,7 +435,9 @@ async function mainPhase() {
     await two.reload({ waitUntil: "networkidle" });
     await one.reload({ waitUntil: "networkidle" });
     await settle(two);
-    await shot(2, "2-tab2-after-end-and-reload");
+    await settle(one);
+    await shot(1, "2-tab1-after-both-ended");
+    await shot(2, "3-tab2-after-both-ended");
     await note("tab 2 pressed End session and both tabs were reloaded");
   });
 
@@ -476,6 +485,21 @@ async function mainPhase() {
     await note("pressed End session and reloaded");
     void context;
   });
+}
+
+/** Follows a link of the page, or of its phone menu, without loading the page again. */
+async function follow(page, href) {
+  const link = page.locator(`a[href="${href}"]`);
+  if (!(await visible(link))) {
+    for (const name of ["Open menu", "Open admin navigation"]) {
+      const menu = page.getByRole("button", { name });
+      if (await visible(menu)) await press(menu);
+    }
+    await sleep(700);
+  }
+  await link.first().waitFor({ state: "attached", timeout: 10000 });
+  await press(link);
+  await sleep(2500);
 }
 
 const refreshes = (page, since) => page.sent.filter((r) => r.path === "/auth/refresh" && r.at >= since).map((r) => r.status);
