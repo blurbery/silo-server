@@ -1,0 +1,279 @@
+# Browser tabs that share one browser profile's sign-in. Builds the server and
+# web app before and after the fix, drives two tabs of one headless browser
+# profile against a real server, and records who each tab shows, who its
+# requests run as and where a favourite lands. The second job runs the web checks.
+name: sim tab identity
+
+on:
+  push:
+    branches:
+      - 'sim/tab-identity'
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: Run the web checks too
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-tab-identity
+  cancel-in-progress: true
+
+env:
+  FIX_REF: fix/tab-profile-identity
+  UPSTREAM: https://github.com/Silo-Server/silo-server.git
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      SIM_BASE: http://127.0.0.1:8080
+      SIM_DSN: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+    steps:
+      - name: Set the paths
+        run: |
+          {
+            echo "SIM_MEDIA=$RUNNER_TEMP/media"
+            echo "SIM_OUT=$RUNNER_TEMP/sim-out"
+            echo "SIM_STATE=$RUNNER_TEMP/state.json"
+          } >> "$GITHUB_ENV"
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client ffmpeg
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          ref: ${{ env.FIX_REF }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          git fetch -q "$UPSTREAM" main
+          if [ "$SIM_REV" = before ]; then git checkout --quiet --detach "$(git merge-base HEAD FETCH_HEAD)"; fi
+          echo "short=$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Make the media
+        run: |
+          mkdir -p "$SIM_MEDIA/ART" "$SIM_MEDIA/MOVIES" "$SIM_OUT"
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:d=2 -c:v libx264 -pix_fmt yuv420p "$SIM_MEDIA/ART/sample.mkv"
+          n=0
+          for pair in 1b3a4b:d98c5f 3b1f4a:e0a36b 14452f:c9d48a 4a1f1f:e8b27d; do
+            a=0x${pair%:*}; b=0x${pair#*:}
+            ffmpeg -loglevel error -f lavfi -i "gradients=s=400x600:c0=$a:c1=$b:x0=0:y0=0:x1=400:y1=600" -frames:v 1 "$SIM_MEDIA/ART/poster$n.jpg"
+            ffmpeg -loglevel error -f lavfi -i "gradients=s=1280x720:c0=$a:c1=$b:x0=0:y0=0:x1=1280:y1=720" -frames:v 1 "$SIM_MEDIA/ART/fanart$n.jpg"
+            n=$((n+1))
+          done
+
+      - name: Write the server's start script
+        run: |
+          mkdir -p "$RUNNER_TEMP/silo-run" "$RUNNER_TEMP/silo-data"/{plugins,artwork,transcode,downloads}
+          chmod 700 "$RUNNER_TEMP/silo-data/plugins"
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          # Throwaway master key for this run only.
+          openssl rand -base64 48 > "$RUNNER_TEMP/key"
+          cat > "$RUNNER_TEMP/start-silo.sh" <<'EOF'
+          SECRET_KEY="$(cat "$RUNNER_TEMP/key")"
+          export SECRET_KEY DATABASE_URL="$SIM_DSN" REDIS_URL='redis://127.0.0.1:6379'
+          export MODE=integrated PORT=8080 JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0 SILO_BACKUP_ENABLED=false SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$RUNNER_TEMP/silo-data/plugins" SILO_ARTWORK_PATH="$RUNNER_TEMP/silo-data/artwork"
+          export SILO_TRANSCODE_DIR="$RUNNER_TEMP/silo-data/transcode" SILO_DOWNLOAD_ARTIFACT_DIR="$RUNNER_TEMP/silo-data/downloads"
+          cd "$RUNNER_TEMP/silo-run"
+          nohup "$RUNNER_TEMP/silo" >> "$RUNNER_TEMP/silo.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/silo.pid"
+          EOF
+          bash "$RUNNER_TEMP/start-silo.sh"
+
+      - name: Install Playwright
+        working-directory: harness/sim
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+
+      - name: Drive the tabs
+        working-directory: harness/sim
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+          SIM_PHASE: main
+        run: node scenario.mjs
+
+      # The access token lives 8 hours by default. The second pass sets the
+      # server's own setting to 15 seconds to watch tabs refresh.
+      - name: Restart with a short access token
+        if: ${{ !cancelled() }}
+        run: |
+          psql "$SIM_DSN" -c "INSERT INTO server_settings (key, value) VALUES ('auth.access_token_expiry', '15s') ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+          kill "$(cat "$RUNNER_TEMP/silo.pid")"
+          tail --pid="$(cat "$RUNNER_TEMP/silo.pid")" -f /dev/null
+          bash "$RUNNER_TEMP/start-silo.sh"
+
+      - name: Drive the tabs past the token's end
+        if: ${{ !cancelled() }}
+        working-directory: harness/sim
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+          SIM_PHASE: short
+        run: node scenario.mjs
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          cat "$SIM_OUT"/*.md | tee -a "$GITHUB_STEP_SUMMARY" || true
+          tail -n 20 "$RUNNER_TEMP/silo.log" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-tab-identity-${{ matrix.rev }}
+          path: ${{ env.SIM_OUT }}/
+          retention-days: 14
+
+  checks:
+    name: web checks
+    if: github.event_name == 'workflow_dispatch' && inputs.checks || contains(github.event.head_commit.message, '[checks]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TESTS: src/api/client.test.ts src/hooks/AuthProvider.sessionRestore.test.tsx src/hooks/AuthProvider.profileLaunch.test.tsx src/pages/OAuthComplete.test.tsx
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FIX_REF }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Fetch upstream main
+        run: |
+          git remote add up "$UPSTREAM"
+          git fetch -q up main
+          git log -1 --format='%h %s'
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: The changed tests without the fix (must fail)
+        if: ${{ !cancelled() }}
+        run: |
+          # Main's source, with inert stand-ins for the two exports the tests
+          # import, so each test fails on behaviour and not on a missing import.
+          base=$(git merge-base HEAD up/main)
+          git diff --name-only --diff-filter=M "$base" HEAD -- web/src | grep -v '\.test\.' | xargs git checkout -q "$base" --
+          echo 'export function rereadProfileChoice(): void {}' >> web/src/utils/storage.ts
+          echo 'export function onSessionReplaced(_listener: (() => void) | null): void {}' >> web/src/api/client.ts
+          status=0
+          # shellcheck disable=SC2086
+          (cd web && pnpm exec vitest run $TESTS) || status=$?
+          git checkout -q HEAD -- web
+          if [ "$status" = 0 ]; then echo "::error::the tests pass without the fix"; exit 1; fi
+      - name: The changed tests with the fix
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: pnpm exec vitest run $TESTS
+      - name: Lint, format, build and bundle budget
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: |
+          pnpm run lint
+          pnpm run format:check
+          pnpm run build
+          pnpm run budget:check
+      - name: Repository gates
+        if: ${{ !cancelled() }}
+        run: make verify-size-ratchet BASE_REF=up/main && make verify-local-paths verify-case-collisions verify-bidi
+      - name: All web tests
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: pnpm exec vitest run
