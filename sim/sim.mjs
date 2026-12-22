@@ -146,6 +146,7 @@ async function pressPlay(page, view, name) {
   await playButton(page).click({ timeout: 15000 });
   for (let i = 0; i < 40 && page.starts.length === 0; i++) await sleep(500);
   await page.waitForTimeout(6000);
+  if (page.starts.length === 0) throw new Error("Play was pressed but no start was sent");
   const video = await page.evaluate(() => { const v = document.querySelector("video"); return v ? { seconds: Math.round(v.currentTime), height: v.videoHeight } : null; }).catch(() => null);
   if (name) await shot(page, view, name);
   const text = (await page.locator("body").innerText().catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 12);
@@ -156,6 +157,7 @@ async function play(view, title, name) {
   try { return await pressPlay(page, view, name); }
   catch (e) {
     if (name) await shot(page, view, name);
+    errors.push(`${title} ${view}: ${e.message.split("\n")[0]}`);
     return { starts: page.starts, no_play: e.message.split("\n")[0], button_disabled: await playButton(page).isDisabled().catch(() => null) };
   } finally { await page.close(); }
 }
@@ -229,7 +231,14 @@ try {
     await shot(page, v, "9-title-page-after-drive-returns");
     await page.close();
   }
-  for (const t of ["Harbor Lights", "Cedar Lane", "Paper Mountain", "Linked River", "Winter Signal", "Quiet Orchard"]) record(`round 1: drives back, no scan: Play ${t}`, await play("desktop", t, t === "Harbor Lights" ? "10-play-after-drive-returns" : ""));
+  for (const t of ["Harbor Lights", "Paper Mountain", "Quiet Orchard"]) record(`round 1: drives back, no scan: Play ${t}`, await play("desktop", t, t === "Harbor Lights" ? "10-play-after-drive-returns" : ""));
+
+  // Not played here: a saved position would add a resume prompt to round 2.
+  for (const t of ["Linked River", "Winter Signal"]) {
+    const page = await openItem("desktop", t);
+    record(`round 1: drives back, no scan: ${t} title page, desktop`, { play_button_enabled: await playButton(page).isEnabled().catch(() => "no button") });
+    await page.close();
+  }
 
   record("recovery scan", { scans: await scanAll(), ...(await state()) });
 
@@ -243,6 +252,7 @@ try {
   await sleep(2000);
   record("round 2: drives back, no scan yet", await state());
   await libraryShot("13-library-after-drive-returns");
+  for (const t of ["Cedar Lane", "Linked River", "Winter Signal"]) record(`round 2: drives back, no scan: Play ${t}`, await play("desktop", t, ""));
   record("round 2: scan with the drives back", { scans: await scanAll(), ...(await state()) });
 } catch (e) {
   errors.push(e.stack ?? String(e));
