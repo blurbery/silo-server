@@ -35,7 +35,7 @@ const (
 // rather than at the URL's read timeout. The caller closes that client with
 // the returned function.
 func newStreamRevocation(ctx context.Context, cfg config.RedisConfig) (deny *playback.StreamDeny, streams *playback.OpenStreams, closeRedis func()) {
-	client, err := cache.NewDeadlineRedisClientForRole(cfg, "api")
+	client, err := cache.NewRedisClientForRole(cfg, "api")
 	if err != nil {
 		slog.WarnContext(ctx, "redis client init failed; a stopped session's stream tokens stay valid until they expire", "component", "playback", "error", err)
 	}

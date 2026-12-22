@@ -138,7 +138,7 @@ func (d *StreamDeny) Deny(ctx context.Context, sessionID string) {
 	written := make(chan struct{})
 	go func() {
 		defer close(written)
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), streamDenyWriteTimeout)
+		writeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		if err := d.client.Set(writeCtx, StreamDenyKey(sessionID), streamDenyValue, MaxTokenTTL).Err(); err != nil && d.shouldWarn() {
 			d.logger().WarnContext(ctx, "stream deny marker write failed; session may keep serving until its tokens expire",
