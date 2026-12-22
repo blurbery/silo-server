@@ -63,6 +63,8 @@ type Client struct {
 	discoverPageCache    *cache.TTLCache[*MediaPage]
 	externalIDCache      *cache.TTLCache[*ExternalIDs]
 	findCache            *cache.TTLCache[*[]MediaResult]
+	seriesCastCache      *cache.TTLCache[*[]MediaCastMember]
+	seriesCrewCache      *cache.TTLCache[*[]MediaCrewMember] // fork carry
 	certificationCache   *cache.TTLCache[string]
 	mediaDetailCache     *cache.TTLCache[*MediaDetail]
 	cacheGroup           singleflight.Group
@@ -103,6 +105,8 @@ func NewClientWithLimiter(apiKey string, limiter Limiter) *Client {
 		discoverPageCache:    cache.NewTTLCache[*MediaPage](),
 		externalIDCache:      cache.NewTTLCache[*ExternalIDs](),
 		findCache:            cache.NewTTLCache[*[]MediaResult](),
+		seriesCastCache:      cache.NewTTLCache[*[]MediaCastMember](),
+		seriesCrewCache:      cache.NewTTLCache[*[]MediaCrewMember](),
 		certificationCache:   cache.NewTTLCache[string](),
 		mediaDetailCache:     cache.NewTTLCache[*MediaDetail](),
 		responseCacheTTL:     defaultResponseCacheTTL,
@@ -131,6 +135,12 @@ func (c *Client) Close() {
 	if c.findCache != nil {
 		c.findCache.Close()
 	}
+	if c.seriesCastCache != nil {
+		c.seriesCastCache.Close()
+	}
+	if c.seriesCrewCache != nil {
+		c.seriesCrewCache.Close()
+	}
 	if c.certificationCache != nil {
 		c.certificationCache.Close()
 	}
@@ -149,6 +159,7 @@ func (c *Client) doGet(ctx context.Context, path string, dest any) error {
 // maxAggregateCreditsBody is larger than maxResponseBody because a
 // long-running series credits thousands of people across its run.
 const maxAggregateCreditsBody = 16 << 20
+const seriesCastTimeout = 5 * time.Second
 
 // doGetLimited is doGet with its own cap on the response body.
 func (c *Client) doGetLimited(ctx context.Context, path string, dest any, maxBody int64) error {
@@ -1070,10 +1081,9 @@ func (c *Client) WatchProviders(ctx context.Context, mediaType, region string) (
 // IDs, recommendations, and the appropriate certification feed, returning a
 // normalized MediaDetail. mediaType accepts Silo-facing "movie" or "series".
 //
-// A movie's cast is sorted by TMDB billing order. A series' cast comes from
-// its aggregate credits, which cover every season, and is sorted by episode
-// count; TMDB's plain series credits list only the latest season. Both are
-// capped at 24 entries to keep the payload bounded.
+// Cast is sorted by TMDB billing order and capped at 24 entries to keep the
+// payload bounded. A series' cast here is only its latest season's; see
+// GetSeriesCast for the whole run.
 //
 // A detail is cached for mediaDetailCacheTTL, and concurrent callers for one
 // title share a fetch. Each caller gets its own copy.
@@ -1098,18 +1108,6 @@ func (c *Client) GetMediaDetail(ctx context.Context, mediaType string, id int) (
 			path := fmt.Sprintf("/tv/%d?append_to_response=credits,external_ids,recommendations,content_ratings,keywords", id)
 			var resp tvDetailResponse
 			if err := c.doGet(fetchCtx, path, &resp); err != nil {
-				return nil, err
-			}
-			// The whole-run credits are read on their own. Appended to the
-			// request above they would count against its size cap, and a
-			// long-running series would fail the whole detail. Read apart,
-			// a failure only costs the cast and crew, which fall back to
-			// credits.
-			var aggregate aggregateCreditsResponse
-			err := c.doGetLimited(fetchCtx, fmt.Sprintf("/tv/%d/aggregate_credits", id), &aggregate, maxAggregateCreditsBody)
-			if err == nil {
-				resp.AggregateCredits = &aggregate
-			} else if fetchCtx.Err() != nil {
 				return nil, err
 			}
 			return normalizeTVDetail(&resp), nil
@@ -1299,27 +1297,18 @@ func normalizeTVDetail(resp *tvDetailResponse) *MediaDetail {
 		detail.IMDbID = resp.ExternalIDs.IMDbID
 		detail.TVDBID = resp.ExternalIDs.TVDBID
 	}
-	var crew []MediaCrewMember
-	if resp.AggregateCredits != nil {
-		detail.Cast = normalizeAggregateCast(resp.AggregateCredits.Cast)
-		crew = normalizeAggregateCrew(resp.AggregateCredits.Crew)
-	}
-	// A response without aggregate credits still shows the latest season's.
 	if resp.Credits != nil {
-		if len(detail.Cast) == 0 {
-			detail.Cast = normalizeCast(resp.Credits.Cast)
-		}
-		if len(crew) == 0 {
-			crew = normalizeCrew(resp.Credits.Crew)
-		}
+		detail.Cast = normalizeCast(resp.Credits.Cast)
+	}
+	detail.Crew = creatorCrew(resp.CreatedBy)
+	if resp.Credits != nil {
+		detail.Crew = append(detail.Crew, normalizeCrew(resp.Credits.Crew)...)
 	}
 	for _, person := range resp.CreatedBy {
 		if name := strings.TrimSpace(person.Name); name != "" {
 			detail.Creators = append(detail.Creators, name)
-			detail.Crew = append(detail.Crew, MediaCrewMember{Name: name, Job: crewJobCreator, ProfilePath: person.ProfilePath})
 		}
 	}
-	detail.Crew = append(detail.Crew, crew...)
 	if resp.Recommendations != nil {
 		detail.Recommendations = make([]MediaResult, 0, len(resp.Recommendations.Results))
 		for _, item := range resp.Recommendations.Results {
@@ -1395,17 +1384,77 @@ func normalizeCast(cast []castEntry) []MediaCastMember {
 	return out
 }
 
-const (
-	maxCast = 24
-	// maxCrewPerGroup caps the directors and the writers separately, so a
-	// long-running series' directors don't push its writers out.
-	maxCrewPerGroup = 8
+const maxCast = 24
 
-	crewJobCreator  = "Creator"
-	crewJobDirector = "Director"
-)
+// GetSeriesCast returns a series' cast across its whole run, from TMDB's
+// aggregate credits. GetMediaDetail's cast comes from the plain credits,
+// which for a series list only the latest season and so leave a long-running
+// series with no cast.
+//
+// It is a request of its own, not an append_to_response entry on the detail:
+// a long run's credits are far larger than the cap on other responses, and
+// most readers of a detail never show its cast.
+//
+// The cast is cached like other TMDB responses, and concurrent callers for
+// one series share a fetch. Each caller gets its own copy.
+func (c *Client) GetSeriesCast(ctx context.Context, id int) ([]MediaCastMember, error) {
+	if id <= 0 {
+		return nil, fmt.Errorf("tmdb: media id must be > 0 (got %d)", id)
+	}
+	cacheKey := "series_cast:" + strconv.Itoa(id)
+	if c.seriesCastCache != nil {
+		if cached, ok := c.seriesCastCache.Get(cacheKey); ok {
+			return slices.Clone(*cached), nil
+		}
+	}
+	// The page can use plain credits. Don't spend the rest of a short
+	// request deadline waiting on an optional fetch.
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= seriesCastTimeout {
+		return nil, nil
+	}
+	value, err := c.sharedFetch(ctx, cacheKey, func(ctx context.Context) (any, error) {
+		if c.seriesCastCache != nil {
+			if cached, ok := c.seriesCastCache.Get(cacheKey); ok {
+				return cached, nil
+			}
+		}
+		// Bound the shared lookup so a late joiner cannot prolong a stalled fetch.
+		fetchCtx, cancel := context.WithTimeout(ctx, seriesCastTimeout)
+		defer cancel()
+		var resp aggregateCreditsResponse
+		if err := c.doGetLimited(fetchCtx, fmt.Sprintf("/tv/%d/aggregate_credits", id), &resp, maxAggregateCreditsBody); err != nil {
+			// A download polls every 30 seconds. Let it use plain credits
+			// for a minute after a failure, unless all callers left. The
+			// last caller cancels ctx under flightsMu, so checking it under
+			// the same lock keeps a retired flight from caching its failure
+			// over the next caller's lookup.
+			if c.seriesCastCache != nil && c.responseCacheTTL > 0 {
+				c.flightsMu.Lock()
+				if ctx.Err() == nil {
+					c.seriesCastCache.Set(cacheKey, &[]MediaCastMember{}, min(time.Minute, c.responseCacheTTL))
+				}
+				c.flightsMu.Unlock()
+			}
+			return nil, err
+		}
+		c.storeSeriesCrew(id, resp.Crew) // fork carry
+		cast := normalizeAggregateCast(resp.Cast)
+		if c.seriesCastCache != nil && c.responseCacheTTL > 0 {
+			c.seriesCastCache.Set(cacheKey, &cast, c.responseCacheTTL)
+		}
+		return &cast, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	cast, ok := value.(*[]MediaCastMember)
+	if !ok {
+		return nil, errors.New("tmdb: invalid cached series cast response")
+	}
+	return slices.Clone(*cast), nil
+}
 
-// normalizeAggregateCast turns a series' whole-run cast into the detail's
+// normalizeAggregateCast turns a series' whole-run cast into a detail's
 // cast: the people in the most episodes first, each with the character they
 // played longest. Episode count rather than billing order, because an
 // aggregate entry's order comes from single seasons, so a one-season guest
@@ -1415,12 +1464,10 @@ const (
 // Order in the result is the position in this list, so a client that sorts
 // by it keeps the sequence.
 func normalizeAggregateCast(cast []aggregateCastEntry) []MediaCastMember {
-	sorted := make([]aggregateCastEntry, 0, len(cast))
-	for _, member := range cast {
-		if strings.TrimSpace(member.Name) != "" {
-			sorted = append(sorted, member)
-		}
-	}
+	// The decoded response belongs to this fetch.
+	sorted := slices.DeleteFunc(cast, func(member aggregateCastEntry) bool {
+		return strings.TrimSpace(member.Name) == ""
+	})
 	sort.SliceStable(sorted, func(i, j int) bool {
 		if sorted[i].TotalEpisodeCount != sorted[j].TotalEpisodeCount {
 			return sorted[i].TotalEpisodeCount > sorted[j].TotalEpisodeCount
@@ -1448,102 +1495,6 @@ func normalizeAggregateCast(cast []aggregateCastEntry) []MediaCastMember {
 		})
 	}
 	return out
-}
-
-// isWritingJob reports whether a TMDB job credits someone with writing the
-// title itself. The Writing department also holds source credits such as
-// "Novel" and "Characters", which are left out.
-func isWritingJob(job string) bool {
-	switch strings.ToLower(strings.TrimSpace(job)) {
-	case "writer", "screenplay", "story", "teleplay":
-		return true
-	}
-	return false
-}
-
-// normalizeCrew lists a title's directors, then its writers, in TMDB's
-// order, each group capped at maxCrewPerGroup. A person appears once per
-// group, under the first matching job.
-func normalizeCrew(crew []crewEntry) []MediaCrewMember {
-	var directors, writers []MediaCrewMember
-	seenDirector, seenWriter := map[string]bool{}, map[string]bool{}
-	for _, member := range crew {
-		name := strings.TrimSpace(member.Name)
-		if name == "" {
-			continue
-		}
-		key := crewKey(member.ID, name)
-		entry := MediaCrewMember{Name: name, Job: strings.TrimSpace(member.Job), ProfilePath: member.ProfilePath}
-		switch {
-		case strings.EqualFold(entry.Job, crewJobDirector):
-			if !seenDirector[key] && len(directors) < maxCrewPerGroup {
-				seenDirector[key] = true
-				directors = append(directors, entry)
-			}
-		case isWritingJob(entry.Job):
-			if !seenWriter[key] && len(writers) < maxCrewPerGroup {
-				seenWriter[key] = true
-				writers = append(writers, entry)
-			}
-		}
-	}
-	return append(directors, writers...)
-}
-
-// normalizeAggregateCrew lists a series' directors, then its writers, each
-// group by episode count and capped at maxCrewPerGroup. A writer's job is the
-// writing job they hold for the most episodes.
-func normalizeAggregateCrew(crew []aggregateCrewEntry) []MediaCrewMember {
-	type credited struct {
-		member   MediaCrewMember
-		episodes int
-	}
-	var directors, writers []credited
-	for _, member := range crew {
-		name := strings.TrimSpace(member.Name)
-		if name == "" {
-			continue
-		}
-		directed, written, writingJob, writingJobEpisodes := 0, 0, "", -1
-		for _, job := range member.Jobs {
-			title := strings.TrimSpace(job.Job)
-			switch {
-			case strings.EqualFold(title, crewJobDirector):
-				directed += max(job.EpisodeCount, 1)
-			case isWritingJob(title):
-				written += max(job.EpisodeCount, 1)
-				if job.EpisodeCount > writingJobEpisodes {
-					writingJob, writingJobEpisodes = title, job.EpisodeCount
-				}
-			}
-		}
-		if directed > 0 {
-			directors = append(directors, credited{MediaCrewMember{Name: name, Job: crewJobDirector, ProfilePath: member.ProfilePath}, directed})
-		}
-		if written > 0 {
-			writers = append(writers, credited{MediaCrewMember{Name: name, Job: writingJob, ProfilePath: member.ProfilePath}, written})
-		}
-	}
-	var out []MediaCrewMember
-	for _, group := range [][]credited{directors, writers} {
-		sort.SliceStable(group, func(i, j int) bool { return group[i].episodes > group[j].episodes })
-		if len(group) > maxCrewPerGroup {
-			group = group[:maxCrewPerGroup]
-		}
-		for _, c := range group {
-			out = append(out, c.member)
-		}
-	}
-	return out
-}
-
-// crewKey identifies a person within one credits list: by TMDB id, or by
-// name when the entry carries none.
-func crewKey(id int, name string) string {
-	if id > 0 {
-		return strconv.Itoa(id)
-	}
-	return "name:" + name
 }
 
 func pickDirector(crew []crewEntry) string {

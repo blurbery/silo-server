@@ -41,5 +41,3 @@ jobs:
     # Fork: run this repository's copy so the fork-only checks below apply and
     # upstream workflow changes arrive through syncs, not on their own.
     uses: ./.github/workflows/trusted-linux-ci.yml
-    with:
-      self_hosted: false

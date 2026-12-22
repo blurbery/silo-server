@@ -280,8 +280,9 @@ type MediaDetail struct {
 	Creators        []string
 	Recommendations []MediaResult
 	// Crew lists the creators (series), directors and writers as people, so
-	// a client can show their photos. Director and Creators stay the plain
-	// names older clients read.
+	// a client can show their photos (fork carry: fork_crew.go). Director and
+	// Creators stay the plain names older clients read. A series' directors
+	// and writers here are its latest season's; see GetSeriesCrew.
 	Crew []MediaCrewMember
 }
 
@@ -292,14 +293,6 @@ type MediaCastMember struct {
 	Character   string
 	ProfilePath string
 	Order       int
-}
-
-// MediaCrewMember is one creator, director or writer of a title. Job is
-// TMDB's English job name, or "Creator" for a series creator.
-type MediaCrewMember struct {
-	Name        string
-	Job         string
-	ProfilePath string
 }
 
 // genreEntry / companyEntry / networkEntry / personEntry mirror small object
@@ -349,20 +342,12 @@ type castEntry struct {
 	Order       int    `json:"order"`
 }
 
-type crewEntry struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
-	Job         string `json:"job"`
-	Department  string `json:"department"`
-	ProfilePath string `json:"profile_path"`
-}
-
-// aggregateCreditsResponse is a series' credits across every season
-// (/tv/{id}/aggregate_credits). A person appears once, with each role or job
-// they were credited for and how many episodes it covered.
+// aggregateCreditsResponse is a series' cast across every season
+// (/tv/{id}/aggregate_credits). A person appears once, with each role they
+// were credited for and how many episodes it covered.
 type aggregateCreditsResponse struct {
 	Cast []aggregateCastEntry `json:"cast"`
-	Crew []aggregateCrewEntry `json:"crew"`
+	Crew []aggregateCrewEntry `json:"crew"` // fork carry
 }
 
 type aggregateCastEntry struct {
@@ -377,19 +362,19 @@ type aggregateCastEntry struct {
 	} `json:"roles"`
 }
 
-type aggregateCrewEntry struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
+type crewEntry struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	Job        string `json:"job"`
+	Department string `json:"department"`
+	// ProfilePath is a fork carry.
 	ProfilePath string `json:"profile_path"`
-	Jobs        []struct {
-		Job          string `json:"job"`
-		EpisodeCount int    `json:"episode_count"`
-	} `json:"jobs"`
 }
 
 type personEntry struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	// ProfilePath is a fork carry.
 	ProfilePath string `json:"profile_path"`
 }
 
@@ -478,20 +463,17 @@ type tvDetailResponse struct {
 		Keywords []idEntry `json:"keywords"` // movies
 		Results  []idEntry `json:"results"`  // tv
 	} `json:"keywords"`
-	Genres        []genreEntry     `json:"genres"`
-	OriginCountry []string         `json:"origin_country"`
-	VoteAverage   float64          `json:"vote_average"`
-	VoteCount     int              `json:"vote_count"`
-	Status        string           `json:"status"`
-	Homepage      string           `json:"homepage"`
-	Networks      []networkEntry   `json:"networks"`
-	Seasons       []seasonEntry    `json:"seasons"`
-	CreatedBy     []personEntry    `json:"created_by"`
-	Credits       *creditsResponse `json:"credits"`
-	// AggregateCredits is filled from /tv/{id}/aggregate_credits, not from
-	// this response.
-	AggregateCredits *aggregateCreditsResponse  `json:"-"`
-	ExternalIDs      *ExternalIDs               `json:"external_ids"`
-	Recommendations  *recommendationsTVResponse `json:"recommendations"`
-	ContentRatings   *contentRatingsResponse    `json:"content_ratings"`
+	Genres          []genreEntry               `json:"genres"`
+	OriginCountry   []string                   `json:"origin_country"`
+	VoteAverage     float64                    `json:"vote_average"`
+	VoteCount       int                        `json:"vote_count"`
+	Status          string                     `json:"status"`
+	Homepage        string                     `json:"homepage"`
+	Networks        []networkEntry             `json:"networks"`
+	Seasons         []seasonEntry              `json:"seasons"`
+	CreatedBy       []personEntry              `json:"created_by"`
+	Credits         *creditsResponse           `json:"credits"`
+	ExternalIDs     *ExternalIDs               `json:"external_ids"`
+	Recommendations *recommendationsTVResponse `json:"recommendations"`
+	ContentRatings  *contentRatingsResponse    `json:"content_ratings"`
 }

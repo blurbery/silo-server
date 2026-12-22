@@ -218,6 +218,10 @@ func (s *postgresCatalogCapableStore) SeriesEpisodeWatchCounts(_ context.Context
 
 var _ userstore.SeriesEpisodeRollupStore = (*postgresCatalogCapableStore)(nil)
 
+func (s *postgresCatalogCapableStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {
+	return map[string]int{}, nil
+}
+
 func (s *postgresCatalogCapableStore) SeriesSeasonWatchCounts(context.Context, string, string) (map[int]userstore.SeriesWatchCounts, error) {
 	s.seriesSeasonCalled = true
 	return map[int]userstore.SeriesWatchCounts{1: {TotalEpisodes: 2, WatchedCount: 1}}, nil

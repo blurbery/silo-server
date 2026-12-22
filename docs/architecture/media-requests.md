@@ -653,10 +653,23 @@ is empty or nearly so for a long-running series. The people in the most
 episodes come first, with billing order breaking ties, and each carries the
 character they played for the most episodes. Episode count is used because an
 aggregate entry's billing order comes from single seasons, so a guest billed
-first in one season would outrank a regular of many years. `order` is the
+first in one season would outrank a regular of many years. The cost is that a
+lead who misses episodes ranks below a regular who misses none. `order` is the
 position in the list, so a client that sorts by it keeps the sequence. A
-series whose aggregate credits are missing or empty falls back to the plain
-credits.
+series whose aggregate credits are empty falls back to the plain credits.
+
+Aggregate credits are a TMDB request of their own
+(`/tv/{id}/aggregate_credits`), made only by the title detail and cached like
+other TMDB responses. They are not appended to the detail request: a series
+with thousands of credits would push that response past the client's 1 MB cap
+and fail the whole detail, and the other readers of a TMDB detail (request
+creation, routing facts, watchlist titles, the admin route preview) never show
+a cast. Silo finishes checking recommendations first. When the request has
+five seconds or less left, Silo uses cached cast or plain credits. The
+aggregate request has a 16 MiB cap and times out after five seconds.
+If it fails or times out, the server uses plain credits for a minute so
+download polls avoid repeating the failed lookup. If all callers cancel, the
+next caller can try again immediately.
 
 `crew` lists the creators (series only), then the directors, then the writers,
 each with `name`, `job` and `profile_path`. `job` is TMDB's English job name
@@ -665,16 +678,9 @@ each with `name`, `job` and `profile_path`. `job` is TMDB's English job name
 are capped at eight each; a series orders each group by episode count and
 names a writer by the writing job they hold for the most episodes. Someone who
 both directs and writes appears once in each group. `director` and `creators`
-remain the plain names.
-
-Aggregate credits are a second TMDB request (`/tv/{id}/aggregate_credits`),
-made when a series' detail is fetched and kept with it in the two-minute
-detail cache. They are not appended to the detail request, because a series
-with thousands of credits would push that response past the client's 1 MB cap
-and fail the whole detail. The second request has its own 16 MB cap, and when
-it fails the cast and crew fall back to the plain credits. Every reader of a
-series' TMDB detail pays for the second request; only the title detail uses
-its result.
+remain the plain names. A series' directors and writers come from the same
+aggregate credits response as its cast, with the same fallback to the plain
+credits, so they cost no further TMDB request.
 
 ## Re-requesting a failed title
 

@@ -339,7 +339,7 @@ func TestQueuedPlaybackStartSideEffectsAreDroppedOnStop(t *testing.T) {
 
 	for i := range playbackStartSideEffectsWorkersV3 {
 		sessionID := fmt.Sprintf("running-%d", i)
-		handler.enqueuePlaybackStartSideEffectsV3(context.Background(), &playback.Session{ID: sessionID}, file, nil, 1, "profile-1", nil)
+		handler.enqueuePlaybackStartSideEffectsV3(context.Background(), &playback.Session{ID: sessionID}, file, nil, 1, "profile-1", nil, false)
 	}
 	for range playbackStartSideEffectsWorkersV3 {
 		select {
@@ -350,7 +350,7 @@ func TestQueuedPlaybackStartSideEffectsAreDroppedOnStop(t *testing.T) {
 	}
 
 	queuedSessionID := "queued-stop"
-	handler.enqueuePlaybackStartSideEffectsV3(context.Background(), &playback.Session{ID: queuedSessionID}, file, nil, 1, "profile-1", nil)
+	handler.enqueuePlaybackStartSideEffectsV3(context.Background(), &playback.Session{ID: queuedSessionID}, file, nil, 1, "profile-1", nil, false)
 	handler.cancelPlaybackStartSideEffectsV3(context.Background(), queuedSessionID)
 	close(scrobbler.release)
 	handler.waitForPlaybackStartSideEffectsV3(context.Background(), queuedSessionID)
@@ -1258,6 +1258,7 @@ func TestPrepareRemoteTransportV3RefusesUnattestedMPEGTSCopy(t *testing.T) {
 						SessionID: startRequest.SessionID, Status: "started",
 						CopyFMP4RecipeVersion: startRequest.CopyFMP4RecipeVersion,
 						CopyVideoMPEGTS:       attests && startRequest.CopyVideoMPEGTS,
+						KeyframePlaylist:      startRequest.KeyframePlaylist,
 					})
 				case r.Method == http.MethodDelete:
 					stopRequests++
@@ -1287,6 +1288,11 @@ func TestPrepareRemoteTransportV3RefusesUnattestedMPEGTSCopy(t *testing.T) {
 			)
 			if !startRequest.CopyVideoMPEGTS {
 				t.Fatalf("remote start did not request MPEG-TS: %#v", startRequest)
+			}
+			// With playback.copy_keyframe_playlist off, as here, an MPEG-TS
+			// copy still asks for a keyframe plan.
+			if !startRequest.KeyframePlaylist {
+				t.Fatalf("remote MPEG-TS start did not ask for a keyframe playlist: %#v", startRequest)
 			}
 			if attests {
 				if transportErr != nil {
@@ -3020,6 +3026,7 @@ func writePlaybackTestFFmpegFailingOn(t *testing.T, failPattern, failMessage str
 	ffmpegPath = filepath.Join(dir, "fake-ffmpeg.sh")
 	logPath = filepath.Join(dir, "invocations.log")
 	script := "#!/bin/sh\n" +
+		"case \" $* \" in *\" -filters \"*) exit 0 ;; esac\n" +
 		"last=\"\"\n" +
 		"for arg in \"$@\"; do last=\"$arg\"; done\n" +
 		"case \"$last\" in *.m3u8) printf '%s\\n' \"$*\" >> \"" + logPath + "\" ;; esac\n" +

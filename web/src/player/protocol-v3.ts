@@ -128,14 +128,6 @@ export const FEATURE_NEUTRAL_PLAYBACK_V3_CONTRACT = "neutral_playback_v3_contrac
 export const FEATURE_OUTPUT_CHANGE_V3 = "output_change_v1";
 
 /**
- * Delivery-scoped `hls` feature: the media element's own HLS implementation,
- * not hls.js, plays the stream. The server then packages copied HEVC under the
- * `hvc1`/`dvh1` sample entries Apple's native HLS requires instead of FFmpeg's
- * default `hev1`.
- */
-export const FEATURE_NATIVE_HLS_PLAYBACK_V3 = "native_hls_playback_v1";
-
-/**
  * The client can be told mid-session that the plan it is playing is no longer
  * valid, over the realtime `plan_invalidated` command.
  *
@@ -153,6 +145,9 @@ export const FEATURE_PLAN_INVALIDATED_V3 = "plan_invalidated_v1";
  * the media element would read again from byte zero.
  */
 export const FEATURE_PROGRESSIVE_RANGE_REFUSAL_V3 = "progressive_range_refusal_v1";
+
+/** This delivery can copy only 8-bit H.264, even if another decoder accepts High 10. */
+export const FEATURE_H264_8BIT_ONLY_V3 = "h264_8bit_only_v1";
 
 /**
  * `original_http` validated claim: the client maps `selected_tracks.audio.index`
@@ -345,6 +340,7 @@ export interface ClientPlaybackContextV3 {
 // ---------------------------------------------------------------------------
 
 export interface StartRequestV3 {
+  watch_party_preparation?: { room_id: string; transition_id: string };
   protocol_version: number;
   client_features: string[];
   file_id: number;
@@ -495,6 +491,7 @@ export interface SourceDescriptorV3 {
   dolby_vision_profile?: number;
   dolby_vision_level?: number;
   dv_bl_compat_id?: number;
+  dv_base_layer_proven?: boolean;
   dv_enhancement_layer: EnhancementLayerV3;
   audio_codec?: string;
   audio_channels?: number;
