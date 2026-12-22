@@ -54,9 +54,7 @@ func CleanupDecisionLogsOnce(
 	if pm != nil {
 		if err := pm.EnsureFuturePartitions(ctx); err != nil {
 			slog.WarnContext(ctx, "policy decision log ensure future partitions error", "component", "policy", "error", err)
-			if !errors.Is(err, partman.ErrPartitionBusy) {
-				firstErr = err
-			}
+			firstErr = err
 		}
 
 		partitionCleanupFailed := false
