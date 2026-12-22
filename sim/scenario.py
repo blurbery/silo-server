@@ -214,6 +214,9 @@ class Sim:
             tv.call("DELETE", f"/api/v2/watched/{items[title]}")
             return {"answer": "204"}
 
+        # A film nobody finishes stays on the watchlist on both builds.
+        watchlist("Night of the Living Dead")
+
         t = "Charade"
         self.case("1-finished-offline", t, "The tablet finished the film offline at 14:00; the TV reached 10% at 15:00; the tablet syncs last", [
             ("The film is on the watchlist", lambda: watchlist(t)),
@@ -254,7 +257,7 @@ class Sim:
             ("Tablet reconnects: finished at 14:00", lambda: tablet.sync(items[t], 100, AT_14)),
         ])
         with open(f"{TMP}/capture.json", "w") as f:
-            json.dump({"base": API, "admin": self.admin, "film": items["Charade"], "library": self.library["movies"]}, f)
+            json.dump({"base": API, "admin": self.admin, "library": self.library["movies"]}, f)
 
     def save(self):
         os.makedirs(self.args.out, exist_ok=True)
