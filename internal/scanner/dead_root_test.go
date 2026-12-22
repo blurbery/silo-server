@@ -438,7 +438,7 @@ func TestScopedScanAudiobookVanishedBookUnderOfflineRootDB(t *testing.T) {
 			s := NewScanner(NewFileRepository(pool), "", nil, 2, false, time.Hour)
 			if tc.fileScan {
 				if err := s.ScanFile(ctx, bookFile, folder); (err == nil) != tc.wantMissing {
-					t.Fatalf("file scan error = %v, want failure = %v", err, !tc.wantMissing)
+					t.Errorf("file scan error = %v, want failure = %v", err, !tc.wantMissing)
 				}
 			} else if _, err := s.ScanSubtree(ctx, folder, bookDir); err != nil {
 				t.Fatalf("subtree scan: %v", err)

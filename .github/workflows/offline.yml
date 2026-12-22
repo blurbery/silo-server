@@ -1,0 +1,30 @@
+name: offline root file scan
+on:
+  push:
+    branches: ['sim/single-file-scan-offline-root-revert']
+permissions:
+  contents: read
+jobs:
+  revert:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env: {POSTGRES_USER: silo, POSTGRES_PASSWORD: silo, POSTGRES_DB: silo}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 3s --health-retries 30
+    env:
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 2, persist-credentials: false}
+      - run: git diff HEAD~1 -- internal; sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go mod download && make -s embed-stub
+      - run: DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef SILO_SKIP_BACKUP_BEFORE_MIGRATE=true go run ./cmd/silo/ --migrate-only > /dev/null
+      - name: tests on the old scanner (failure expected)
+        continue-on-error: true
+        run: go test -count=1 -v -run TestScopedScanAudiobookVanishedBookUnderOfflineRootDB ./internal/scanner
