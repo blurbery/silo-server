@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BEFORE_REF: f95815bc413d97c0848753c05eae2de3af90c3a2
+  BEFORE_REF: a59557e869379299313471d1d72895755ca1c747
   FIX_REF: fix/jellyfin-audio-switch-segments
   CGO_ENABLED: '1'
   GOPRIVATE: github.com/Silo-Server/*
@@ -145,7 +145,6 @@ jobs:
           retention-days: 14
 
   tests:
-    if: false # passed in run 50933798688 at the same fix revision
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
