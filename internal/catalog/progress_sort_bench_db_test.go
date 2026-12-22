@@ -114,6 +114,8 @@ func TestProgressSortBench(t *testing.T) {
 		// server's cached statements can settle on either.
 		cfg := pool.Config()
 		cfg.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
+		// Silo's own pool runs with JIT off (internal/database/postgres.go).
+		cfg.ConnConfig.RuntimeParams["jit"] = "off"
 		pinned, err := pgxpool.NewWithConfig(t.Context(), cfg)
 		if err != nil {
 			t.Fatal(err)

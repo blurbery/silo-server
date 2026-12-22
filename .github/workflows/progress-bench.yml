@@ -3,13 +3,13 @@ name: Progress sort benchmark
 
 on:
   push:
-    branches: [sim/progress-sort-bench]
+    branches: ['sim/progress-sort-bench*']
 
 permissions:
   contents: read
 
 concurrency:
-  group: progress-sort-benchmark
+  group: progress-sort-benchmark-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,5 +46,9 @@ jobs:
           go mod download
           make -s embed-stub
           DATABASE_URL="$SILO_TEST_DATABASE_URL" go run ./scripts/ci/migrate/ --migrate-only
+      - name: Results stay right
+        if: always()
+        run: go test -count=1 -v -run 'SeriesSortedByWatchedShareDB|SeriesCreditedWithEpisodePlaysDB|MovieScopeSkips|SeriesLatestViewedAtDB|SeriesWatchCounts' ./internal/catalog ./internal/userstore/pgstore
       - name: Measure
+        if: always()
         run: go test -count=1 -v -timeout 80m -run 'TestProgressSortBench' ./internal/catalog
