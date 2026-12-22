@@ -50,7 +50,7 @@ func (p *TranscodePool) SetNodes(nodes []*Node) {
 func (p *TranscodePool) setNodes(nodes []*Node) (func(contestedNode), []contestedNode) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	contested := p.own.keep(p.nodes, nodes)
+	var contested []contestedNode
 	present := make(map[string]struct{}, len(nodes))
 	for _, n := range nodes {
 		if n != nil {

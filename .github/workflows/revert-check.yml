@@ -1,0 +1,28 @@
+name: revert check
+on:
+  push:
+    branches: ['sim/node-health-local-verdict-revert']
+permissions:
+  contents: read
+jobs:
+  revert:
+    name: revert node-health-local-verdict
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: {CGO_ENABLED: '1', GOPRIVATE: 'github.com/Silo-Server/*', GONOSUMDB: 'github.com/Silo-Server/*'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 2, persist-credentials: false}
+      - run: git show --format='%H %s%nparent %P' HEAD -- '*.go'
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go mod download && make -s embed-stub
+      - name: tests with the key lines undone (failure expected)
+        run: |
+          go vet ./internal/nodepool
+          set +e
+          go test -count=1 -v -run 'TestPoolReloadKeepsThisServersOwnHealthVerdict' ./internal/nodepool > out.txt 2>&1
+          code=$?
+          grep -E '^(--- |\s+--- |ok|FAIL|PASS|panic|\s+\S+_test.go)' out.txt
+          echo "go test exit code $code"
