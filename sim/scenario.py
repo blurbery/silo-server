@@ -248,8 +248,10 @@ class Sim:
         self.wait_pg("pgskew")
         run("docker", "stop", "pgskew")
         run("docker", "rm", "pgskew")
-        run("docker", "run", *common, "-e", "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1", "-e", "FAKETIME=-180s",
-            "-e", "FAKETIME_DONT_FAKE_MONOTONIC=1", "-e", "NO_FAKE_STAT=1", "pg-skewed", "-c", "max_connections=300", "-c", "io_method=sync")
+        # Skip the image's entrypoint, which does not start under libfaketime.
+        run("docker", "run", *common, "--user", "postgres", "--entrypoint", "env", "pg-skewed",
+            "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1", "FAKETIME=-180s", "FAKETIME_DONT_FAKE_MONOTONIC=1",
+            "/usr/lib/postgresql/18/bin/postgres", "-D", "/var/lib/postgresql/18/docker", "-c", "max_connections=300", "-c", "io_method=sync")
         self.wait_pg("pgskew")
         now = float(run("psql", "postgres://silo:silo@127.0.0.1:5433/silo", "-tAc", "SELECT extract(epoch FROM clock_timestamp())"))
         self.skew = round(now - time.time())

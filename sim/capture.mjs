@@ -50,7 +50,7 @@ for (const [size, viewport] of [
     const card = history.locator("xpath=ancestor::div[contains(@class,'rounded-lg')][1]");
     await card.screenshot({ path: file("job-history", "png") });
     fs.writeFileSync(file("job-history", "txt"), await card.innerText());
-    await open("/admin/logs");
+    await open("/admin/logs?level=error");
     await page.waitForTimeout(3000);
     await page.screenshot({ path: file("logs", "png") });
     fs.writeFileSync(file("logs", "txt"), await page.locator("main").first().innerText().catch(() => ""));
