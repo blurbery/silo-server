@@ -225,10 +225,17 @@ async function signOut(page) {
   await page.locator("#username").waitFor({ timeout: 15000 });
 }
 
-async function viewAs(page, username) {
+const viewDialog = (page) => page.locator('[role="dialog"], [role="alertdialog"]');
+
+async function openViewAs(page) {
   await press(page.getByRole("button", { name: "View as user", exact: true }));
-  const dialog = page.locator('[role="dialog"], [role="alertdialog"]');
-  await dialog.waitFor({ timeout: 10000 });
+  await viewDialog(page).waitFor({ timeout: 10000 });
+  await sleep(1000);
+}
+
+async function viewAs(page, username) {
+  const dialog = viewDialog(page);
+  if (!(await visible(dialog))) await openViewAs(page);
   await press(dialog.getByRole("button", { name: "View as user", exact: true }));
   await page.getByRole("button", { name: "End impersonation session" }).waitFor({ timeout: 20000 });
   await sleep(2500);
@@ -285,6 +292,8 @@ async function run(name, sizes, body) {
         const by = [...new Set(own.map((r) => `${r.as}${r.profile ? ` as ${r.profile}` : ""}`))];
         if (by.length) step[`tab ${n} sent requests as`] = by.join("; ");
         const refused = own.filter((r) => r.status >= 400).map((r) => `${r.method} ${r.path.replace(/[0-9a-f-]{16,}/g, "{id}")} ${r.status}`);
+        const writes = own.filter((r) => r.path.startsWith("/favorites/") && r.method !== "GET").map((r) => `${r.method} ${r.status}`);
+        if (writes.length) step[`tab ${n} favourite writes`] = writes.join(", ");
         if (refused.length) step[`tab ${n} was refused`] = [...new Set(refused)].slice(0, 6).join("; ");
       }
       Object.assign(step, extra);
@@ -381,15 +390,34 @@ async function mainPhase() {
       await note("both tabs were reloaded");
     });
 
-  // Two admin tabs each start viewing as a user, then both end it.
-  await run("view-as-twice", BOTH, async ({ one, two, note, shot }) => {
+  // An open admin tab, while another one views as a user.
+  await run("admin-page", BOTH, async ({ one, two, note, shot }) => {
     await signIn(one, "admin");
     await open(one, `/admin/users/${userId("carol")}`);
     await open(two, `/admin/users/${userId("sam")}`);
     await viewAs(two, "sam");
-    await note("tab 2 started viewing as Sam");
+    await note("tab 1 had Carol's account open, then tab 2 started viewing as Sam");
+    await openViewAs(one).catch(() => {});
+    await sleep(5000);
+    await shot(1, "1-tab1-after-press");
+    await note((await visible(viewDialog(one))) ? "tab 1 pressed View as user and the dialog opened" : "tab 1 pressed View as user and no dialog was open afterwards");
+    await one.reload({ waitUntil: "networkidle" });
+    await settle(one);
+    await note("tab 1 was reloaded");
+  });
+
+  // Two admin tabs each start viewing as a user, then both end it. Both have
+  // the dialog open before either confirms it.
+  await run("view-as-twice", BOTH, async ({ one, two, note, shot }) => {
+    await signIn(one, "admin");
+    await open(one, `/admin/users/${userId("carol")}`);
+    await open(two, `/admin/users/${userId("sam")}`);
+    await openViewAs(one);
+    await openViewAs(two);
+    await viewAs(two, "sam");
+    await note("both tabs opened the View as user dialog, and tab 2 confirmed it for Sam");
     await viewAs(one, "carol");
-    await note("tab 1, still the administrator, started viewing as Carol");
+    await note("tab 1 confirmed its dialog for Carol");
     await endViewing(one);
     await note("tab 1 pressed End session");
     await one.reload({ waitUntil: "networkidle" });
