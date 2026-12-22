@@ -1,0 +1,30 @@
+name: offline fonts check
+on:
+  push:
+    branches: ['sim/offline-fonts']
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CGO_ENABLED: '1'
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go mod download && make -s embed-stub
+      - run: go test -count=1 -run 'SubtitleFont|OutOfReach|MissingFile|DirectStart|Preflight' ./internal/api/handlers
+      - name: must fail without the condition
+        run: |
+          sed -i 's/if fileID == session.MediaFileID {/if true {/' internal/api/handlers/stream.go
+          git diff --stat
+          if go test -count=1 -run TestSubtitleFontsOfVersionOutOfReachKeepPlayback ./internal/api/handlers; then echo '::error::passed without the condition'; exit 1; fi
