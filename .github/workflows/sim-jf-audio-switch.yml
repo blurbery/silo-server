@@ -1,0 +1,183 @@
+# Switches audio tracks mid-play through the Jellyfin-compatible API of a real
+# Silo server, before and after fix/jellyfin-audio-switch-segments. The harness
+# lives on this sim/* branch of the fork; the server source is checked out
+# separately.
+name: sim jellyfin audio switch
+
+on:
+  push:
+    branches: [sim/jellyfin-audio-switch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-jf-audio-switch
+  cancel-in-progress: true
+
+env:
+  BEFORE_REF: f95815bc4e
+  FIX_REF: fix/jellyfin-audio-switch-segments
+  CGO_ENABLED: '1'
+  GOPRIVATE: github.com/Silo-Server/*
+  GONOSUMDB: github.com/Silo-Server/*
+
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    container: debian:trixie # the base Silo's image and its FFmpeg build use
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        options: >-
+          --shm-size 256m --health-cmd "pg_isready -U silo"
+          --health-interval 5s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:alpine
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 30
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends ca-certificates curl git build-essential pkg-config python3 procps time \
+            libvips-dev postgresql-client ffmpeg libass9 libbluray2 libchromaprint1 libdav1d7 libdrm2 libfontconfig1 \
+            libfreetype6 libfribidi0 libgmp10 libgnutls30t64 libharfbuzz0b libmp3lame0 libopenmpt0t64 libopus0 libshaderc1 \
+            libsvtav1enc2 libtheora0 libva2 libva-drm2 libvorbis0a libvorbisenc2 libvpx9 libvulkan1 libwebp7 libwebpmux3 \
+            libx264-164 libx265-215 libxml2 libzimg2 libzvbi0t64 ocl-icd-libopencl1 libvpl2
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Install Silo's FFmpeg
+        run: |
+          version=$(sed -n 's/^ARG SILO_FFMPEG_VERSION=//p' src/Dockerfile)
+          sum=$(sed -n 's/^ARG SILO_FFMPEG_SHA256_AMD64=//p' src/Dockerfile)
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ff.tgz" \
+            "https://github.com/Silo-Server/silo-ffmpeg/releases/download/v${version}/silo-ffmpeg-${version}-linux-amd64.tar.gz"
+          echo "$sum  $RUNNER_TEMP/ff.tgz" | sha256sum -c -
+          tar -C /opt -xzf "$RUNNER_TEMP/ff.tgz"
+          if [ -d /opt/silo-ffmpeg/lib ]; then echo /opt/silo-ffmpeg/lib > /etc/ld.so.conf.d/silo-ffmpeg.conf; ldconfig; fi
+          ! ldd /opt/silo-ffmpeg/bin/ffmpeg | grep "not found"
+          /opt/silo-ffmpeg/bin/ffmpeg -version | head -1
+
+      - name: Make the film
+        run: |
+          mkdir -p "$RUNNER_TEMP/media/Sim Film (2001)"
+          time python3 -I harness/sim/make_media.py "$RUNNER_TEMP/media/Sim Film (2001)/Sim Film (2001).mkv"
+          ls -l "$RUNNER_TEMP/media/Sim Film (2001)"
+
+      - name: Build both servers
+        working-directory: src
+        run: |
+          git config --global --add safe.directory "*"
+          go mod download
+          for rev in before after; do
+            if [ "$rev" = before ]; then ref="$BEFORE_REF"; else ref="origin/$FIX_REF"; fi
+            git checkout -q --detach "$ref"
+            git log -1 --format="$rev %h %s"
+            git rev-parse --short=9 HEAD > "$RUNNER_TEMP/$rev.sha"
+            make -s embed-stub
+            go build -o "$RUNNER_TEMP/silo-$rev" ./cmd/silo/
+            git reset -q --hard
+          done
+
+      - name: Play and switch
+        env:
+          PGPASSWORD: silo
+        run: |
+          mkdir -p /var/lib/silo
+          db=0
+          for rev in before after; do
+            psql -h postgres -U silo -d silo -qc "CREATE DATABASE silo_$rev"
+            data="$RUNNER_TEMP/data-$rev"; out="$RUNNER_TEMP/out/$rev"
+            mkdir -p "$data"/{plugins,artwork,transcode,downloads,run} "$out"; chmod 700 "$data/plugins"
+            (
+              cd "$data/run"
+              export SECRET_KEY; SECRET_KEY="$(openssl rand -base64 48)"
+              export DATABASE_URL="postgres://silo:silo@postgres:5432/silo_$rev?sslmode=disable" REDIS_URL="redis://redis:6379/$db"
+              export MODE=integrated PORT=8080 JF_PORT=8096 ABS_PORT=13378 POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0
+              export SILO_BACKUP_ENABLED=false SILO_SCANNER_REALTIME_MONITORING=false SILO_PLUGIN_CACHE_DIR="$data/plugins"
+              export SILO_ARTWORK_PATH="$data/artwork" SILO_TRANSCODE_DIR="$data/transcode" SILO_DOWNLOAD_ARTIFACT_DIR="$data/downloads"
+              export PATH="/opt/silo-ffmpeg/bin:$PATH"
+              exec "$RUNNER_TEMP/silo-$rev" > "$out/silo.log" 2>&1
+            ) &
+            pid=$!
+            python3 -I harness/sim/scenario.py --api http://127.0.0.1:8080 --jellyfin http://127.0.0.1:8096 \
+              --media "$RUNNER_TEMP/media" --silo-log "$out/silo.log" --rev "$rev" --sha "$(cat "$RUNNER_TEMP/$rev.sha")" --out "$out" \
+              || { echo "::error::$rev scenario failed"; tail -n 60 "$out/silo.log"; }
+            cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+            kill "$pid"; wait "$pid" || true
+            db=$((db + 1))
+          done
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-jf-audio-switch
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev ffmpeg
+      - name: Check out the fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FIX_REF }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: New tests fail without the fix
+        env:
+          RUN: '^(TestAudioSwitchRestartRemovesTheOldTracksSegments|TestRestartKeepsAnAudioSwitchMadeWhileItRuns|TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary)$'
+        run: |
+          go mod download && make -s embed-stub
+          git checkout -q "$BEFORE_REF" -- internal/playback/transcode.go internal/jellycompat/streams.go
+          if go test -count=1 -run "$RUN" ./internal/playback/ ./internal/jellycompat/ 2>&1 | tee before.txt; then echo "::error::passed without the fix"; exit 1; fi
+          for t in TestAudioSwitchRestartRemovesTheOldTracksSegments TestRestartKeepsAnAudioSwitchMadeWhileItRuns TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary; do
+            grep -q -- "--- FAIL: $t" before.txt || { echo "::error::$t did not fail"; exit 1; }
+          done
+          git checkout -q HEAD -- internal/
+      - name: New tests pass with the fix, 20 times under the race detector
+        run: >-
+          go test -race -count=20 -run
+          '^(TestAudioSwitchRestartRemovesTheOldTracksSegments|TestRestartKeepsAnAudioSwitchMadeWhileItRuns|TestRestartCompatAudioSelectionStartsAnEncodeOnItsSegmentBoundary)$'
+          ./internal/playback/ ./internal/jellycompat/
+      - name: Both packages
+        run: go test ./internal/playback/... ./internal/jellycompat/... ./internal/transcodenode/...
