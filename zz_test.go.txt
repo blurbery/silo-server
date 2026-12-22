@@ -1,0 +1,140 @@
+package catalog
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/userstore"
+)
+
+type zzTracer struct{}
+
+func (zzTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, zzTracer{}, d.SQL)
+}
+
+func (zzTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(zzTracer{}).(string)
+	sql = strings.Join(strings.Fields(sql), " ")
+	table := "other"
+	for _, name := range []string{"FROM media_items", "FROM episodes"} {
+		if strings.Contains(sql, name) {
+			table = name
+		}
+	}
+	columns, _, _ := strings.Cut(strings.TrimPrefix(sql, "SELECT "), " FROM ")
+	fmt.Printf("COUNT   %s: %d rows, %d columns\n", table, d.CommandTag.RowsAffected(), strings.Count(columns, ",")+1)
+}
+
+type zzConn struct {
+	net.Conn
+	read *atomic.Int64
+}
+
+func (c zzConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+type zzStore struct{ done map[string]bool }
+
+func (zzStore) RemoveWatchedFromWatchlist(context.Context, string) (bool, error) { return true, nil }
+
+func (s zzStore) ListProgressByMediaItems(_ context.Context, _ string, ids []string) (map[string]userstore.WatchProgress, error) {
+	fmt.Printf("COUNT   progress looked up for %d episodes\n", len(ids))
+	out := map[string]userstore.WatchProgress{}
+	for _, id := range ids {
+		if s.done[id] {
+			out[id] = userstore.WatchProgress{Completed: true}
+		}
+	}
+	return out, nil
+}
+
+// 20 series of 100 episodes and 30 films on one watchlist.
+func TestZZCountWatchlistReadsDB(t *testing.T) {
+	ctx := t.Context()
+	cfg, err := pgxpool.ParseConfig(os.Getenv("SILO_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read atomic.Int64
+	cfg.MaxConns = 1
+	dialer := &net.Dialer{}
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, addr)
+		return zzConn{conn, &read}, err
+	}
+	seedPool, err := pgxpool.New(ctx, os.Getenv("SILO_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seedPool.Close()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := seedPool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := fmt.Sprintf("zz%d", time.Now().UnixNano())
+	var folder int
+	if err := seedPool.QueryRow(ctx, `INSERT INTO media_folders (type,name,enabled) VALUES ('series',$1,true) RETURNING id`, p).Scan(&folder); err != nil {
+		t.Fatal(err)
+	}
+	store := zzStore{done: map[string]bool{}}
+	var entries []string
+	synopsis := strings.Repeat("A short made-up summary. ", 8)
+	for s := range 20 {
+		series := fmt.Sprintf("%s-series-%02d", p, s)
+		entries = append(entries, series)
+		exec(`INSERT INTO media_items (content_id,type,title,overview) VALUES ($1,'series','Show',$2)`, series, synopsis)
+		exec(`INSERT INTO episodes (content_id,series_id,season_number,episode_number,title,overview)
+			SELECT $1 || '-e' || n, $1, 1, n, 'Episode', $2 FROM generate_series(1,100) n`, series, synopsis)
+		exec(`INSERT INTO episode_libraries (episode_id,media_folder_id,first_seen_at)
+			SELECT $1 || '-e' || n, $2::int, now() FROM generate_series(1,100) n`, series, folder)
+		// Every fourth series is finished.
+		for n := 1; s%4 == 0 && n <= 100; n++ {
+			store.done[fmt.Sprintf("%s-e%d", series, n)] = true
+		}
+	}
+	for m := range 30 {
+		film := fmt.Sprintf("%s-film-%02d", p, m)
+		entries = append(entries, film)
+		exec(`INSERT INTO media_items (content_id,type,title,overview) VALUES ($1,'movie','Film',$2)`, film, synopsis)
+	}
+	cfg.ConnConfig.Tracer = zzTracer{}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	v := NewWatchlistVisibilityFromRepos(NewItemRepository(pool), NewEpisodeRepository(pool))
+	// Once to open the connection and prepare the statements.
+	if _, err := v.HiddenSeriesIDs(ctx, store, "p", entries); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("COUNT counted read:")
+	read.Store(0)
+	hidden, err := v.HiddenSeriesIDs(ctx, store, "p", entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := read.Load()
+	var ids []string
+	for id := range hidden {
+		ids = append(ids, strings.TrimPrefix(id, p+"-"))
+	}
+	slices.Sort(ids)
+	fmt.Printf("COUNT   %d bytes received from PostgreSQL\nCOUNT   hidden: %s\n", total, strings.Join(ids, " "))
+}
