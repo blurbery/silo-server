@@ -122,6 +122,7 @@ class Sim:
     def __init__(self, args):
         self.args = args
         self.api = args.api.rstrip("/")
+        self.marks = {}
         self.state = {"results": {}}
         if os.path.exists(args.state):
             with open(args.state) as f:
@@ -135,6 +136,12 @@ class Sim:
         self.state["results"][key] = value
         self.save()
         log(f"{key}: {json.dumps(value, indent=1)}")
+
+    def mark(self):
+        """The time now, remembering where the database's log stands."""
+        size, now = os.path.getsize(self.args.postgres_log), ms()
+        self.marks[now] = size
+        return now
 
     # Access ------------------------------------------------------------------
 
@@ -196,9 +203,9 @@ class Sim:
         Each entry is [completion time in ms, kind]. PostgreSQL logs a
         statement when it completes, with its duration.
         """
-        stamp = datetime.fromtimestamp(since / 1000 - 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        raw = subprocess.run(["docker", "logs", "--since", stamp, self.args.postgres], check=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace").stdout
+        with open(self.args.postgres_log, errors="replace") as f:
+            f.seek(self.marks[since])
+            raw = f.read()
         entries, current = [], None
         for line in raw.splitlines():
             m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) UTC\|(\d+)\|(LOG|DETAIL):\s+(.*)$", line)
@@ -337,7 +344,7 @@ class Sim:
         title = CALIBRATE
         os.remove(self.media(title, "banner.jpg"))
         self.share(LISTING_MS)
-        since = ms()
+        since = self.mark()
         self.wait_job(self.refresh(title))
         done = ms()
         self.share(0)
@@ -369,7 +376,7 @@ class Sim:
         before = self.stored(title)
         os.remove(self.media(title, "banner.jpg"))
         self.share(LISTING_MS)
-        since = ms()
+        since = self.mark()
         job = self.refresh(title)
         while True:
             status = self.rows(f"SELECT status FROM admin_jobs WHERE id = '{job}'")[0]["status"]
@@ -447,7 +454,7 @@ class Sim:
         self.share(0)
         gaps, spans = [], []
         for title in NATURAL:
-            since = ms()
+            since = self.mark()
             self.wait_job(self.refresh(title), poll=0.05)
             spans.append(ms() - since)
             time.sleep(0.2)
@@ -503,7 +510,7 @@ def main():
         return make_media(*sys.argv[2:5])
     ap = argparse.ArgumentParser()
     ap.add_argument("phase", choices=["setup", "calibrate", "race", "controls", "natural", "reset", "summary"])
-    for name in ("api", "state", "dsn", "control", "backing", "share-log", "postgres", "out", "rev", "sha"):
+    for name in ("api", "state", "dsn", "control", "backing", "share-log", "postgres-log", "out", "rev", "sha"):
         ap.add_argument("--" + name, default=os.environ.get("SIM_" + name.upper().replace("-", "_"), ""))
     ap.add_argument("--attempts", type=int, default=20)
     args = ap.parse_args()

@@ -81,6 +81,7 @@ jobs:
         run: |
           {
             echo "SIM_POSTGRES=$POSTGRES_CONTAINER"
+            echo "SIM_POSTGRES_LOG=$RUNNER_TEMP/postgres.log"
             echo "SIM_STATE=$RUNNER_TEMP/sim-state.json"
             echo "SIM_CONTROL=$RUNNER_TEMP/share-control"
             echo "SIM_BACKING=$RUNNER_TEMP/media-backing"
@@ -175,6 +176,7 @@ jobs:
         run: |
           psql "$SIM_DSN" -c "ALTER SYSTEM SET log_line_prefix = '%m|%p|'" -c "ALTER SYSTEM SET log_timezone = 'UTC'" \
             -c "ALTER SYSTEM SET log_min_duration_statement = 0" -c "SELECT pg_reload_conf()"
+          nohup docker logs --follow "$SIM_POSTGRES" > "$SIM_POSTGRES_LOG" 2>&1 &
 
       - name: Start Silo
         run: |
