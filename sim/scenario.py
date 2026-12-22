@@ -84,12 +84,16 @@ class Play:
             "file_id": sim.files[title], "profile_id": sim.profile, "playback_attempt_id": "sim-" + str(uuid.uuid4()),
             "quality_preference": "auto", "subtitle_fidelity_preference": "compatible", "start_position": 0,
             "client_capabilities": {
-                "video_evidence": "declared", "audio_evidence": "declared", "codecs_video": ["h264"],
+                "video_evidence": "exact", "audio_evidence": "exact", "codecs_video": ["h264"],
                 "codecs_video_hardware": ["h264"], "codecs_audio": ["aac"], "containers": ["mp4"],
-                "max_resolution": "1080p", "hdr": False},
+                "max_resolution": "1080p", "hdr": False,
+                "video_decode": [{"codec": "h264", "profiles": ["high", "main", "baseline", "constrained baseline"], "levels": [41], "bit_depths": [8],
+                                  "max_width": 1920, "max_height": 1080, "max_frame_rate": 60, "max_bitrate_kbps": 20000, "hardware": True}]},
             "client_playback_context": {
-                "protocol_version": 3, "form_factor": "tv", "app_version": "sim",
-                "device": {"platform": "android", "model": "sim"}, "output": {},
+                "protocol_version": 3, "form_factor": "tv", "app_version": "3.0-sim",
+                "device": {"platform": "android", "os_version": "15", "manufacturer": "Sim", "model": "Sim TV",
+                           "platform_details": {"abis": "arm64-v8a", "sdk_int": "35"}},
+                "output": {"output_context_id": "7"},
                 "deliveries": {"original_http": {
                     "enabled": True, "supported_on_device": True, "containers": ["mp4"], "video_codecs": ["h264"],
                     "audio_decode_codecs": ["aac"], "audio_passthrough_codecs": [],
@@ -99,7 +103,8 @@ class Play:
         out = sim.call("POST", "/api/v2/playback/start", body, node=node)
         self.id = out.get("session_id")
         if not self.id:
-            sys.exit(f"no session for {title}: {json.dumps(out)[:1500]}")
+            out.pop("server_features", None)
+            sys.exit(f"no session for {title}: {json.dumps(out)[:3000]}")
         log(f"{title}: play started on server {node.upper()} ({out.get('outcome')})")
 
     def progress(self, position):
