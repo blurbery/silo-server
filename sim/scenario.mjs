@@ -216,10 +216,12 @@ async function signIn(page) {
   await page.fill("#password", admin.password);
   await page.click('button[type="submit"]');
   await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
-  if (new URL(page.url()).pathname.startsWith("/profiles")) {
+  // An account with one profile passes the profile picker by itself.
+  const pastPicker = (timeout) => page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout });
+  await pastPicker(8000).catch(async () => {
     await press(page.getByRole("button", { name: /^Viewer/ }).first());
-    await page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout: 30000 });
-  }
+    await pastPicker(30000);
+  });
   const skip = page.getByRole("button", { name: "Skip tour" });
   await skip.waitFor({ timeout: 5000 }).catch(() => {});
   if (await skip.isVisible().catch(() => false)) await press(skip);
@@ -368,18 +370,26 @@ async function behaviours(latency) {
     await sleep(8000);
 
     await shot(page, "dismiss-1-before-click");
-    const cards = () => row.locator("a[href*='/item/'], a[href*='/watch/']").count();
+    const cards = async () => ["Amber", "Autumn", "Broken"].filter((_, i, all) => text.includes(`${all[i]} Wagon`)).length;
+    let text = await row.innerText();
     result.dismiss = { cards_before: await cards() };
-    await row.locator("a[href*='/item/'], a[href*='/watch/']").first().hover();
+    await row.locator("a[href*='/item/'], a[href*='/watch/']").first().hover({ force: true });
     await row.getByRole("button", { name: "More actions" }).first().click();
     const entry = page.getByRole("menuitem", { name: "Remove from Continue Watching" });
     await entry.waitFor({ timeout: 10000 });
+    // Dismiss while no row is being read, if such a moment comes, so that the
+    // reads after the click are the dismissal's own.
+    const quietBy = Date.now() + 15000;
+    const quiet = () => seen.requests.every((r) => r.end) && Date.now() - Math.max(...seen.requests.map((r) => r.end ?? 0)) > 800;
+    while (!quiet() && Date.now() < quietBy) await sleep(50);
+    result.dismiss.rows_idle_at_click = quiet();
     const label = (await row.innerText()).match(/(Amber|Autumn|Broken) Wagon/)[0];
     const clicked = Date.now();
     await entry.click();
     while ((await row.innerText().catch(() => "")).includes(label) && Date.now() - clicked < 30000) await sleep(30);
     const gone = Date.now();
     await sleep(700);
+    text = await row.innerText();
     const next = seen.requests.find((r) => r.start > clicked + latency && r.start >= gone - 1000);
     Object.assign(result.dismiss, {
       title: label,
@@ -389,6 +399,11 @@ async function behaviours(latency) {
       cards_after: await cards(),
     });
     await shot(page, "dismiss-2-after-click");
+    await sleep(14000);
+    const firstRow = seen.requests[0].row;
+    result.dismiss.first_row_reads_around_click_s = seen.requests
+      .filter((r) => r.row === firstRow && Math.abs(r.start - clicked) < 13000)
+      .map((r) => seconds(r.start - clicked));
     log("dismiss", JSON.stringify(result.dismiss));
 
     // The last event of the burst: rename a title on screen as the refresh ends.
