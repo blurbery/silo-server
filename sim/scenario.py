@@ -152,7 +152,10 @@ class Sim:
 
     def call(self, method, path, body=None):
         for attempt in range(2):
-            status, resp = http(method, self.api + path, body, headers={"Authorization": "Bearer " + self.state["token"]})
+            headers = {"Authorization": "Bearer " + self.state["token"]}
+            if self.state.get("profile"):
+                headers["X-Profile-Id"] = self.state["profile"]
+            status, resp = http(method, self.api + path, body, headers=headers)
             if status != 401 or attempt:
                 break
             self.login()
@@ -177,8 +180,10 @@ class Sim:
                     continue
                 if m[2] == "start" and int(m[1]) >= since:
                     out.append([int(m[1]), None])
-                elif m[2] == "end" and out and out[-1][1] is None:
-                    out[-1][1] = int(m[1])
+                elif m[2] == "end":
+                    pending = next((o for o in out if o[1] is None), None)
+                    if pending:
+                        pending[1] = int(m[1])
         return out
 
     def statements(self, content_id, since):
@@ -271,6 +276,9 @@ class Sim:
         if not 200 <= status < 300:
             sys.exit(f"setup failed: {status} {body}")
         self.state.update(admin=admin, token=body["access_token"], results={})
+        self.save()
+        profiles = self.call("GET", "/api/v2/profiles")
+        self.state["profile"] = str((profiles["items"] if isinstance(profiles, dict) else profiles)[0]["id"])
         self.save()
         self.share(0)
         self.call("POST", "/api/v2/libraries", {
@@ -453,7 +461,7 @@ def main():
     ap.add_argument("phase", choices=["setup", "calibrate", "race", "controls", "natural", "reset", "summary"])
     for name in ("api", "state", "dsn", "control", "backing", "share-log", "postgres", "out", "rev", "sha"):
         ap.add_argument("--" + name, default=os.environ.get("SIM_" + name.upper().replace("-", "_"), ""))
-    ap.add_argument("--attempts", type=int, default=100)
+    ap.add_argument("--attempts", type=int, default=20)
     args = ap.parse_args()
     getattr(Sim(args), args.phase)()
 

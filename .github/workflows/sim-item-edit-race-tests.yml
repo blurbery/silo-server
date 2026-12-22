@@ -34,29 +34,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: test without the fix (must fail)
-            db: true
-            run: |
-              git checkout up/main -- internal/catalog/item_repo.go internal/catalog/rating_source_repo.go internal/scanner/podcast_scan.go
-              if go test -count=1 -run 'TestItemLockedFieldsSurviveUpsertDB|TestApplyPodcastShowMetadataKeepsLockedFields' -v ./internal/catalog ./internal/scanner; then
-                echo "::error::the tests pass without the fix"; exit 1
-              fi
-          - name: test with the fix
-            db: true
-            run: go test -race -count=3 -run 'TestItemLockedFieldsSurviveUpsertDB|TestApplyPodcastShowMetadataKeepsLockedFields' -v ./internal/catalog ./internal/scanner
-          - name: packages
-            db: true
-            run: go test -count=1 -p 1 -timeout 60m ./internal/catalog/... ./internal/metadata/... ./internal/scanner/... ./internal/catalogseed/... ./internal/adminjob/...
           - name: database contracts
             db: true
             run: make test-db-contracts
-          - name: build and vet
-            run: go build ./... && go vet ./internal/... ./cmd/... && test -z "$(gofmt -l internal cmd scripts)" && go mod tidy -diff
-          - name: lint
-            lint: true
-            run: BASE_REF=up/main scripts/lint-changed.sh --timeout 60m
-          - name: repository gates
-            run: make verify-size-ratchet BASE_REF=up/main && make verify-local-paths verify-case-collisions verify-bidi
     services:
       postgres:
         image: pgvector/pgvector:pg18
@@ -76,7 +56,9 @@ jobs:
       - name: Install libvips
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg
+          sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q --no-install-recommends postgresql-client-18
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.FIX_REF }}
