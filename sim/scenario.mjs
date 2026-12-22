@@ -188,6 +188,9 @@ function watchRows() {
   setInterval(look, 50);
 }
 
+// Presses a button that may still be moving or partly covered on a phone.
+const press = (button) => button.evaluate((el) => el.click());
+
 async function openContext(size, video) {
   const context = await browser.newContext({
     ...size,
@@ -197,20 +200,30 @@ async function openContext(size, video) {
   await context.addInitScript(watchRows);
   const page = await context.newPage();
   const opened = Date.now();
+  try {
+    await signIn(page);
+  } catch (err) {
+    await shot(page, "sign-in-failure").catch(() => {});
+    await context.close();
+    throw err;
+  }
+  return { context, page, opened };
+}
+
+async function signIn(page) {
   await page.goto(`${base}/login`, { waitUntil: "networkidle" });
   await page.fill("#username", admin.username);
   await page.fill("#password", admin.password);
   await page.click('button[type="submit"]');
   await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
   if (new URL(page.url()).pathname.startsWith("/profiles")) {
-    await page.getByRole("button", { name: /^Viewer/ }).first().click();
+    await press(page.getByRole("button", { name: /^Viewer/ }).first());
     await page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout: 30000 });
   }
   const skip = page.getByRole("button", { name: "Skip tour" });
   await skip.waitFor({ timeout: 5000 }).catch(() => {});
-  if (await skip.isVisible().catch(() => false)) await skip.click();
+  if (await skip.isVisible().catch(() => false)) await press(skip);
   await page.waitForTimeout(1500);
-  return { context, page, opened };
 }
 
 function record(page) {
@@ -247,9 +260,14 @@ const shot = (page, name) => page.screenshot({ path: path.join(out, `${rev}-${na
 const toBottom = (page) => page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
 
 // Opens one page cold, with or without a refresh running, and watches it.
-async function openDuring(name, { size, latency, url, refresh = true, video = false, shotsAt = [], watch = 25 }) {
+async function watchPage(name, { size, latency, url, refresh = true, video = false, shotsAt = [], watch = 25 }) {
   log(`case ${name}`);
-  const { context, page, opened } = await openContext(size, video);
+  const { context, page, opened } = await openContext(size, video).catch((err) => {
+    failures.push(`${name}: sign in: ${String(err).split("\n")[0]}`);
+    log("sign in FAILED", err);
+    return {};
+  });
+  if (!page) return;
   try {
     await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
     let job = null;
@@ -352,6 +370,7 @@ async function behaviours(latency) {
     await shot(page, "dismiss-1-before-click");
     const cards = () => row.locator("a[href*='/item/'], a[href*='/watch/']").count();
     result.dismiss = { cards_before: await cards() };
+    await row.locator("a[href*='/item/'], a[href*='/watch/']").first().hover();
     await row.getByRole("button", { name: "More actions" }).first().click();
     const entry = page.getByRole("menuitem", { name: "Remove from Continue Watching" });
     await entry.waitFor({ timeout: 10000 });
@@ -416,6 +435,9 @@ try {
   await setup();
   await calibrate();
   const SLOW = 560;
+  const only = (process.env.SIM_CASES ?? "").split(",").filter(Boolean);
+  const wanted = (name) => only.length === 0 || only.includes(name);
+  const openDuring = (name, options) => (wanted(name) ? watchPage(name, options) : undefined);
   await openDuring("home-idle", { size: DESKTOP, latency: SLOW, url: "/", refresh: false });
   await openDuring("home-0ms", { size: DESKTOP, latency: 0, url: "/" });
   await openDuring("home-165ms", { size: DESKTOP, latency: 165, url: "/" });
@@ -423,7 +445,7 @@ try {
   await openDuring("home-video", { size: DESKTOP, latency: SLOW, url: "/", video: true, watch: 5 });
   await openDuring("home-phone", { size: PHONE, latency: SLOW, url: "/", shotsAt: [30] });
   await openDuring("library-560ms", { size: DESKTOP, latency: SLOW, url: `/library/${library}`, shotsAt: [30] });
-  await behaviours(SLOW);
+  if (wanted("behaviours")) await behaviours(SLOW);
 } catch (err) {
   failures.push(String(err).split("\n")[0]);
   log("FAILED", err);

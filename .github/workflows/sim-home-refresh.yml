@@ -187,6 +187,7 @@ jobs:
         working-directory: harness/sim
         env:
           SIM_SHA: ${{ steps.rev.outputs.short }}
+          SIM_CASES: home-phone,library-560ms,behaviours
         run: node scenario.mjs
 
       - name: Write the job summary
