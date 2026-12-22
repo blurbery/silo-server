@@ -1,0 +1,91 @@
+# Focused tests, a check that they fail without the fix, and lint, for the
+# branch the simulation runs.
+name: sim-series-rollups-tests
+
+on:
+  push:
+    branches:
+      - 'sim/series-play-rollups*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-series-rollups-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FIX_REF: fix/series-play-rollups
+  BEFORE_REF: a59557e86
+
+jobs:
+  tests:
+    if: contains(github.event.head_commit.message, '[tests]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fix/series-play-rollups
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Migrate the test database
+        run: |
+          git log -1 --format='%h %s'
+          make -s embed-stub
+          DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
+      - name: Tests of the changed packages
+        run: go test -p 1 -count=1 -timeout 60m ./internal/catalog ./internal/userstore/... ./internal/sections/... ./internal/api/handlers ./internal/jellycompat
+      - name: The listed database tests run and are not skipped
+        if: always()
+        run: |
+          go test -count=1 -v -run 'TestSeriesCreditedWithEpisodePlaysDB|TestSeriesSortedByWatchedShareDB|TestMovieScopeSkipsSeriesPlayRollups' ./internal/catalog | grep -E '^(--- |ok|FAIL|PASS)'
+          go test -count=1 -v -run 'TestPostgresSeriesLatestViewedAtDB' ./internal/userstore/pgstore | grep -E '^(--- |ok|FAIL|PASS)'
+      - name: Each new check fails without the part it covers
+        if: always()
+        run: |
+          expect_fail() { # reverted file, package, test
+            git checkout -q "$BEFORE_REF" -- "$1"
+            if go test -count=1 -run "$3" "$2" > out.txt 2>&1; then echo "::error::$3 passes without $1"; cat out.txt; exit 1; fi
+            echo "== $3 without $1: fails"; grep -E -m4 '_test.go:' out.txt || { cat out.txt; exit 1; }
+            git reset -q --hard
+          }
+          expect_fail internal/catalog/discovery_repo.go ./internal/catalog '^TestSeriesCreditedWithEpisodePlaysDB$'
+          expect_fail internal/catalog/query_builder.go ./internal/catalog '^TestSeriesCreditedWithEpisodePlaysDB$'
+          expect_fail internal/catalog/query_builder.go ./internal/catalog '^TestSeriesSortedByWatchedShareDB$'
+          expect_fail internal/api/handlers/items.go ./internal/api/handlers '^TestListSortMetricsDatesSeriesByEpisodeViews$'
+      - name: Build, vet, format and changed-line lint
+        if: always()
+        run: |
+          go build ./...
+          go vet ./internal/catalog ./internal/userstore/... ./internal/api/handlers ./internal/jellycompat
+          test -z "$(gofmt -l internal/catalog internal/userstore internal/api/handlers internal/jellycompat)"
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          PATH="$(go env GOPATH)/bin:$PATH" BASE_REF="$BEFORE_REF" scripts/lint-changed.sh --timeout 40m
+          make verify-local-paths verify-size-ratchet verify-bidi verify-case-collisions BASE_REF="$BEFORE_REF"
