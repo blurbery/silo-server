@@ -222,24 +222,38 @@ class Sim:
         run("docker", "network", "create", "sim")
         common = ["--network", "sim", "--shm-size", "512m", "-e", "POSTGRES_USER=silo", "-e", "POSTGRES_PASSWORD=silo"]
         run("docker", "run", "-d", "--name", "pg", *common, "-p", "127.0.0.1:5432:5432", "pgvector/pgvector:pg18", "-c", "max_connections=500")
-        run("docker", "run", "-d", "--name", "pgskew", *common, "-p", "127.0.0.1:5433:5432",
-            "-e", "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1", "-e", "FAKETIME=-3m", "-e", "FAKETIME_DONT_FAKE_MONOTONIC=1",
-            "pg-skewed", "-c", "max_connections=300")
-        for name, port in self.pg_ports.items():
-            dsn = f"postgres://silo:silo@127.0.0.1:{port}/silo?sslmode=disable"
-            for _ in range(90):
-                if subprocess.run(["psql", dsn, "-c", "SELECT 1"], capture_output=True).returncode == 0:
-                    break
-                time.sleep(1)
-            else:
-                raise RuntimeError(f"{name} did not start: " + run("docker", "logs", name))
-        skew = float(run("psql", "postgres://silo:silo@127.0.0.1:5433/silo", "-tAc", "SELECT extract(epoch FROM clock_timestamp())")) - time.time()
-        print(f"skewed database clock is {skew:.0f} s from the servers' clock", flush=True)
-        self.results["database_clock_skew_seconds"] = round(skew)
+        self.wait_pg("pg")
         write_seed(os.path.join(self.seeds, "small.json.gz"), SMALL_ITEMS, 40)
         write_seed(os.path.join(self.seeds, "large.json.gz"), LARGE_ITEMS, 600)
         for f in sorted(os.listdir(self.seeds)):
             print(f, os.path.getsize(os.path.join(self.seeds, f)), "bytes", flush=True)
+
+    def wait_pg(self, name):
+        dsn = f"postgres://silo:silo@127.0.0.1:{self.pg_ports[name]}/silo?sslmode=disable"
+        for _ in range(60):
+            if subprocess.run(["psql", dsn, "-c", "SELECT 1"], capture_output=True).returncode == 0:
+                return
+            time.sleep(1)
+        p = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
+        raise RuntimeError(f"{name} did not start: {p.stdout[-3000:]} {p.stderr[-3000:]}")
+
+    def skewed_postgres(self):
+        """A PostgreSQL whose clock is three minutes behind. The data directory
+        is created first with the real clock."""
+        common = ["-d", "--name", "pgskew", "--network", "sim", "--shm-size", "512m", "-e", "POSTGRES_USER=silo", "-e", "POSTGRES_PASSWORD=silo",
+                  "-v", "pgskew:/var/lib/postgresql", "-p", "127.0.0.1:5433:5432"]
+        run("docker", "run", *common, "pg-skewed")
+        self.wait_pg("pgskew")
+        time.sleep(3)
+        self.wait_pg("pgskew")
+        run("docker", "stop", "pgskew")
+        run("docker", "rm", "pgskew")
+        run("docker", "run", *common, "-e", "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1", "-e", "FAKETIME=-180s",
+            "-e", "FAKETIME_DONT_FAKE_MONOTONIC=1", "-e", "NO_FAKE_STAT=1", "pg-skewed", "-c", "max_connections=300", "-c", "io_method=sync")
+        self.wait_pg("pgskew")
+        now = float(run("psql", "postgres://silo:silo@127.0.0.1:5433/silo", "-tAc", "SELECT extract(epoch FROM clock_timestamp())"))
+        self.skew = round(now - time.time())
+        print(f"skewed database clock is {self.skew} s from the servers' clock", flush=True)
 
     # Scenarios ---------------------------------------------------------------
 
@@ -334,7 +348,9 @@ class Sim:
         return s
 
     def clock(self):
+        self.skewed_postgres()
         s = Stack(self, "clock", 8105, pg="pgskew")
+        s.result["database_clock_minus_server_clock_seconds"] = self.skew
         a = s.start_server("-a")
         s.setup()
         lock = subprocess.Popen(["psql", s.dsn, "-q"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

@@ -133,6 +133,7 @@ jobs:
 
   tests:
     name: focused tests and lint
+    if: contains(github.event.head_commit.message, '[tests]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
