@@ -129,7 +129,7 @@ func (m *Manager) EnsureFuturePartitions(ctx context.Context) error {
 // createPartition creates one partition unless it already exists, which needs no
 // lock on the parent.
 func (m *Manager) createPartition(ctx context.Context, name string, lower, upper time.Time) error {
-	tx, err := m.beginWithLockTimeout(ctx)
+	tx, err := m.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
