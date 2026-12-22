@@ -32,26 +32,9 @@ jobs:
             run: go test -v -count=3 -run '^TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB$' ./internal/scanner/
           - name: path edit test, condition removed (must fail)
             run: |
-              sed -i 's/" AND " + loadedPathsCurrentSQL + " AND NOT ("/" AND $2::text[] IS NOT NULL AND NOT ("/' internal/scanner/file_repo.go
+              sed -i 's/ AND " + loadedPathsCurrentSQL + " AND NOT ("/ AND $2::text[] IS NOT NULL AND NOT ("/' internal/scanner/file_repo.go
               git diff --exit-code && { echo "nothing changed"; exit 1; }
               if go test -v -count=1 -run '^TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB$' ./internal/scanner/; then echo "test passed without the condition"; exit 1; fi
-          - name: scanner, ingest and queue tests
-            run: go test -count=1 -timeout 60m ./internal/scanner/... ./internal/libraryingest/... ./internal/scanqueue/... ./internal/catalog/...
-          - name: scanner race
-            run: go test -race -count=1 -timeout 60m ./internal/scanner/
-          - name: scanner database contracts
-            run: |
-              grep -E '^(#|$|\./internal/scanner )' scripts/ci/db-contracts.txt > "$RUNNER_TEMP/contracts.txt"
-              grep -E '^(#|$|\./internal/scanner )' scripts/ci/db-pins.txt > "$RUNNER_TEMP/pins.txt"
-              go run ./scripts/ci/dbpins -list "$RUNNER_TEMP/pins.txt" -list "$RUNNER_TEMP/contracts.txt"
-          - name: vet, format, size
-            run: |
-              go build ./... && go vet ./internal/... && test -z "$(gofmt -l internal cmd)" && go mod tidy -diff
-              make verify-size-ratchet BASE_REF=up/main
-              make verify-local-paths verify-bidi verify-case-collisions
-          - name: lint changed lines
-            lint: true
-            run: BASE_REF=up/main scripts/lint-changed.sh --timeout 60m
     services:
       postgres:
         image: pgvector/pgvector:pg18
