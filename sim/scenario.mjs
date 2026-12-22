@@ -193,7 +193,7 @@ async function startPlaying(page, kind) {
   await page.goto(`${base}/item/${ids[kind]}`, { waitUntil: "networkidle" });
   await skipTour(page);
   await page
-    .getByRole("button", { name: /^Resume/ })
+    .getByRole("button", { name: kind === "book" ? /^Resume/ : /^(Resume|Play)$/ })
     .first()
     .click();
   const choice = page.getByRole("button", { name: /^Resume at/ });
