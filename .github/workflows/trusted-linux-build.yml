@@ -50,6 +50,8 @@ jobs:
       packages: write
 
     steps:
+      # Fork: /web/embed_node.go is for the unsigned darwin node, which the
+      # Dockerfile compiles when no signed one was built.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +64,7 @@ jobs:
             !/web/assets-source/
             ${{ github.event_name == 'workflow_run' && '!/web/' || '' }}
             /web/embed.go
+            /web/embed_node.go
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
