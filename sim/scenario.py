@@ -137,7 +137,9 @@ class Play:
             elif line.startswith("#EXTINF"):
                 dur = float(line.split(":")[1].split(",")[0])
             elif line and not line.startswith("#"):
-                self.segments[int(re.search(r"seg_(\d+)", line)[1])] = (round(start, 2), urllib.parse.urljoin(self.playlist_url, line))
+                # A source-aligned playlist may stand in for time before its first segment.
+                if m := re.search(r"seg_(\d+)", line):
+                    self.segments[int(m[1])] = (round(start, 2), urllib.parse.urljoin(self.playlist_url, line))
                 start += dur
         self.ended = "#EXT-X-ENDLIST" in text
 
@@ -260,15 +262,18 @@ class Sim:
         ahead = play.fetch_all(range(at, at + 16))
         behind = play.fetch_all(range(at - 10, at))
         settled = play.fetch_all(range(at, at + 16))
+        done = {"position": position, "segment_at_position": at, "switch_status": status, "switch_ms": took,
+                "before_switch": first, "ahead": ahead, "behind": behind, "ahead_again": settled, "after_reload": []}
         # The playlist a client that asks for it again would get.
         play.load()
         numbers = sorted(play.segments)
-        now = max(n for n in numbers if play.segments[n][0] <= max(position, play.segments[numbers[0]][0]))
-        reloaded = play.fetch_all(range(now, now + 6))
+        now = max([n for n in numbers if play.segments[n][0] <= position] or numbers[:1], default=None)
+        if now is not None:
+            done["after_reload"] = play.fetch_all(range(now, now + 6))
         play.report("Stopped", position)
         time.sleep(1)
-        return {"position": position, "segment_at_position": at, "switch_status": status, "switch_ms": took,
-                "before_switch": first, "ahead": ahead, "behind": behind, "ahead_again": settled, "after_reload": reloaded, "ffmpeg": self.restarts(offset)}
+        done["ffmpeg"] = self.restarts(offset)
+        return done
 
     def seek(self):
         """Seeks far ahead and back on one track: the segments made earlier must
@@ -302,9 +307,16 @@ class Sim:
             got = [play.finish(play.fetch(n, timeout=20)) for n in (100, 101, 102)]
             jump.join()
             time.sleep(0.5)
+            later = []
+            if any(g["status"] != 200 for g in got):
+                # Does the stream recover while the client keeps reporting?
+                for wait in (5, 15):
+                    time.sleep(wait)
+                    play.report("Progress", 201.3, FRENCH)
+                    later.append(play.fetch(100, timeout=20)["status"])
             runs = self.restarts(offset)
             play.report("Stopped", 201)
-            row = {"trial": i, "delay_ms": round(delay * 1000), "switch_status": status, "ffmpeg": runs,
+            row = {"trial": i, "delay_ms": round(delay * 1000), "switch_status": status, "ffmpeg": runs, "status_after_5s_and_20s": later,
                    "segments": [{k: g.get(k) for k in ("segment", "status", "language", "error")} for g in got]}
             row["served_french"] = all(g["status"] == 200 and g["language"] == "French" for g in got)
             out.append(row)
@@ -375,7 +387,7 @@ def main():
     save()
     bad = [t for t in r if not t["served_french"]]
     parts.append(f"### Switch during a jump ahead\n{len(r) - len(bad)} of {len(r)} trials served French at the new position.\n```\n" +
-                 "\n".join(json.dumps({k: t[k] for k in ("trial", "delay_ms", "switch_status", "segments")}) for t in bad[:12]) + "\n```")
+                 "\n".join(json.dumps({k: t[k] for k in ("trial", "delay_ms", "switch_status", "segments", "status_after_5s_and_20s")}) for t in bad[:12]) + "\n```")
     with open(os.path.join(args.out, "summary.md"), "w") as f:
         f.write("\n\n".join(parts) + "\n")
     print("\n\n".join(parts))
