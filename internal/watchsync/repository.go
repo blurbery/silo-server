@@ -68,6 +68,7 @@ type Repository interface {
 	UpdateRatingCursors(ctx context.Context, connectionID, providerAccountID string, remove []string, set map[string]string) error
 	WithRatingSyncLock(ctx context.Context, connectionID string, wait bool, fn func(context.Context) error) (bool, error)
 	WithTokenRefreshLock(ctx context.Context, connectionID string, fn func(context.Context) error) error
+	WithWatchedExportLock(ctx context.Context, connectionID string, fn func(context.Context) error) (bool, error)
 	ListDroppedEventConnections(ctx context.Context, userID int, profileID string) ([]Connection, error)
 	ListDroppedSyncStates(ctx context.Context, connectionID, providerAccountID string, seriesIDs []string) ([]DroppedSyncState, error)
 	UpsertDroppedSyncStates(ctx context.Context, states []DroppedSyncState) error
@@ -162,6 +163,9 @@ type PostgresRepository struct {
 	// tokenRefreshLock serializes a connection's token refresh; see
 	// WithTokenRefreshLock.
 	tokenRefreshLock connectionLock
+	// watchedExportLock admits one run at a time to a connection's watched
+	// export; see WithWatchedExportLock.
+	watchedExportLock connectionLock
 	// Only the session cap is needed here. Row locks order party starts.
 	partyStartLock connectionLock
 }
@@ -181,6 +185,10 @@ type connectionLock struct {
 	// connections; see sessionLimit.
 	sessionsOnce sync.Once
 	sessions     chan struct{}
+	// sessionWait, when set, makes a try wait up to this long for one of those
+	// sessions, then fail with errLockSessionsBusy, instead of reporting the
+	// lock as held when other connections use them all; see waitForLockSession.
+	sessionWait time.Duration
 }
 
 // maxLockSessions bounds the database sessions one node opens for each lock
@@ -202,6 +210,8 @@ func NewPostgresRepository(pool *pgxpool.Pool, cipher *secret.Cipher) *PostgresR
 	r := &PostgresRepository{pool: pool, cipher: cipher, now: time.Now}
 	r.ratingLock.class, r.ratingLock.name = ratingSyncLockClass, "rating sync"
 	r.tokenRefreshLock.class, r.tokenRefreshLock.name = tokenRefreshLockClass, "token refresh"
+	r.watchedExportLock.class, r.watchedExportLock.name = watchedExportLockClass, "watched export"
+	r.watchedExportLock.sessionWait = maxExportSessionWait
 	return r
 }
 
@@ -985,8 +995,9 @@ func (r *PostgresRepository) DeleteRatingSyncStates(ctx context.Context, connect
 
 // Advisory lock classes, one per connectionLock.
 const (
-	ratingSyncLockClass   = 0x57535254
-	tokenRefreshLockClass = 0x57535446
+	ratingSyncLockClass    = 0x57535254
+	tokenRefreshLockClass  = 0x57535446
+	watchedExportLockClass = 0x57535745
 )
 
 // WithRatingSyncLock runs fn while holding a cluster-wide advisory lock for the
@@ -1009,7 +1020,8 @@ func (r *PostgresRepository) WithTokenRefreshLock(ctx context.Context, connectio
 
 // withConnectionLock runs fn while holding lock's advisory lock for
 // connectionID. With wait false it reports false when the lock is held
-// elsewhere; with wait true it blocks until the lock is free or ctx ends. The
+// elsewhere, or when no session is free and the class has no sessionWait;
+// with wait true it blocks until the lock is free or ctx ends. The
 // lock lives on its own database session opened outside the pool, so holding
 // it never takes a pool connection that fn needs, even in a one-connection
 // pool. On this node only one caller per connection holds or waits for that
@@ -1036,16 +1048,22 @@ func (r *PostgresRepository) withConnectionLock(ctx context.Context, lock *conne
 	}
 	defer func() { <-slot }()
 
-	// A try that finds every session in use reports the lock as busy rather
-	// than waiting, so a scheduled sync moves on to its next connection.
+	// Unless the class sets a sessionWait, a try that finds every session in
+	// use reports the lock as busy rather than waiting, so a scheduled sync
+	// moves on to its next connection.
 	sessions := lock.sessionLimit(r.pool)
-	if wait {
+	switch {
+	case wait:
 		select {
 		case sessions <- struct{}{}:
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
-	} else {
+	case lock.sessionWait > 0:
+		if err := waitForLockSession(ctx, sessions, lock.sessionWait); err != nil {
+			return false, err
+		}
+	default:
 		select {
 		case sessions <- struct{}{}:
 		default:

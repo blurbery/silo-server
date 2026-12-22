@@ -950,9 +950,10 @@ func (s *Service) executeSyncRun(ctx context.Context, conn Connection, run SyncR
 		if !ok {
 			flowErrors = append(flowErrors, fmt.Sprintf("provider %q does not implement watched export", conn.Provider))
 		} else {
-			result, err := s.ExportWatched(ctx, conn, cfg, exporter)
+			result, warnings, err := s.exportWatchedOnce(ctx, conn, cfg, exporter)
 			run.OutboundFound = result.LocalFound
 			run.OutboundSent = result.Sent
+			run.Warning = appendWarning(run.Warning, warnings)
 			afterFlow("watched export", err)
 		}
 	}

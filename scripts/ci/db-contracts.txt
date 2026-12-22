@@ -1992,6 +1992,11 @@
 # Watch-sync admission commits one manual reservation across repository instances.
 ./internal/watchsync TestSyncRunAdmissionDB
 
+# Two servers syncing one connection at once send each play once, and a manual
+# sync near its deadline skips the export when every lock session is in use.
+./internal/watchsync TestScheduledSyncsSendAPlayOnceDB
+./internal/watchsync TestSyncSkipsExportWhenLockSessionsAreBusyDB
+
 # Backups: the full restore round trip (needs the PostgreSQL 18 client), the
 # manifest written last and the sweep, the cluster-wide subsystem lock, the
 # published status of the operation holding it, the nightly slot a scheduled

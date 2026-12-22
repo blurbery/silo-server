@@ -199,9 +199,11 @@ window coalesce. Older active rows are marked failed; that retirement commits
 even when its completion time causes a cooldown response.
 
 Scheduled insertion takes the same row lock and skips a live manual reservation
-within that window. Scheduled runs retain their existing overlap behavior with
-other scheduled runs and have no new timeout or takeover policy. A manual
-request can still retire an older scheduled row without stopping that worker.
+within that window. Every API node runs the scheduled sync, and admission does not
+stop scheduled runs on different nodes from overlapping. They have no timeout or
+takeover policy, and a manual request can retire an older scheduled row without
+stopping that worker. The watched-history export guards itself against the runs
+that overlap (see [Watched-history export](#watched-history-export)).
 Both producers reserve before taking the process-local execution guard, and only
 a newly created reservation starts work.
 
@@ -288,6 +290,29 @@ plugin must answer each play on its own. It reports `APPLIED` or `NO_CHANGE`
 only for a play the provider accepted, `REJECTED` for one the provider cannot
 take, and `RETRY` for one it cannot confirm. Silo records `APPLIED` as sent and
 never sends that play again.
+
+One sync at a time exports a connection's watched history. Runs on different nodes
+can overlap, and a play stays pending until the provider has answered, so two runs
+draining one backlog would send the same plays twice. The export therefore runs
+under a PostgreSQL advisory lock keyed by the connection (`WithWatchedExportLock`),
+held from the read of local history to the last stored result. A scheduled or manual
+run that finds the lock held skips the export with a warning and carries on with its
+other flows. The lock has no time limit, so it also covers a run longer than the
+sync interval. It lives on a database session outside the pool, at most four per
+node and never more than the pool's size. A run that finds them all in use waits up
+to a minute for one, and never into the last three minutes before its own deadline.
+Then it skips the export with a warning that says so, and its other flows still run.
+A skipped export sends nothing and is not queued to run later: its plays wait for
+the connection's next sync, unless the run holding the lock sends them.
+
+Once it holds the lock, a run reads the connection again. It sends nothing if watched
+export was turned off meanwhile, or, with a warning, if the connection moved to
+another provider account.
+
+PostgreSQL releases the lock when it closes the session of a node that died. The next
+sync then resumes the backlog, and resends the plays of a call whose results that node
+had not stored. A live mark-watched event sends only its own plays and does not take
+the lock.
 
 Mark unwatched keeps the plays in Silo's history, so Silo sends a provider no
 history removals: the server reports the `export_unwatched` capability as false
