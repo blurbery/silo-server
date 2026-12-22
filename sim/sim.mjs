@@ -139,6 +139,10 @@ async function openItem(view, title) {
 }
 const playButton = (page) => page.getByRole("button", { name: /^(Play|Resume)\b/ }).first();
 async function pressPlay(page, view, name) {
+  if (!(await playButton(page).isEnabled({ timeout: 5000 }).catch(() => false))) {
+    if (name) await shot(page, view, name);
+    return { play_button_enabled: false };
+  }
   await playButton(page).click({ timeout: 15000 });
   for (let i = 0; i < 40 && page.starts.length === 0; i++) await sleep(500);
   await page.waitForTimeout(6000);
@@ -168,15 +172,21 @@ try {
   }
   token = (await call("POST", "/api/v2/auth/setup", { ...admin, email: "admin@example.test", create_default_profile: true, default_profile_name: admin.username })).access_token;
   profileId = String((await call("GET", "/api/v2/profiles")).items[0].id);
+  // Local .nfo files only: the made-up ids must not be looked up at TMDB.
+  const defaults = await call("GET", "/api/v2/libraries/provider-defaults?library_type=movies");
+  const levels = defaults.levels.map((l) => ({
+    content_level: l.content_level,
+    entries: l.entries.map((e) => ({ plugin_installation_id: e.plugin_installation_id, capability_id: e.capability_id, priority: e.priority, enabled: e.local })),
+  }));
   for (const [name, paths] of Object.entries(LIBS)) {
-    const lib = await call("POST", "/api/v2/libraries", { name, type: "movies", paths, realtime_monitoring: false, trailer_kinds: [], trickplay_enabled: false, trickplay_generate: false, chapter_thumbnails_enabled: false, intro_detection_enabled: false });
+    const lib = await call("POST", "/api/v2/libraries", { name, type: "movies", paths, realtime_monitoring: false, trailer_kinds: [], trickplay_enabled: false, trickplay_generate: false, chapter_thumbnails_enabled: false, intro_detection_enabled: false, providers: { levels } });
     libId[name] = Number(lib.id);
   }
   await sleep(3000);
   await scanAll();
   for (let i = 0; i < 120 && Number(sql("SELECT count(DISTINCT content_id) FROM media_files WHERE content_id LIKE 'movie-tmdb-99000%'")) < 10; i++) await sleep(1000);
   await sleep(5000);
-  record("setup", { ...(await state()), files: files() });
+  record("setup", { ...(await state()), files: files(), items: sql("SELECT content_id, title, status FROM media_items ORDER BY 2,1").split("\n") });
   if (files().length !== 13 || contentId("Paper Mountain") === "" || sql(`SELECT count(*) FROM media_files WHERE content_id = '${contentId("Paper Mountain")}'`) !== "2") throw new Error("setup did not catalog the films as expected");
 
   browser = await chromium.launch({ channel: "chrome" });
@@ -185,12 +195,15 @@ try {
 
   // Round 1: drives A and C drop out, nobody scans, the drives come back.
   const scansBefore = scanCount();
-  const harbor = { desktop: await openItem("desktop", "Harbor Lights"), phone: await openItem("phone", "Harbor Lights") };
+  // A title of its own on each surface, opened before the drive goes, so both
+  // presses meet a file nobody has tried yet.
+  const only = { desktop: "Harbor Lights", phone: "Cedar Lane" };
+  const open = { desktop: await openItem("desktop", only.desktop), phone: await openItem("phone", only.phone) };
   await unmount("a", "c");
   record("round 1: drives A and C unmounted", { "/mnt/drive-a": fs.readdirSync("/mnt/drive-a"), "/mnt/drive-c": fs.readdirSync("/mnt/drive-c") });
   for (const v of ["desktop", "phone"]) {
-    record(`round 1: Play Harbor Lights (only on drive A), ${v}`, await pressPlay(harbor[v], v, "2-play-only-version-offline"));
-    await harbor[v].close();
+    record(`round 1: Play ${only[v]} (only on drive A), ${v}`, await pressPlay(open[v], v, "2-play-only-version-offline"));
+    await open[v].close();
   }
   record("round 1: Play Paper Mountain (1080p on A, 720p on B), Auto version, desktop", await play("desktop", "Paper Mountain", "3-play-other-version-online"));
   record("round 1: Play Silver Canyon (1080p on A, 720p on B), Auto version, phone", await play("phone", "Silver Canyon", "3-play-other-version-online"));
@@ -211,11 +224,12 @@ try {
   await sleep(2000);
   record("round 1: drives back, no scan yet", { ...(await state()), scans_since_unmount: scanCount() - scansBefore });
   for (const v of ["desktop", "phone"]) {
-    const page = await openItem(v, "Harbor Lights");
+    const page = await openItem(v, only[v]);
+    record(`round 1: drives back, no scan: ${only[v]} title page, ${v}`, { play_button_enabled: await playButton(page).isEnabled().catch(() => "no button") });
     await shot(page, v, "9-title-page-after-drive-returns");
     await page.close();
   }
-  for (const t of ["Harbor Lights", "Paper Mountain", "Linked River", "Winter Signal"]) record(`round 1: drives back, no scan: Play ${t}`, await play("desktop", t, t === "Harbor Lights" ? "10-play-after-drive-returns" : ""));
+  for (const t of ["Harbor Lights", "Cedar Lane", "Paper Mountain", "Linked River", "Winter Signal", "Quiet Orchard"]) record(`round 1: drives back, no scan: Play ${t}`, await play("desktop", t, t === "Harbor Lights" ? "10-play-after-drive-returns" : ""));
 
   record("recovery scan", { scans: await scanAll(), ...(await state()) });
 

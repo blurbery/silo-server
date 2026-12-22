@@ -136,6 +136,12 @@ jobs:
             run: |
               DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
               go test -count=1 -timeout 60m ./internal/api/handlers ./internal/fspath/... ./internal/rootcheck/... ./internal/scanner/...
+          - name: insights test on main
+            run: |
+              git checkout -q --detach "$BEFORE_REF" && make -s embed-stub
+              DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
+              date -u
+              go test -count=1 -run 'TestAdminInsightsQueriesAndHistoryFiltersDB' ./internal/api/handlers
           - name: race
             run: >-
               go test -race -count=3 -run 'MissingFile|OutOfReach|DanglingLinks|RootCheck|ShareADeadline|StatContext|AlternateFiles'
