@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FIX_REF: fix/provider-sync-single-node
-  BEFORE_REF: 3164ca79e87bed50735e5d0a609645d91b110973
+  FIX_REF: fix/watch-sync-one-server
+  BEFORE_REF: 0fcdb5926e04d8e93d636e427ef2169876712c26
 
 jobs:
   simulate:
