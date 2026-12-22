@@ -1,5 +1,5 @@
 // Signs in as the administrator, opens one title and screenshots its page and
-// its Edit Metadata dialog (General, then Tags & Genres, which holds the
+// its Edit Metadata dialog (General, then Dates & Ratings, which holds the
 // ratings) at desktop and phone width. It changes nothing.
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -62,7 +62,7 @@ for (const [size, options] of Object.entries(sizes)) {
     await page.waitForTimeout(700);
     await shot("dialog");
     notes.push(`${label} ${size}: dialog title field "${await dialog.getByLabel("Title", { exact: true }).first().inputValue()}"`);
-    await dialog.getByText("Tags & Genres").first().click();
+    await dialog.getByText("Dates & Ratings").first().click();
     await page.waitForTimeout(500);
     const imdb = dialog.getByText("IMDb", { exact: false }).first();
     if (await imdb.count()) await imdb.scrollIntoViewIfNeeded();
