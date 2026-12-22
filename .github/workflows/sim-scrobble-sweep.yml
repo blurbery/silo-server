@@ -171,7 +171,7 @@ jobs:
           SIM_SHA: ${{ steps.rev.outputs.short }}
         run: |
           openssl rand -base64 48 > "$RUNNER_TEMP/secret-key"
-          python3 -I harness/sim/scenario.py --rev "$SIM_REV" --sha "$SIM_SHA" --out "$RUNNER_TEMP/sim-out" --resweep
+          python3 -I harness/sim/scenario.py --rev "$SIM_REV" --sha "$SIM_SHA" --out "$RUNNER_TEMP/sim-out"
 
       - name: Write the job summary
         if: always()

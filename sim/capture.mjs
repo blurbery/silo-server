@@ -32,7 +32,11 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
         await page.waitForLoadState("networkidle");
       }
       const skip = page.getByRole("button", { name: "Skip tour" });
-      if (await skip.isVisible().catch(() => false)) await skip.click();
+      if (await skip.isVisible().catch(() => false)) {
+        // The card animates in, so press the button without waiting for it to settle.
+        await skip.dispatchEvent("click");
+        await skip.waitFor({ state: "hidden", timeout: 10000 });
+      }
     };
     await settle();
     await page.goto(base + "/admin", { waitUntil: "networkidle" });
