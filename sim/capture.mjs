@@ -19,7 +19,8 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
   const page = await context.newPage();
   const settle = async () => {
     if (new URL(page.url()).pathname.startsWith("/profiles")) {
-      await page.getByText("Viewer", { exact: true }).first().click();
+      // The app may leave the picker by itself first; the URL wait decides.
+      await page.getByText("Viewer", { exact: true }).first().click({ timeout: 5000 }).catch(() => {});
       await page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout: 30000 });
       await page.waitForLoadState("networkidle");
     }
@@ -36,6 +37,7 @@ for (const [size, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
     await page.click('button[type="submit"]');
     await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
     await page.waitForLoadState("networkidle");
+    await page.waitForTimeout(3000);
     await settle();
     for (const [label, url] of [["library", `/library/${library}?tab=library`], ["watchlist", "/watchlist"]]) {
       const name = `${rev}-${label}-${size}`;
