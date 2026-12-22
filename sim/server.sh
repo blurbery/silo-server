@@ -12,12 +12,12 @@ run="$RUNNER_TEMP/server-$name"
 pidfile="$run/silo.pid"
 case "$action" in
   start)
-    mkdir -p "$run"/{plugins,artwork,transcode,downloads,net}
+    mkdir -p "$run"/{plugins,transcode,downloads,net} "$RUNNER_TEMP/artwork"
     chmod 700 "$run/plugins"
     export SECRET_KEY; SECRET_KEY=$(cat "$RUNNER_TEMP/secret-key")
     export REDIS_URL='redis://127.0.0.1:6379' MODE=integrated PORT=$port JF_PORT=$jf ABS_PORT=$abs
     export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0 SILO_BACKUP_ENABLED=false SILO_SCANNER_REALTIME_MONITORING=false
-    export SILO_PLUGIN_CACHE_DIR="$run/plugins" SILO_ARTWORK_PATH="$run/artwork" SILO_TRANSCODE_DIR="$run/transcode"
+    export SILO_PLUGIN_CACHE_DIR="$run/plugins" SILO_ARTWORK_PATH="$RUNNER_TEMP/artwork" SILO_TRANSCODE_DIR="$run/transcode"
     export SILO_DOWNLOAD_ARTIFACT_DIR="$run/downloads" SILO_NET_DIR="$run/net" HOSTNAME="sim-$name"
     cd "$run"
     echo "=== start $(date -u +%FT%TZ)" >> "$RUNNER_TEMP/silo-$name.log"
