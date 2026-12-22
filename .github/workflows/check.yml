@@ -1,0 +1,47 @@
+name: watch-export-batching revert check
+on:
+  push:
+    branches: ['sim/watch-export-batching-revert']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env: {POSTGRES_USER: silo, POSTGRES_PASSWORD: silo, POSTGRES_DB: silo}
+        ports: ['5432:5432']
+        options: >-
+          --shm-size 256m --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 3s --health-retries 30
+    env:
+      CGO_ENABLED: '1'
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      SILO_SKIP_BACKUP_BEFORE_MIGRATE: 'true'
+      SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: fix/watch-export-batching, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: sim, persist-credentials: false}
+      - run: |
+          git log -1 --format='tested commit %H %s'
+          git remote add up https://github.com/Silo-Server/silo-server.git && git fetch -q up main
+          mv sim/zz_test.go.txt internal/watchsync/zz_watch_test.go && rm -rf sim
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go mod download && make -s embed-stub
+      - run: DATABASE_URL="$SILO_TEST_DATABASE_URL" go run ./cmd/silo/ --migrate-only > /dev/null
+      - name: with the fix
+        run: go test -count=1 -v -run 'TestUpsertHistoryExportsDB|TestZZCount' ./internal/watchsync 2>&1 | grep -E '^(--- |COUNT|ok|FAIL|panic|\s+\S+_test.go|\S+\.go:)' ; exit ${PIPESTATUS[0]}
+      - name: without the fix
+        if: always()
+        run: |
+          base=$(git merge-base HEAD up/main); echo "base $base"
+          git checkout -q "$base" -- internal/watchsync/repository.go
+          git status --short
+          go test -count=1 -v -run 'TestUpsertHistoryExportsDB|TestZZCount' ./internal/watchsync 2>&1 | grep -E '^(--- |COUNT|ok|FAIL|panic|\s+\S+_test.go|\S+\.go:)' | head -60 ; true
