@@ -359,11 +359,12 @@ class Sim:
 
     def killed(self):
         self.start("b")
-        delay(0.2, 0.5, killed=[0.5, 6])
+        delay(0.2, 0.5, killed=[8, 0.5])
         self.connect("simkl", "killed", export_watched_enabled=True)
         since = utc()
         self.run_now("a")
-        wait("A's second batch", lambda: sum(c["account"] == "killed" and c["kind"] == "history write" for c in stub()["calls"]) >= 2, 120, 0.1)
+        wait("A's export", lambda: any(c["account"] == "killed" and c["kind"] == "history read" for c in stub()["calls"]), 60, 0.1)
+        time.sleep(1)
         before = export_locks()
         server("kill", "a")
         killed = utc()
@@ -373,7 +374,7 @@ class Sim:
         self.schedule(INTERVAL, node="b")
         delay(0.2, 0.5)
         wait("a scheduled run on B", lambda: self.rounds(killed) >= 1, 3 * INTERVAL, 1)
-        self.step("7-killed", "Server A was killed while Simkl answered its second batch. Server B's next scheduled sync followed", since, ("killed",),
+        self.step("7-killed", "Server A was killed during its export, before it had sent a play. Server B's next scheduled sync followed", since, ("killed",),
                   {"killed_at": killed, "export_locks_before_kill": before, "export_locks_one_second_after": after})
 
     def run(self):
