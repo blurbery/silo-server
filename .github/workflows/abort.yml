@@ -1,0 +1,23 @@
+name: stream abort teardown check
+on:
+  push:
+    branches: ['sim/abort-live']
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: {CGO_ENABLED: '1', GOPRIVATE: 'github.com/Silo-Server/*', GONOSUMDB: 'github.com/Silo-Server/*'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 4, persist-credentials: false}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go mod download && make -s embed-stub
+      - run: go test -count=1 -run 'Stream|SubtitleFont|Abort' ./internal/api/handlers
+      - name: must fail without the change
+        run: |
+          git show HEAD~2:internal/api/handlers/stream.go > internal/api/handlers/stream.go
+          if go test -count=1 -run TestStreamAbortStopsTheTranscode ./internal/api/handlers; then echo '::error::passed without the change'; exit 1; fi
