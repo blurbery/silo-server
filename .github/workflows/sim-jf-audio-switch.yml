@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BEFORE_REF: f95815bc4e
+  BEFORE_REF: f95815bc413d97c0848753c05eae2de3af90c3a2
   FIX_REF: fix/jellyfin-audio-switch-segments
   CGO_ENABLED: '1'
   GOPRIVATE: github.com/Silo-Server/*
