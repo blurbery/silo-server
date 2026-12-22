@@ -8,21 +8,24 @@ const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, v, i, all) => (v.startsWith("--") ? [...acc, [v.slice(2), all[i + 1]]] : acc), []),
 );
 const { state, rev, out } = args;
-const { base, admin, tv, movies } = JSON.parse(fs.readFileSync(state, "utf8"));
+const { base, admin, tv, movies, gems, forgotten } = JSON.parse(fs.readFileSync(state, "utf8"));
 fs.mkdirSync(out, { recursive: true });
 const rule = `groups[0][match]=all&groups[0][rules][0][field]=in_progress&groups[0][rules][0][op]=is&groups[0][rules][0][value]=true`;
 const home = ["home", "/"];
+const row = (id, title) => `/catalog?${new URLSearchParams({ source: "section", scope: "home", section_id: id, title })}`;
 const plays = ["tv-plays", `/library/${tv}?tab=library&sort=plays&order=desc`];
 const PAGES = {
   Viewer: [
     home,
+    ["hidden-gems", row(gems, "Hidden Gems")],
+    ["forgotten-favorites", row(forgotten, "Forgotten Favorites")],
     plays,
     ["tv-progress", `/library/${tv}?tab=library&sort=progress&order=desc`],
     ["tv-in-progress", `/library/${tv}?tab=library&${rule}`],
     ["movies-plays", `/library/${movies}?tab=library&sort=plays&order=desc`],
     ["movies-progress", `/library/${movies}?tab=library&sort=progress&order=desc`],
   ],
-  Newcomer: [home, plays],
+  Newcomer: [["hidden-gems", row(gems, "Hidden Gems")], plays],
 };
 
 const browser = await chromium.launch();

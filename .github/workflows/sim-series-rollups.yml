@@ -132,7 +132,7 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:d=2 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/sample.mkv"
           n=0
           for pair in 1b3a4b:d98c5f 3b1f4a:e0a36b 14452f:c9d48a 4a1f1f:e8b27d 1f2d5a:8fc1e3 4b3a12:f0d58a 0f4a4a:e58f7b 3a3a3a:c7c7c7 5a1f3f:f2a7b5 23401a:e3e08c 1a1a3f:a58be0 5a3416:f3c89b 402040:9fe0c0; do
-            ffmpeg -loglevel error -f lavfi -i "gradients=s=400x600:c0=0x${pair%:*}:c1=0x${pair#*:}:x0=0:y0=0:x1=400:y1=600" -frames:v 1 "$art/poster$n.jpg"
+            ffmpeg -loglevel error -f lavfi -i "gradients=s=400x600:c0=0x${pair%:*}:c1=0x${pair#*:}:x0=0:y0=0:x1=400:y1=600:seed=$n" -frames:v 1 "$art/poster$n.jpg"
             n=$((n+1))
           done
           python3 -I harness/sim/media.py "$RUNNER_TEMP/media/ready" "$RUNNER_TEMP/sample.mkv" "$art"

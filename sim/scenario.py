@@ -211,14 +211,18 @@ class Sim:
                         seen[f"{label}: {sort} {order}"] = self.query(profile, **scope, sort=sort, order=order)
             for sort in ("plays", "progress"):
                 seen[f"All titles: {sort} desc"] = self.query(profile, type="video", sort=sort, order="desc")
+            collection = self.call("POST", "/api/v2/collections", {"name": "Started", "collection_type": "smart", "query_definition": {
+                "match": "all", "groups": started, "sort": {"field": "title", "order": "asc"}}}, profile)["id"]
+            seen["Smart collection, in progress"] = [t for t, _ in self.query(profile, source="user_collection", collection_id=collection)]
             self.report["profiles"][profile] = seen
+        self.rows = layout
 
     def run(self):
         self.setup()
         self.seed()
         self.look()
         with open(os.environ["RUNNER_TEMP"] + "/capture.json", "w") as f:
-            json.dump({"base": API, "admin": self.admin, "tv": self.libraries["series"], "movies": self.libraries["movies"]}, f)
+            json.dump({"base": API, "admin": self.admin, "tv": self.libraries["series"], "movies": self.libraries["movies"], "gems": self.rows["Hidden Gems"], "forgotten": self.rows["Forgotten Favorites"]}, f)
 
     def save(self):
         os.makedirs(self.args.out, exist_ok=True)
