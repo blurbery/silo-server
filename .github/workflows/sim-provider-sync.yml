@@ -137,6 +137,13 @@ jobs:
           path: ${{ runner.temp }}/silo
           key: sim-silo-${{ steps.rev.outputs.short }}
 
+      - name: Install Playwright
+        working-directory: harness/sim
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+
       - name: Make 250 five-second test films
         run: |
           ffmpeg -loglevel error -f lavfi -i color=c=black:s=320x180:r=10 -f lavfi -i anullsrc=r=48000:cl=stereo -t 5 \

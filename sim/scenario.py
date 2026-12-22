@@ -202,6 +202,12 @@ class Sim:
             WHERE r.started_at>='{since}' ORDER BY r.started_at""")
         return [dict(zip(cols, r)) for r in found]
 
+    def capture(self, label, profile):
+        with open(f"{TMP}/capture.json", "w") as f:
+            json.dump({"base": API["a"], "admin": self.admin}, f)
+        subprocess.run(["node", "capture.mjs", "--state", f"{TMP}/capture.json", "--rev", self.args.rev, "--label", label, "--profile", profile,
+                        "--out", self.args.out], cwd=HERE, check=False)
+
     def save(self):
         os.makedirs(self.args.out, exist_ok=True)
         with open(f"{self.args.out}/{self.args.rev}-results.json", "w") as f:
@@ -283,6 +289,8 @@ class Sim:
         time.sleep(INTERVAL + 5)  # long enough that each server's first sync is due at once
         since = utc()
         self.start("a", "b", "c")
+        wait("the first scheduled run on each server", lambda: self.rounds(since) >= 3, 5 * INTERVAL, 1)
+        self.capture("after-first-syncs", "evening")
         wait("three scheduled runs on each server", lambda: self.rounds(since) >= 9, 10 * INTERVAL, 2)
         self.step("2-three-servers", "Servers A, B and C were started together. Three scheduled syncs on each", since, ("evening",))
 
