@@ -1736,9 +1736,23 @@ func (qb *QueryBuilder) consumeIntArgs(values []int) ([]string, []any) {
 	return placeholders, args
 }
 
+// progressSortPlan orders titles by how far the profile is into them: the
+// resume point over the runtime, or for a series the watched share of its
+// episodes (seriesProgressJoin). A title that is untouched or finished has no
+// progress and sorts last.
 func (qb *QueryBuilder) progressSortPlan() (string, []string, []any) {
 	if qb.mediaScope == "ebook" {
 		return qb.ebookProgressSortPlan()
+	}
+	// As in dateViewedSortPlan, only a scope that can hold a series pays for
+	// the lookup in episodes. Such a scope also leaves out rows without a
+	// resume point, which have no ratio: they are the finished episodes, most
+	// of a long history.
+	holdsSeries := MediaScopeMatchesItemType(qb.mediaScope, "series")
+	resumableOnly := ""
+	if holdsSeries {
+		resumableOnly = `
+			  AND uwp.position_seconds > 0`
 	}
 	joinSQL := fmt.Sprintf(
 		`LEFT JOIN (
@@ -1756,15 +1770,21 @@ func (qb *QueryBuilder) progressSortPlan() (string, []string, []any) {
 			   AND hhi.profile_id = $%d
 			   AND hhi.media_item_id = uwp.media_item_id
 			WHERE uwp.user_id = $%d
-			  AND uwp.profile_id = $%d
+			  AND uwp.profile_id = $%d%s
 		) sort_progress ON sort_progress.content_id = %s.content_id`,
 		qb.argIdx,
 		qb.argIdx+1,
 		qb.argIdx,
 		qb.argIdx+1,
+		resumableOnly,
 		qb.alias,
 	)
-	return "sort_progress.progress_ratio", []string{joinSQL}, []any{qb.userID, qb.profileID}
+	expr, joins := "sort_progress.progress_ratio", []string{joinSQL}
+	if holdsSeries {
+		joins = append(joins, qb.seriesProgressJoin())
+		expr = "COALESCE(sort_series_progress.progress_ratio, sort_progress.progress_ratio)"
+	}
+	return expr, joins, []any{qb.userID, qb.profileID}
 }
 
 func (qb *QueryBuilder) ebookProgressSortPlan() (string, []string, []any) {

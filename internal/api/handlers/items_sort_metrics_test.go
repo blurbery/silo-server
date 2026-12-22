@@ -110,15 +110,23 @@ func TestListSortMetricsIncludesEbookReaderProgress(t *testing.T) {
 }
 
 // TestListSortMetricsDatesSeriesByEpisodeViews checks that a series card in a
-// date viewed or plays sort shows its store rollup's latest episode play or
-// play count, since plays are recorded against episodes (#4638).
+// date viewed, plays or progress sort shows its store rollup's latest episode
+// play, play count or watched share, since plays are recorded against episodes
+// (#4638).
 func TestListSortMetricsDatesSeriesByEpisodeViews(t *testing.T) {
 	ctx := context.Background()
 	store := seriesViewedAtStore{UserStore: newProfileTestStore(t), viewedAt: map[string]string{
 		"series-watched": "2026-05-28T10:00:00Z",
-	}, plays: map[string]int{"series-watched": 3}}
+	}, plays: map[string]int{"series-watched": 3}, counts: map[string]userstore.SeriesWatchCounts{
+		"series-watched":  {TotalEpisodes: 4, WatchedCount: 1, InProgressCount: 1},
+		"series-started":  {TotalEpisodes: 4, InProgressCount: 1},
+		"series-finished": {TotalEpisodes: 4, WatchedCount: 4},
+		"series-unseen":   {TotalEpisodes: 4},
+	}}
 	items := []*models.MediaItem{
 		{ContentID: "series-watched", Type: "series", Title: "Watched"},
+		{ContentID: "series-started", Type: "series", Title: "Started"},
+		{ContentID: "series-finished", Type: "series", Title: "Finished"},
 		{ContentID: "series-unseen", Type: "series", Title: "Unseen"},
 	}
 
@@ -137,15 +145,30 @@ func TestListSortMetricsDatesSeriesByEpisodeViews(t *testing.T) {
 	if got := metrics["series-unseen"]; got != nil {
 		t.Fatalf("unwatched series was counted: %#v", got)
 	}
+
+	metrics = (&ItemsHandler{}).listSortMetrics(ctx, items, "progress", catalog.AccessFilter{}, nil, store, 0, "profile-1")
+	for id, want := range map[string]float64{"series-watched": 0.25, "series-started": 0} {
+		if got := metrics[id]; got == nil || got.ProgressRatio == nil || *got.ProgressRatio != want {
+			t.Fatalf("%s progress metrics = %#v, want ratio %v", id, got, want)
+		}
+	}
+	if metrics["series-finished"] != nil || metrics["series-unseen"] != nil {
+		t.Fatalf("finished or unwatched series was given a progress: %#v", metrics)
+	}
 }
 
 // seriesViewedAtStore adds a fixed series rollup to a user store; only
-// SeriesLatestViewedAt and SeriesPlayCounts answer.
+// SeriesLatestViewedAt, SeriesPlayCounts and SeriesEpisodeWatchCounts answer.
 type seriesViewedAtStore struct {
 	userstore.UserStore
 	userstore.SeriesEpisodeRollupStore
 	viewedAt map[string]string
 	plays    map[string]int
+	counts   map[string]userstore.SeriesWatchCounts
+}
+
+func (s seriesViewedAtStore) SeriesEpisodeWatchCounts(context.Context, string, []string) (map[string]userstore.SeriesWatchCounts, error) {
+	return s.counts, nil
 }
 
 func (s seriesViewedAtStore) SeriesPlayCounts(context.Context, string, []string) (map[string]int, error) {

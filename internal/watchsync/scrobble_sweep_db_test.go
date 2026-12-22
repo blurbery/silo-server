@@ -135,7 +135,7 @@ func TestListEndedScrobblesDB(t *testing.T) {
 
 // A stop that could not be delivered goes out at a later server start, after
 // the row that recorded the play's end is gone. It must still carry the day of
-// the play, and an import of the provider's copy must recognise it.
+// the play, and an import of the provider's copy must recognize it.
 func TestScrobbleSweepKeepsThePlaysDateDB(t *testing.T) {
 	ctx := t.Context()
 	f := newSweepDBFixture(t)

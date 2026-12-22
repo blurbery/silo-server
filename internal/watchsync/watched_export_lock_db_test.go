@@ -32,6 +32,20 @@ func (p sentPlaysExporter) ExportHistory(_ context.Context, _ ServerConfig, _ Co
 	return result, err
 }
 
+// enableWatchedExport turns on conn's watched export. Saving the connection
+// again would keep the stored setting, as reconnecting an account does.
+func enableWatchedExport(t *testing.T, repo *PostgresRepository, conn Connection) Connection {
+	t.Helper()
+	if _, err := repo.pool.Exec(t.Context(), `UPDATE watch_provider_connections SET export_watched_enabled = true WHERE id = $1::uuid`, conn.ID); err != nil {
+		t.Fatal(err)
+	}
+	saved, ok, err := repo.GetConnectionByID(t.Context(), conn.ID)
+	if err != nil || !ok {
+		t.Fatalf("connection %s: found %v, err %v", conn.ID, ok, err)
+	}
+	return saved
+}
+
 // Every API server runs the scheduled sync. While one sends a connection's
 // history, another leaves it alone instead of sending the same plays again,
 // and sends later plays once the first has finished.
@@ -39,11 +53,7 @@ func TestScheduledSyncsSendAPlayOnceDB(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	repo, conn, now := newSyncStateTestConnection(t)
-	conn.ExportWatchedEnabled = true
-	conn, err := repo.UpsertConnection(ctx, conn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn = enableWatchedExport(t, repo, conn)
 	db := openUserDB(t)
 	addPlay := func(id string, watchedAt time.Time) {
 		t.Helper()
@@ -111,11 +121,7 @@ func TestScheduledSyncsSendAPlayOnceDB(t *testing.T) {
 // would use up the time its other flows need and fail the run.
 func TestSyncSkipsExportWhenLockSessionsAreBusyDB(t *testing.T) {
 	base, conn, now := newSyncStateTestConnection(t)
-	conn.ExportWatchedEnabled = true
-	conn, err := base.UpsertConnection(t.Context(), conn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn = enableWatchedExport(t, base, conn)
 	cfg := base.pool.Config()
 	cfg.MaxConns = 1 // one connection allows one lock session
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)

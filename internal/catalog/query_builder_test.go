@@ -28,12 +28,17 @@ func TestMovieScopeSkipsSeriesPlayRollups(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		progress, err := qb.BuildSortPlan(QuerySort{Field: "progress", Order: "desc"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for what, sql := range map[string]string{
 			"in_progress rule": inProgress,
 			"plays sort":       strings.Join(plays.Joins, "\n"),
+			"progress sort":    strings.Join(progress.Joins, "\n"),
 		} {
-			if got := strings.Contains(sql, "JOIN episodes"); got != wantEpisodes {
-				t.Errorf("scope %q: %s joins episodes = %v, want %v\n%s", scope, what, got, wantEpisodes, sql)
+			if got := strings.Contains(sql, " episodes "); got != wantEpisodes {
+				t.Errorf("scope %q: %s reads episodes = %v, want %v\n%s", scope, what, got, wantEpisodes, sql)
 			}
 		}
 	}

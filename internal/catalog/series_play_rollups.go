@@ -100,6 +100,71 @@ func (qb *QueryBuilder) seriesPlaysJoin() string {
 	)
 }
 
+// seriesProgressJoin gives each series the profile is part way through its
+// watched share for progressSortPlan: watched episodes over available ones, by
+// the counts of userstore.SeriesWatchCounts, whose ProgressRatio a card shows.
+// An episode part way through starts its series but adds nothing to the share,
+// so a series with no episode finished is at 0. A finished series has no
+// ratio, like a finished movie, which keeps no resume point.
+//
+// The profile's rows are read once and grouped by title, before the join to
+// episodes, so an episode with both history and progress is looked up once.
+// The planner has no statistics for that grouping and expects few titles,
+// which favors looking each up by key in episodes and episode_libraries. That
+// stays linear in the profile's rows however many there turn out to be.
+//
+// Available episodes are then counted for the started series alone. The count
+// is a LATERAL aggregate, which PostgreSQL can only run once per series,
+// through an index on episodes(series_id); joined freely it could become an
+// aggregate over every episode in the catalog.
+func (qb *QueryBuilder) seriesProgressJoin() string {
+	return fmt.Sprintf(
+		`LEFT JOIN (
+			SELECT started.series_id AS content_id,
+				CASE
+					WHEN started.watched < available.total
+					THEN started.watched::double precision / available.total
+				END AS progress_ratio
+			FROM (
+				SELECT episodes.series_id, COUNT(*) FILTER (WHERE seen.watched) AS watched
+				FROM (
+					SELECT played.media_item_id, BOOL_OR(played.watched) AS watched
+					FROM (
+						SELECT uwh.media_item_id, TRUE AS watched
+						FROM user_watch_history uwh
+						WHERE uwh.user_id = $%[1]d
+						  AND uwh.profile_id = $%[2]d
+						  AND uwh.completed = TRUE
+						  AND %[4]s
+						UNION ALL
+						SELECT uwp.media_item_id, uwp.completed
+						FROM user_watch_progress uwp
+						LEFT JOIN user_history_hidden_items hhi
+							ON hhi.user_id = $%[1]d
+						   AND hhi.profile_id = $%[2]d
+						   AND hhi.media_item_id = uwp.media_item_id
+						WHERE uwp.user_id = $%[1]d
+						  AND uwp.profile_id = $%[2]d
+						  AND (uwp.completed = TRUE OR uwp.position_seconds > 0)
+						  AND (hhi.media_item_id IS NULL OR uwp.updated_at > hhi.hidden_before)
+					) played
+					GROUP BY played.media_item_id
+				) seen
+				JOIN episodes ON episodes.content_id = seen.media_item_id
+				WHERE %[5]s
+				GROUP BY episodes.series_id
+			) started
+			CROSS JOIN LATERAL (
+				SELECT COUNT(*) AS total
+				FROM episodes
+				WHERE episodes.series_id = started.series_id
+				  AND %[5]s
+			) available
+		) sort_series_progress ON sort_series_progress.content_id = %[3]s.content_id`,
+		qb.argIdx, qb.argIdx+1, qb.alias, HistoryCountsAsWatchedSQL("uwh"), episodeAvailabilityPredicate,
+	)
+}
+
 // seriesNotPlayedSQL keeps, for alias mi, every title that is not a series and
 // each series the viewer has not played. userArg and profileArg are the
 // viewer's placeholders. conditions ("AND ..." over the episode plays, alias

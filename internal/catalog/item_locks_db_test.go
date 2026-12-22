@@ -37,7 +37,7 @@ func lockedEdit() *MetadataUpdate {
 		Title: new("Edited"), SortTitle: new("edited"), OriginalTitle: new("Edited original"),
 		Overview: new("Edited overview"), Tagline: new("Edited tagline"),
 		Year: new(1999), Runtime: new(55), ContentRating: new("R"),
-		Genres: new([]string{"Comedy"}), Studios: new([]string{"Edited"}), Networks: new([]string{"Edited"}), Countries: new([]string{"DE"}),
+		Genres: new([]string{"Comedy"}), Studios: new([]string{"Edited"}), Networks: new([]string{"Edited"}), Countries: new([]string{"deu"}),
 		RatingTMDB: new(5.5), RatingRTCritic: new(40), RatingRTAudience: new(45),
 		ReleaseDate: new("1999-01-01"), FirstAirDate: new("1999-01-02"), LastAirDate: new("1999-01-03"),
 		AirTime: new("18:00"), AirTimezone: new("Europe/Berlin"),
@@ -48,7 +48,8 @@ func lockedEdit() *MetadataUpdate {
 // A refresh writes an item with whatever it read earlier. An edit an admin
 // saved and locked after that read must survive the write, for every lockable
 // field and the values kept beside it: the rating's age and the per-source
-// ratings. Once the locks are gone the same write applies.
+// ratings. Countries are stored as codes when the edit saves, since no refresh
+// rewrites them under the lock. Once the locks are gone the same write applies.
 func TestItemLockedFieldsSurviveUpsertDB(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()

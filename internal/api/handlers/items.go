@@ -1442,8 +1442,13 @@ func (h *ItemsHandler) listUserSortMetrics(
 
 	switch sortField {
 	case "progress":
+		seriesProgress := listSeriesProgress(ctx, items, store, profileID)
 		for _, item := range items {
 			if item == nil || item.ContentID == "" {
+				continue
+			}
+			if ratio, ok := seriesProgress[item.ContentID]; ok {
+				metrics[item.ContentID] = &sortMetricsResponse{ProgressRatio: &ratio}
 				continue
 			}
 			progress, ok := progressMap[item.ContentID]
@@ -1508,6 +1513,24 @@ func listSeriesViewedAt(ctx context.Context, items []*models.MediaItem, store us
 		return nil
 	}
 	return viewed
+}
+
+// listSeriesProgress returns the watched share of each series in items that
+// the profile is part way through, from the same episode counts as the card's
+// watched_count and unplayed_count. Without the store's rollup, or when it
+// fails, series get no share but other titles still do.
+func listSeriesProgress(ctx context.Context, items []*models.MediaItem, store userstore.UserStore, profileID string) map[string]float64 {
+	rollup, ok := store.(userstore.SeriesEpisodeRollupStore)
+	if !ok {
+		return nil
+	}
+	shares := make(map[string]float64)
+	for seriesID, counts := range loadEpisodeCounts(ctx, "series", rollup.SeriesEpisodeWatchCounts, profileID, seriesItemIDs(items)) {
+		if share, started := counts.ProgressRatio(); started {
+			shares[seriesID] = share
+		}
+	}
+	return shares
 }
 
 // listSeriesPlayCounts returns the finished plays of each series in items,
