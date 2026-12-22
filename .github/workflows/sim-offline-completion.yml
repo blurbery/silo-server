@@ -1,0 +1,263 @@
+# A film finished offline that syncs after another device saved newer progress.
+# Builds Silo at BEFORE_REF and FIX_REF on free ubuntu-24.04 runners and drives
+# each through the public API as two devices on one profile. A second job runs
+# the focused tests, the changed-line lint, and the tests merged with #6442.
+name: sim-offline-completion
+
+on:
+  push:
+    branches:
+      - 'sim/offline-completion*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sim-offline-completion-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIX_REF: fix/offline-completion-latch
+  BEFORE_REF: bc8566cd9
+
+jobs:
+  simulate:
+    name: simulate (${{ matrix.rev }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SIM_REV: ${{ matrix.rev }}
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev postgresql-client ffmpeg
+
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          sparse-checkout: |
+            sim
+          persist-credentials: false
+
+      - name: Check out the server source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Select the ${{ matrix.rev }} revision
+        id: rev
+        working-directory: src
+        run: |
+          if [ "$SIM_REV" = before ]; then ref="$BEFORE_REF"; else ref="origin/$FIX_REF"; fi
+          sha=$(git rev-parse --verify "${ref}^{commit}")
+          git checkout --quiet --detach "$sha"
+          echo "short=$(git rev-parse --short=9 "$sha")" >> "$GITHUB_OUTPUT"
+          git log -1 --format='%h %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+
+      - name: Build the web app
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vite build
+
+      - name: Build the server
+        working-directory: src
+        env:
+          CGO_ENABLED: '1'
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: go build -o "$RUNNER_TEMP/silo" ./cmd/silo/
+
+      - name: Install Playwright
+        working-directory: harness/sim
+        run: |
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install --with-deps chromium
+
+      - name: Make the films and books
+        run: |
+          mkdir -p "$RUNNER_TEMP/media/movies"
+          ffmpeg -loglevel error -f lavfi -i color=c=black:s=160x90:r=1 -f lavfi -i anullsrc=r=8000:cl=mono -t 7200 \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 8k -movflags +faststart "$RUNNER_TEMP/film.mp4"
+          i=0
+          for f in "Charade (1963)" "His Girl Friday (1940)" "Nosferatu (1922)" "The General (1926)" "Sherlock Jr (1924)" "Night of the Living Dead (1968)"; do
+            i=$((i + 1)); d="$RUNNER_TEMP/media/movies/$f"; mkdir -p "$d"; cp "$RUNNER_TEMP/film.mp4" "$d/$f.mp4"
+            ffmpeg -loglevel error -f lavfi -i "gradients=s=600x900:c0=0x5b2a5$i:c1=0x3f${i}f7d:x0=0:y0=0:x1=600:y1=900:d=1:r=1" -frames:v 1 "$d/poster.jpg"
+          done
+          for b in "The Paper Lighthouse" "The Glass Harbour"; do
+            d="$RUNNER_TEMP/media/audiobooks/Test Author/$b"; mkdir -p "$d"
+            ffmpeg -loglevel error -f lavfi -i "sine=frequency=220:sample_rate=22050:duration=7200" -c:a aac -b:a 32k \
+              -metadata title="$b" -metadata album="$b" -metadata artist="Test Author" -metadata album_artist="Test Author" \
+              -movflags +faststart -f mp4 "$d/$b.m4b"
+          done
+
+      - name: Start Silo
+        run: |
+          run="$RUNNER_TEMP/silo-run"
+          mkdir -p "$run"/{plugins,artwork,transcode,downloads,net}
+          chmod 700 "$run/plugins"
+          SECRET_KEY="$(openssl rand -base64 48)"; export SECRET_KEY
+          export REDIS_URL='redis://127.0.0.1:6379' MODE=integrated PORT=8080 JF_PORT=8096 ABS_PORT=13378
+          export POSTGRES_TUNE=off SILO_SHUTDOWN_DELAY=0 SILO_BACKUP_ENABLED=false SILO_SCANNER_REALTIME_MONITORING=false
+          export SILO_PLUGIN_CACHE_DIR="$run/plugins" SILO_ARTWORK_PATH="$run/artwork" SILO_TRANSCODE_DIR="$run/transcode"
+          export SILO_DOWNLOAD_ARTIFACT_DIR="$run/downloads" SILO_NET_DIR="$run/net"
+          cd "$run"
+          nohup "$RUNNER_TEMP/silo" > "$RUNNER_TEMP/silo.log" 2>&1 &
+
+      - name: Run the scenario
+        env:
+          SIM_SHA: ${{ steps.rev.outputs.short }}
+        run: python3 -I harness/sim/scenario.py --rev "$SIM_REV" --sha "$SIM_SHA" --out "$RUNNER_TEMP/sim-out"
+
+      - name: Capture the web app
+        working-directory: harness/sim
+        run: node capture.mjs --state "$RUNNER_TEMP/capture.json" --rev "$SIM_REV" --out "$RUNNER_TEMP/sim-out"
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/sim-out/"*.md >> "$GITHUB_STEP_SUMMARY" || true
+          cp "$RUNNER_TEMP/silo.log" "$RUNNER_TEMP/sim-out/" || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-offline-completion-${{ matrix.rev }}
+          path: ${{ runner.temp }}/sim-out/
+          retention-days: 14
+          if-no-files-found: warn
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      GOPRIVATE: github.com/Silo-Server/*
+      GONOSUMDB: github.com/Silo-Server/*
+    steps:
+      - name: Install libvips
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fix/offline-completion-latch
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Migrate the test database
+        run: |
+          git log -1 --format='%h %s'
+          make -s embed-stub
+          DATABASE_URL="$SILO_TEST_DATABASE_URL" SECRET_KEY="$(openssl rand -hex 32)" go run ./cmd/silo/ --migrate-only
+      - name: Tests of the changed packages
+        run: go test -p 1 -count=1 -timeout 40m ./internal/userstore/... ./internal/userdb ./internal/notifications ./internal/audiobooks/... ./internal/watchstate
+      - name: Progress tests of the handlers and the v2 API
+        run: go test -count=1 -v -run 'Progress' ./internal/api/handlers ./internal/apiv2 | grep -E '^(--- |ok|FAIL|PASS)'
+      - name: Each new check fails without the part it covers
+        if: always()
+        run: |
+          expect_fail() { # name, package, test
+            if go test -count=1 -run "$3" "$2" > out.txt 2>&1; then echo "::error::$1: still passes"; cat out.txt; exit 1; fi
+            echo "== $1: fails as expected"; grep -E -m3 '_test.go:|expiry.go:' out.txt; git checkout -q -- internal
+          }
+          git checkout -q bc8566cd9 -- internal/api/handlers/progress.go
+          expect_fail "handler without the change" ./internal/api/handlers '^TestSyncProgressReportsWatchedItems$'
+          git reset -q --hard
+          sed -i "s/mi.content_id = \$3 AND mi.type = 'audiobook'/mi.content_id = \$3 AND mi.type = 'none'/" internal/userstore/pgstore/progress.go
+          git diff --stat | grep pgstore
+          expect_fail "store without the audiobook rule" ./internal/audiobooks '^TestABSPlaybackProgressDB$'
+          python3 - <<'PY'
+          p = "internal/userstore/pgstore/progress.go"
+          s = open(p).read()
+          i = s.index(") LatchCompletion(")
+          old = "hhi.hidden_before >= $4::timestamptz"
+          assert old in s[i:]
+          open(p, "w").write(s[:i] + s[i:].replace(old, "hhi.hidden_before > 'infinity'::timestamptz AND $4::timestamptz IS NOT NULL", 1))
+          PY
+          git diff --stat | grep pgstore
+          expect_fail "store without the unwatched cutoff" ./internal/userstore/pgstore '^TestPostgresExpiryOrder$'
+      - name: Changed-line lint
+        if: always()
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          PATH="$(go env GOPATH)/bin:$PATH" BASE_REF=bc8566cd9 scripts/lint-changed.sh --timeout 40m
+          make verify-local-paths verify-size-ratchet BASE_REF=bc8566cd9
+      - name: Merged with pull request 6442
+        if: always()
+        run: |
+          git fetch -q https://github.com/Silo-Server/silo-server.git pull/6442/head
+          git log -1 --format='%h %s' FETCH_HEAD
+          git -c user.name=sim -c user.email=sim@example.test merge -q --no-edit FETCH_HEAD
+          go test -count=1 ./internal/userstore/pgstore ./internal/api/handlers -run 'ExpiryOrder|SetProgressIfNewer|TestSyncProgress' -v | grep -E '^(--- |ok|FAIL|PASS)'
