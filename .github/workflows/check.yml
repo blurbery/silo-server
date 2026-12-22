@@ -44,4 +44,6 @@ jobs:
           base=$(git merge-base HEAD up/main); echo "base $base"
           git checkout -q "$base" -- internal/watchsync/repository.go
           git status --short
-          go test -count=1 -v -run 'TestUpsertHistoryExportsDB|TestZZCount' ./internal/watchsync 2>&1 | grep -E '^(--- |COUNT|ok|FAIL|panic|\s+\S+_test.go|\S+\.go:)' | head -60 ; true
+          go test -count=1 -v -run 'TestUpsertHistoryExportsDB|TestZZCount' ./internal/watchsync > out.txt 2>&1 || true
+          echo "unchanged exports written: $(grep -c 'unchanged export' out.txt)"
+          grep -E '^(--- |COUNT|ok|FAIL|panic|\S+\.go:)' out.txt; grep 'unchanged export' out.txt | sort | head -3
