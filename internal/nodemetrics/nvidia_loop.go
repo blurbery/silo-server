@@ -153,6 +153,11 @@ func (s *Sampler) readNVIDIALoop(ctx, queryCtx context.Context) ([]nvidiaGPU, er
 				if !waking && len(reading.gpus) < reading.expected {
 					delay = max(grace, loop.interval-time.Since(reading.at)-grace)
 				}
+				// Don't spend the rest of Fresh's budget waiting for more
+				// rows. Leave time to assemble and publish the snapshot.
+				if !s.wakeDeadline.IsZero() {
+					delay = min(delay, time.Until(s.wakeDeadline)/2)
+				}
 				flush = time.After(delay)
 			}
 		}

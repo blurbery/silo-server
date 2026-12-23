@@ -98,6 +98,9 @@ type Sampler struct {
 	rest       bool
 	readAt     atomic.Int64
 	resume     chan struct{}
+	// The sampling goroutine remembers the wake request's deadline so
+	// later readers cannot extend the first reader's wait.
+	wakeDeadline time.Time
 	// published holds a channel that closes when the next sample is out.
 	published           atomic.Pointer[chan struct{}]
 	instanceID          string
@@ -184,13 +187,14 @@ type Sampler struct {
 	// wait on it instead of sleeping; production leaves it nil.
 	diskProbeDone chan string
 
-	runNVIDIASMI  func(ctx context.Context) ([]byte, error)
-	runNVIDIALoop func(context.Context, time.Duration, bool, io.Writer) error
-	nvidiaCompat  bool
-	dxgPath       string
-	nvidiaLoop    *nvidiaLoop
-	restartNVIDIA atomic.Bool
-	nvidiaBreaker *sourceBreaker
+	runNVIDIASMI      func(ctx context.Context) ([]byte, error)
+	runNVIDIALoop     func(context.Context, time.Duration, bool, io.Writer) error
+	nvidiaCompat      bool
+	retryNVIDIAFormat bool
+	dxgPath           string
+	nvidiaLoop        *nvidiaLoop
+	restartNVIDIA     atomic.Bool
+	nvidiaBreaker     *sourceBreaker
 }
 
 // NewSampler creates a sampler. It performs no I/O; nothing is read until
@@ -339,12 +343,15 @@ func (s *Sampler) Start(ctx context.Context) {
 				}
 			}
 			rested := s.rest
-			s.rest = s.restUnread && time.Since(time.Unix(0, s.readAt.Load())) >= demandWindow
+			lastRead := time.Unix(0, s.readAt.Load())
+			s.rest = s.restUnread && time.Since(lastRead) >= demandWindow
 			if rested && !s.rest {
 				// Also when the timer fired first, at the moment of the read.
+				s.wakeDeadline = lastRead.Add(freshTimeout)
 				s.rebaseline(ctx)
 			}
 			s.sample(ctx)
+			s.wakeDeadline = time.Time{}
 			timer.Reset(s.nextSampleDelay())
 		}
 	}()

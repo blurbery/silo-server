@@ -86,14 +86,15 @@ func TestNVIDIAWSLSampling(t *testing.T) {
 	})
 }
 
-// A hardware re-probe needs a new reading, but a toolkit that rejected
-// the count column should not lose a sample retrying it.
-func TestNVIDIAWSLReprobeCompatibility(t *testing.T) {
+// A re-probe or a transient exit should not cost a sample retrying the
+// count column on a toolkit that already rejected it.
+func TestNVIDIAWSLRestartCompatibility(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tree := newProcTree(t)
 		tree.write("dxg", "")
 		s := newTestSampler(t, tree, nil, Options{Now: time.Now})
 		starts := 0
+		exit := make(chan struct{})
 		s.runNVIDIALoop = func(ctx context.Context, _ time.Duration, compat bool, out io.Writer) error {
 			if !compat {
 				return errors.New("count unsupported")
@@ -102,8 +103,12 @@ func TestNVIDIAWSLReprobeCompatibility(t *testing.T) {
 			if _, err := fmt.Fprintf(out, "0, GPU-A, , %d, 1, 3, 10, 20\n", starts); err != nil {
 				return err
 			}
-			<-ctx.Done()
-			return ctx.Err()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-exit:
+				return errors.New("driver reset")
+			}
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -113,6 +118,54 @@ func TestNVIDIAWSLReprobeCompatibility(t *testing.T) {
 		s.RetrySources()
 		if gpus := s.queryNVIDIA(ctx); len(gpus) != 1 || *gpus[0].GPUUtil != 2 {
 			t.Fatalf("missing new compatibility reading after re-probe: %+v", gpus)
+		}
+		exit <- struct{}{}
+		synctest.Wait()
+		if gpus := s.queryNVIDIA(ctx); len(gpus) != 1 || *gpus[0].GPUUtil != 3 {
+			t.Fatalf("missing compatibility reading after transient exit: %+v", gpus)
+		}
+	})
+}
+
+// The compatibility stream has no end marker. Waiting a full row grace
+// after a late answer can make Fresh return the entire previous snapshot.
+func TestNVIDIAWSLLateWakeReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tree := newProcTree(t)
+		tree.writeIdleHost()
+		tree.write("dxg", "")
+		s := newTestSampler(t, tree, nil, Options{Now: time.Now, RestUnread: true})
+		s.nvidiaCompat = true
+		s.runNVIDIALoop = func(ctx context.Context, interval time.Duration, _ bool, out io.Writer) error {
+			if interval == DefaultInterval && s.Snapshot().resting {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(freshTimeout - freshWindow - nvidiaRowGrace/2):
+				}
+			}
+			for {
+				if _, err := io.WriteString(out, nvidiaSMIOutput); err != nil {
+					return err
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(interval):
+				}
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s.Start(ctx)
+		time.Sleep(demandWindow + time.Second) //nolint:forbidigo // Advance the synctest clock into idle.
+		if !s.Snapshot().resting {
+			t.Fatal("sampler did not enter idle")
+		}
+		asked := time.Now()
+		got := s.Fresh(ctx)
+		if got.SampledAt.Before(asked) || len(got.GPU) != 2 {
+			t.Fatalf("after %v, sample age %v, GPUs %d", time.Since(asked), time.Since(got.SampledAt), len(got.GPU))
 		}
 	})
 }

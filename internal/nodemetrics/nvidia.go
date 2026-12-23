@@ -166,25 +166,37 @@ func (b *sourceBreaker) reset() {
 	b.retryAt = time.Time{}
 }
 
+// Count an exit between passes before deciding whether to restart. The
+// scanner may have left a final reading that still belongs to this pass.
+func (s *Sampler) collectExitedNVIDIA(ctx context.Context, now time.Time) []nvidiaGPU {
+	loop := s.nvidiaLoop
+	if loop == nil || loop.stopping {
+		return nil
+	}
+	select {
+	case <-loop.done:
+	default:
+		return nil
+	}
+	s.nvidiaLoop = nil
+	s.nvidiaBreaker.failed(now, loop.err)
+	// Retry a working format once after a transient exit. A reader
+	// that repeatedly answers only once must still switch formats.
+	if !s.retryNVIDIAFormat {
+		s.nvidiaCompat = !loop.compat
+	}
+	s.retryNVIDIAFormat = false
+	if s.restartNVIDIA.Load() || loop.interval != s.sampleInterval() {
+		return nil
+	}
+	return loop.accept(ctx, <-loop.latest)
+}
+
 // queryNVIDIA runs one bounded nvidia-smi query, honoring the breaker.
 func (s *Sampler) queryNVIDIA(ctx context.Context) []nvidiaGPU {
 	now := s.now()
-	// Count an exit between passes before deciding whether to restart.
-	if loop := s.nvidiaLoop; loop != nil && !loop.stopping {
-		select {
-		case <-loop.done:
-			s.nvidiaLoop = nil
-			// An exit between passes calls for the same fallback as an
-			// exit during a read, even if we can use the last GPU rows.
-			s.nvidiaCompat = !loop.compat
-			s.nvidiaBreaker.failed(now, loop.err)
-			if !s.restartNVIDIA.Load() && loop.interval == s.sampleInterval() {
-				if gpus := loop.accept(ctx, <-loop.latest); gpus != nil {
-					return gpus
-				}
-			}
-		default:
-		}
+	if gpus := s.collectExitedNVIDIA(ctx, now); gpus != nil {
+		return gpus
 	}
 	if !s.nvidiaBreaker.allow(now) {
 		return nil
@@ -204,6 +216,9 @@ func (s *Sampler) queryNVIDIA(ctx context.Context) []nvidiaGPU {
 		return nil
 	}
 	firstInStream := s.nvidiaLoop != nil && s.nvidiaLoop != previous
+	if s.nvidiaLoop != nil && !firstInStream {
+		s.retryNVIDIAFormat = true
+	}
 	s.nvidiaBreaker.succeeded(firstInStream)
 	return gpus
 }
@@ -239,6 +254,8 @@ func (s *Sampler) readNVIDIA(ctx, queryCtx context.Context) ([]nvidiaGPU, error)
 			// Try the other format on the next scheduled attempt. A
 			// transient failure must not pin us to an unsupported format.
 			s.nvidiaCompat = !s.nvidiaCompat
+			// If the alternative works, prefer it over the failed command.
+			s.retryNVIDIAFormat = true
 		}
 		return gpus, err
 	}
