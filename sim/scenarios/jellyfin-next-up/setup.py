@@ -12,9 +12,11 @@ def setup(sim):
     shows = {s["Name"]: s["Id"] for s in sim.jf("GET", "/Items?userId={user}&recursive=true&includeItemTypes=Series", user="casey").json()["Items"]}
     for show, days in WATCHED.items():
         episodes = sim.jf("GET", f"/Shows/{shows[show]}/Episodes?userId={{user}}", user="casey").json()["Items"]
-        when = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        r = sim.jf("POST", f"/UserPlayedItems/{episodes[0]['Id']}?userId={{user}}&datePlayed={when}", user="casey")
-        sim.note(f"{show}: {episodes[0]['Name']} marked watched {days} days ago ({r.status})")
+        r = sim.jf("POST", f"/UserPlayedItems/{episodes[0]['Id']}?userId={{user}}", user="casey")
+        # What the row holds once that many days have passed.
+        sim.psql(f"UPDATE user_watch_progress SET updated_at = now() - interval '{days} days', event_at = now() - interval '{days} days'"
+                 f" WHERE media_item_id IN (SELECT e.content_id FROM episodes e WHERE e.series_id = '{sim.item(show)}')")
+        sim.note(f"{show}: {episodes[0]['Name']} marked watched ({r.status}) and its date moved back {days} days in the database")
     for title, played, days in sim.psql(
             "SELECT s.title, p.completed, round(extract(epoch FROM now() - p.updated_at) / 86400) FROM user_watch_progress p"
             " JOIN episodes e ON e.content_id = p.media_item_id JOIN media_items s ON s.content_id = e.series_id ORDER BY 1"):
