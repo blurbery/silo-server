@@ -1,0 +1,21 @@
+{"go":[
+{"name":"download-short-read","ref":"sim/t-fix-download-short-read","pkgs":"./internal/playback","tests":"TestPrepareFile"},
+{"name":"subtitle-short-read","ref":"sim/t-fix-subtitle-short-read","pkgs":"./internal/playback","tests":"TestServeExtractOfASourceTheDemuxerStoppedIn|TestWholeExtractsFailWhenTheSourceIsCutOff"},
+{"name":"storage-move-uploads","ref":"sim/t-fix-storage-move-uploads","pkgs":"./internal/storagetransition ./internal/metadata ./internal/backup","tests":"TestPreserveUploadsCopiesUploadedArtworkDB","pins":true},
+{"name":"webhook-short-play","ref":"sim/t-fix-webhook-short-play","pkgs":"./internal/webhooksync","tests":"TestShortWebhookStopKeepsResumePointDB|TestConcurrentWebhookDeliveriesKeepNewestEventDB|TestRedeliveredCompletionAfterFailedHistoryWriteDB","pins":true},
+{"name":"email-repeat","ref":"sim/t-fix-email-repeat-after-delivery","pkgs":"./internal/mail","tests":"TestSendReportsWhetherTheServerAcceptedTheMessage"},
+{"name":"opensubtitles","ref":"sim/t-fix-opensubtitles-episode-search","pkgs":"./internal/subtitles/...","tests":"TestSearchSendsSeriesIDAsParentForEpisodes"},
+{"name":"next-up-cutoff","ref":"sim/t-fix-jellyfin-next-up-cutoff","pkgs":"./internal/jellycompat","tests":"TestCompatDetailBatchesMatchPerItemDB","pins":true},
+{"name":"search-index-backlog","ref":"sim/t-fix-search-index-backlog","pkgs":"./internal/catalog","tests":"TestSearchIndexSync|TestSearchSync|TestSearchRebuild|TestCatalogSearchIndex","pins":true},
+{"name":"restore-preview","ref":"sim/t-fix-restore-preview-remote-images","pkgs":"./internal/backup ./internal/apiv2","tests":"TestPreviewComparesManyImagesDB|TestSelectiveRestoreDB|TestRestoreFromUploadDB","pins":true},
+{"name":"address-grant","ref":"sim/t-fix-jellyfin-address-grant-activity","pkgs":"./internal/jellycompat","tests":"TestProgressReportsKeepDurableAddressGrantDB|TestPlaybackSessionAuth|TestDurable|TestClaimNativeSessionExpiry"},
+{"name":"direct-play-writes","ref":"sim/t-fix-jellyfin-direct-play-writes","base":"72daec93c","pkgs":"./internal/jellycompat","tests":"TestHandleVideoStream","pins":true},
+{"name":"book-folder-removed","ref":"sim/t-fix-book-folder-removed","pkgs":"./internal/scanner","tests":"TestFullScanRetiresBooksOfRemovedFolderDB|TestEbookScanBatchesSkipQueries","pins":true},
+{"name":"ebook-fast-clock","ref":"sim/t-fix-ebook-progress-fast-clock","pkgs":"./internal/api/handlers ./internal/userstore/pgstore ./internal/apiv2","tests":"TestEbookProgress|TestPostgresRemoveHistoryItems|TestPartyHistoryAndProfileRemovalDB|TestPostgresUnmarkKeepsHistory","pins":true,"contract":true},
+{"name":"metadata-timeouts","ref":"sim/t-fix-metadata-timeout-failures","pkgs":"./internal/metadata ./internal/taskmanager/...","tests":"TestRefreshRecordsOnlyItsOwnTimeout"}
+],"web":[
+{"name":"watch-party","ref":"sim/t-fix-watch-party-token-expiry","tests":"src/api/v2/watchTogetherSocket.test.tsx","dirs":"src/api/v2 src/hooks"},
+{"name":"highlights","ref":"sim/t-fix-ebook-highlights-reopen","tests":"","dirs":"src/reader"},
+{"name":"other-format","ref":"sim/t-fix-ebook-other-format-place","tests":"src/reader/FoliateBookReader.component.test.tsx src/pages/EbookReader.test.tsx","dirs":"src/reader src/pages/EbookReader.test.tsx"},
+{"name":"history-remove","ref":"sim/t-fix-history-remove-selected","tests":"src/pages/Catalog.historySelection.test.tsx","dirs":"src/hooks/queries src/pages"}
+]}
