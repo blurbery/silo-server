@@ -1,25 +1,24 @@
 {
  "go": [
   {
-   "name": "issue-reports",
-   "ref": "fix/issue-reports-after-rematch",
-   "pkgs": "./internal/metadata ./internal/catalog/filesplit ./internal/issues",
-   "tests": "TestCorrectedMatchKeepsIssueReportsDB|TestMergedMoviesKeepTrackedIssuesDB|TestMoveSpannedEpisodeStateByFileNumbersDB",
+   "name": "storage-fence",
+   "ref": "fix/storage-move-uploads",
+   "pkgs": "./internal/blobstore ./internal/s3client ./internal/storagetransition ./internal/imagecache",
+   "tests": "TestFencedMatches|TestObjectMatchesWaits|TestPreserveUploadsCopiesUploadedArtworkDB",
    "modes": [
     "with",
     "package"
-   ],
-   "pins": true
+   ]
   },
   {
-   "name": "issue-old-merge-rule",
-   "ref": "fix/issue-reports-after-rematch",
-   "pkgs": "./internal/metadata",
-   "tests": "TestMergedMoviesKeepTrackedIssuesDB",
+   "name": "storage-fence-off",
+   "ref": "fix/storage-move-uploads",
+   "pkgs": "./internal/blobstore ./internal/s3client",
+   "tests": "TestFencedMatches|TestObjectMatchesWaits",
    "modes": [
     "without"
    ],
-   "only": "git checkout -q 98bdbd6de -- internal/issues/content_move.go"
+   "only": "git checkout -q 9097bf2e2 -- internal/blobstore/fence.go internal/s3client/client.go"
   }
  ],
  "web": []
