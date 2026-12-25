@@ -15,5 +15,5 @@ def setup(sim):
     sim.note(f"administrator profiles after the switch: {list(account['profiles'])}")
     r = sim.raw("GET", "/api/v2/admin/backups/status")
     sim.note(f"GET /admin/backups/status: {r.status}, warnings {(r.json() or {}).get('warnings')}")
-    r = sim.raw("POST", "/api/v2/admin/backups", {})
+    r = sim.raw("POST", "/api/v2/admin/backups")
     sim.expect("a backup is refused", r.status == 409, f"{r.status} {(r.json() or {}).get('detail')}")
