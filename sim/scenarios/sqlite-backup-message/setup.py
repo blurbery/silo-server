@@ -1,5 +1,9 @@
+import os
+
+
 def setup(sim):
     """Turns on the SQLite user store the way an administrator does: the setting, then a restart."""
+    os.makedirs("/var/lib/silo/userdb", mode=0o700, exist_ok=True)  # Silo does not create it, and every profile request answers 500 without it
     sim.settings(userdb__backend="sqlite")
     since = sim.log_offset()
     sim.restart({"SILO_BACKUP_ENABLED": None})
