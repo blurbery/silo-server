@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
-  "before": "238544dc3",
-  "after": "238544dc3"
+  "scenario": "storage-move-uploads",
+  "before": "sim/t-base",
+  "after": "fix/storage-move-uploads"
 }
