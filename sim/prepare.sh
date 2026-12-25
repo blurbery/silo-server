@@ -8,19 +8,26 @@ sudo mkdir -p "$SIM_MEDIA" /var/lib/silo
 sudo chown "$(id -u):$(id -g)" "$SIM_MEDIA" /var/lib/silo
 since=$SECONDS
 
+# A stalled mirror must not stall the run.
+apt() {
+  for _ in 1 2 3; do
+    if sudo timeout -k 5 150 apt-get -q -y -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o DPkg::Lock::Timeout=60 "$@"; then return; fi
+  done
+  return 1
+}
 packages_and_media() {
   sudo rm -f /var/lib/man-db/auto-update
-  sudo apt-get update -q
-  sudo apt-get install -y -q --no-install-recommends libvips42t64 ffmpeg python3-pil zstd
+  apt update
+  apt install --no-install-recommends libvips42t64 ffmpeg python3-pil zstd
   echo "packages done after $((SECONDS - since))s"
   /usr/bin/python3 sim/lib/media.py "$SIM_MEDIA"
 }
 browser() {
   cd sim
   npm init -y > /dev/null
-  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund playwright@1.57.0
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 timeout 180 npm install --no-audit --no-fund playwright@1.57.0
   # Chrome is on the runner and plays H.264; only the video recorder is fetched.
-  npx playwright install ffmpeg
+  timeout 120 npx playwright install ffmpeg || timeout 120 npx playwright install ffmpeg
   google-chrome --version
 }
 server() {
@@ -37,7 +44,7 @@ jellyfin_web() {
 names=(packages_and_media browser server jellyfin_web)
 pids=()
 for name in "${names[@]}"; do
-  ("$name"; echo "$name done after $((SECONDS - since))s") > "$logs/$name.log" 2>&1 &
+  ("$name"; echo "$name done after $((SECONDS - since))s") > "$logs/$name.log" 2>&1 < /dev/null &
   pids+=($!)
 done
 failed=0

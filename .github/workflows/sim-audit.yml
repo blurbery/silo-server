@@ -156,6 +156,7 @@ jobs:
         with:
           node-version: 24
       - name: Prepare packages, media, the browser and the build
+        timeout-minutes: 25
         run: bash sim/prepare.sh
       - name: Start Silo and fill the libraries
         id: up

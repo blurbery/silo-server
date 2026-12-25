@@ -218,4 +218,5 @@ def main(root):
     print(f"{sum(len(names) for _, _, names in os.walk(root))} files in {root}")
 
 
-main(sys.argv[1])
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -24,13 +24,16 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 def gh(path, *flags):
     """GitHub API answer, retried: a runner's first calls sometimes fail."""
     for attempt in range(4):
-        done = subprocess.run(["gh", "api", *flags, path], capture_output=True, text=True)
+        try:
+            done = subprocess.run(["gh", "api", *flags, path], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            continue
         if done.returncode == 0:
             return json.loads(done.stdout)
         if "HTTP 404" in done.stderr or "HTTP 422" in done.stderr:
-            break
+            sys.exit(f"GitHub API {path}: {done.stderr.strip()}")
         time.sleep(2 + 3 * attempt)
-    sys.exit(f"GitHub API {path}: {done.stderr.strip()}")
+    sys.exit(f"GitHub API {path} failed")
 
 
 def output(**values):
@@ -97,8 +100,12 @@ def fetch(name, folder, wait):
         time.sleep(8)
     print(f"{name}: from run {run} after {time.monotonic() - began:.0f}s")
     for attempt in range(3):
-        if subprocess.run(["gh", "run", "download", str(run), "--repo", REPO, "-n", name, "-D", folder]).returncode == 0:
-            return
+        try:
+            if subprocess.run(["gh", "run", "download", str(run), "--repo", REPO, "-n", name, "-D", folder], timeout=240).returncode == 0:
+                return
+        except subprocess.TimeoutExpired:
+            print("the download stalled")
+        subprocess.run(["rm", "-rf", folder])
         time.sleep(5)
     sys.exit(f"{name}: download failed")
 

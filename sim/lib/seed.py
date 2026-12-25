@@ -55,7 +55,8 @@ def count(folder, *suffixes):
 
 
 def wait_filled(sim):
-    """Waits for every title, its local metadata and its poster."""
+    """Waits for every title, its local metadata and its poster. Books stay
+    pending without a provider, so only films and shows need a match."""
     movies = count(sim.media + "/movies", ".mkv", ".mp4")
     episodes = count(sim.media + "/shows", ".mkv", ".mp4")
     want = {"movie": movies, "series": 2, "ebook": count(sim.media + "/ebooks", ".epub") + count(sim.media + "/ebooks-second", ".epub"), "audiobook": 2}
@@ -67,7 +68,7 @@ def wait_filled(sim):
         eps, busy, posters, pending = (int(x) for x in sim.psql(
             "SELECT (SELECT count(*) FROM episodes), (SELECT count(*) FROM scan_runs WHERE status IN ('accepted', 'running')),"
             " (SELECT count(*) FROM media_items WHERE type IN ('movie', 'series') AND coalesce(poster_path, '') <> ''),"
-            " (SELECT count(*) FROM media_items WHERE status = 'pending')")[0])
+            " (SELECT count(*) FROM media_items WHERE status = 'pending' AND type IN ('movie', 'series'))")[0])
         line = f"{have}, {eps} episodes, {posters} posters, {pending} pending, {busy} scans"
         if line != last[0]:
             sim.log(line)

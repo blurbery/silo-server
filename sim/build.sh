@@ -15,8 +15,10 @@ say() { echo "[$((SECONDS - since))s] $*"; }
 
 packages() {
   sudo rm -f /var/lib/man-db/auto-update
-  sudo apt-get update -q
-  sudo apt-get install -y -q --no-install-recommends libvips-dev
+  for _ in 1 2 3; do
+    if sudo timeout -k 5 200 sh -c 'apt-get -q -o Acquire::http::Timeout=15 update && apt-get -q -y -o Acquire::http::Timeout=15 install --no-install-recommends libvips-dev'; then return; fi
+  done
+  return 1
 }
 web() {
   if python3 "$here/sim/harness.py" fetch "$webdist" "$out/webdist-in"; then
