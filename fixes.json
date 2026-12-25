@@ -1,17 +1,43 @@
 {
  "go": [
   {
-   "name": "subtitle-short-read",
-   "ref": "fix/subtitle-short-read",
-   "pkgs": "./internal/playback",
-   "tests": "SourceTheDemuxerStoppedIn|SourceIsCutOff|NamedAfterTheDemuxError",
-   "only": "perl -0pi -e 's/line := subtitleDemuxErrorLog\\.FindStringSubmatch\\(stderr\\)/_, rest, ok := strings.Cut(stderr, ffmpegDemuxErrorLine); var line []string; if ok { line = []string{\"\", rest} }/' internal/playback/subtitles.go"
+   "name": "address-busy",
+   "ref": "fix/jellyfin-address-grant-activity",
+   "pkgs": "./internal/jellycompat",
+   "tests": "TestStreamGrants|TestProgressReportsKeepDurableAddressGrantDB",
+   "modes": [
+    "with"
+   ]
   },
   {
-   "name": "metadata-timeouts",
-   "ref": "fix/metadata-timeout-failures",
-   "pkgs": "./internal/metadata ./internal/taskmanager/...",
-   "tests": "TestRefreshRecordsOnlyItsOwnTimeout|TestSeasonStoredBeforeTimeLimitSettlesItsDebt",
+   "name": "address-busy-off",
+   "ref": "fix/jellyfin-address-grant-activity",
+   "pkgs": "./internal/jellycompat",
+   "tests": "TestStreamGrantsSurviveBusyAddressDB",
+   "modes": [
+    "without"
+   ],
+   "only": "perl -0pi -e 's/AND replace\\(lower\\(data->>.RouteItemID.\\), .-., ..\\) = replace\\(lower\\(\\$4::text\\), .-., ..\\)/AND \\$4::text IS NOT NULL/' internal/jellycompat/playback_sessions_postgres.go"
+  },
+  {
+   "name": "search-index-backlog",
+   "ref": "fix/search-index-backlog",
+   "pkgs": "./internal/catalog",
+   "tests": "TestSearchIndexSync|TestSearchSync|TestSearchRebuild",
+   "modes": [
+    "with",
+    "without"
+   ]
+  },
+  {
+   "name": "webhook-short-play",
+   "ref": "fix/webhook-short-play",
+   "pkgs": "./internal/webhooksync ./internal/userstore",
+   "tests": "TestShort|TestResolveProgress",
+   "modes": [
+    "with",
+    "package"
+   ],
    "pins": true
   }
  ],
