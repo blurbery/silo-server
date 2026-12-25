@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
+  "scenario": "highlights-reopen",
   "before": "238544dc3",
-  "after": "238544dc3"
+  "after": "sim/t-fix-ebook-highlights-reopen"
 }
