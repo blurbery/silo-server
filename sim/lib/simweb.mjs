@@ -193,7 +193,7 @@ export class Web {
     const form = page.locator("#txtManualName:visible");
     const manual = page.locator(".btnManual:visible");
     await form.or(manual).first().waitFor({ timeout: 60000 });
-    if (!(await visible(form))) await manual.first().click();
+    if (!(await visible(form))) await manual.first().click({ timeout: 5000 }).catch(() => {}); // the form can replace it meanwhile
     await form.fill(profile ? `${user}#${profile}` : user);
     await page.fill("#txtManualPassword", this.accounts[user].password);
     await page.locator("#txtManualPassword").press("Enter");

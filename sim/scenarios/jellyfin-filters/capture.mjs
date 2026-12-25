@@ -10,7 +10,7 @@ export default async function capture(web) {
         const url = new URL(r.url());
         if (!/\/Items$/i.test(url.pathname) || ![...url.searchParams.keys()].some((k) => k.toLowerCase() === "parentid")) return;
         const body = await r.json().catch(() => null);
-        if (body?.Items) last = { query: [...url.searchParams].filter(([k]) => LISTS.includes(k.toLowerCase())).map(([k, v]) => `${k}=${v}`).join("&"), total: body.TotalRecordCount, names: body.Items.map((i) => i.Name) };
+        if (body?.Items) last = { query: [...url.searchParams].filter(([k]) => LISTS.includes(k.toLowerCase())).map(([k, v]) => `${k}=${v}`).join("&") };
       });
       const quiet = async () => {
         await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
@@ -39,7 +39,7 @@ export default async function capture(web) {
       const onPage = () => page.locator(".card:visible").evaluateAll((all) => all.map((c) => c.querySelector(".cardText")?.innerText.trim()));
       const check = async (what, where, name) => {
         const [shown, want] = [await onPage(), wanted(where)];
-        web.note(`${size}, ${what}: the page sent ${last.query}`);
+        web.note(`${size}, ${what}: the page sent ${last?.query}`);
         web.note(`${size}, ${what}: ${shown.length} titles: ${shown.join(", ")}`);
         web.expect(`${size}, ${what}: the titles are the ${want.length} the database has`, JSON.stringify([...shown].sort()) === JSON.stringify([...want].sort()), `expected ${want.join(", ")}`);
         if (name) await web.shot(page, name);
@@ -47,6 +47,8 @@ export default async function capture(web) {
       const fresh = async () => {
         await page.evaluate(() => Object.keys(localStorage).filter((k) => !/credential|deviceId/i.test(k)).forEach((k) => localStorage.removeItem(k)));
         await page.goto("about:blank");
+        await web.jellyfinOpen(page, "/home");
+        last = null;
         await web.jellyfinLibrary(page, "Movies");
         await quiet();
       };
@@ -77,6 +79,7 @@ export default async function capture(web) {
       if (size !== "desktop") return;
       // Sorting, which must stay the same: every choice in the menu, both ways.
       const sortBy = async (label) => {
+        last = null;
         await page.getByRole("button", { name: "Sort", exact: true }).first().click();
         await page.getByRole("menuitem", { name: label, exact: true }).click();
         await quiet();
@@ -92,7 +95,7 @@ export default async function capture(web) {
         for (const label of labels)
           for (let turn = 0; turn < 2; turn++) {
             await sortBy(label);
-            web.note(`sort, ${what}, ${label}: ${last.query} gives ${last.total}: ${last.names.slice(0, 5).join(", ")}`);
+            web.note(`sort, ${what}, ${label}: ${last?.query ?? "no request, answered before"} gives ${(await onPage()).slice(0, 5).join(", ")}`);
           }
       };
       await fresh();
@@ -106,11 +109,11 @@ export default async function capture(web) {
       await fresh();
       for (const turn of [1, 2]) {
         await sortBy("Name");
-        web.note(`sort, whole library, Name, ${turn}: ${last.query} gives ${last.total}: ${last.names.slice(0, 5).join(", ")}`);
+        web.note(`sort, whole library, Name, ${turn}: ${last?.query ?? "no request, answered before"} gives ${(await onPage()).slice(0, 5).join(", ")}`);
       }
       for (const turn of [1, 2]) {
         await sortBy("Date Added");
-        web.note(`sort, whole library, Date Added, ${turn}: ${last.query} gives ${last.total}: ${last.names.slice(0, 5).join(", ")}`);
+        web.note(`sort, whole library, Date Added, ${turn}: ${last?.query ?? "no request, answered before"} gives ${(await onPage()).slice(0, 5).join(", ")}`);
       }
       await page.mouse.move(0, 0);
       await web.shot(page, "6-date-added");
