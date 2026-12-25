@@ -1,4 +1,6 @@
 // The film's resume point on Home, on its page and in the webhook log, around a five-second play on Jellyfin.
+import path from "node:path";
+
 const SIZES = ["desktop", "phone"];
 
 export default async (web) => {
@@ -26,12 +28,10 @@ export default async (web) => {
       SIZES.map((size) =>
         web.session({ name: step, size, user: "casey" }, async (page) => {
           await web.open(page, "/");
-          const card = page.locator("main a[href*='/item/'], main [data-testid]").filter({ hasText: title }).first();
-          web.note(`${size}, ${step}: Home ${(await card.count()) ? "lists the film" : "does not list the film"}`);
+          const left = await page.getByText(/^\d+ min left$/).allInnerTexts();
+          web.note(`${size}, ${step}: Continue Watching shows ${left.length ? left.join(", ") : "nothing"}`);
           await web.shot(page, `${step}-home`);
           await web.openItem(page, title);
-          const buttons = await page.getByRole("button", { name: /resume|play|start/i }).allInnerTexts();
-          web.note(`${size}, ${step}: buttons on the film's page: ${JSON.stringify(buttons)}`);
           await web.shot(page, `${step}-page`);
         }),
       ),
@@ -44,11 +44,12 @@ export default async (web) => {
           await web.open(page, "/settings/webhook-sync");
           const heading = page.getByText("Recent deliveries", { exact: true }).first();
           await heading.waitFor({ timeout: 15000 });
-          await heading.evaluate((element) => element.scrollIntoView({ block: "start" }));
-          await page.evaluate(() => window.scrollBy(0, -90));
-          await page.waitForTimeout(800);
           web.note(`${size}, ${step}: deliveries shown: ${JSON.stringify(await page.locator("table tbody tr").allInnerTexts())}`);
-          await web.shot(page, `${step}-log`);
+          // Only this section: the page above it shows the connection's secret address.
+          const section = page.locator("div, section").filter({ has: heading }).filter({ has: page.locator("table") }).last();
+          await section.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(500);
+          await section.screenshot({ path: path.join(web.out, `${step}-log-${size}.png`) });
         }),
       ),
     );
