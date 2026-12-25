@@ -23,7 +23,7 @@ export default async function capture(web) {
           await summary.waitFor({ timeout: 15000 });
           if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click();
           for (const name of names) {
-            const box = page.locator(".MuiPopover-paper").getByRole("checkbox", { name, exact: true });
+            const box = page.locator(`.MuiPopover-paper input[type="checkbox"][value="${name}"]`);
             await box.scrollIntoViewIfNeeded();
             await box.click();
             await quiet();
@@ -70,9 +70,9 @@ export default async function capture(web) {
       await check("two years (1951, 1953)", "year IN (1951, 1953)", "4-two-years");
 
       await fresh();
-      close = await panel([["Status", ["Played", "Favorites"]]]);
+      close = await panel([["Status", ["IsPlayed", "IsFavorite"]]]);
       await close();
-      await check("Played and Favorites", "title = 'A Musical in Spring'", "5-played-favorites");
+      await check("Played and Favorite", "title = 'A Musical in Spring'", "5-played-favorites");
 
       if (size !== "desktop") return;
       // Sorting, which must stay the same: every choice in the menu, both ways.
@@ -100,7 +100,7 @@ export default async function capture(web) {
       await close();
       await sorts("Western");
       await fresh();
-      close = await panel([["Status", ["Played"]]]);
+      close = await panel([["Status", ["IsPlayed"]]]);
       await close();
       await sorts("Played");
       await fresh();
