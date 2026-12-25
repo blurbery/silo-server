@@ -1,11 +1,4 @@
-{
- "go": [
-  {
-   "name": "download-short-read",
-   "ref": "fix/download-short-read",
-   "pkgs": "./internal/playback",
-   "tests": "TestPrepareFile"
-  }
- ],
- "web": []
-}
+{"go":[
+{"name":"address-grant","ref":"sim/t-fix-jellyfin-address-grant-activity","pkgs":"./internal/jellycompat","tests":"TestStreamGrantsFollowStoredActivityDB|TestProgressReportsKeepDurableAddressGrantDB","pins":true},
+{"name":"grant-order-only","ref":"sim/t-fix-jellyfin-address-grant-activity","pkgs":"./internal/jellycompat","tests":"TestStreamGrantsFollowStoredActivityDB","modes":["without"],"only":"perl -0pi -e 's/\\treturn matches\\n\\}\\n\\n\\/\\/ FindByUpstreamSessionID/\\treturn newestStreamGrantsFirst(matches)\\n}\\n\\n\\/\\/ FindByUpstreamSessionID/' internal/jellycompat/playback_sessions_postgres.go"}
+],"web":[]}
