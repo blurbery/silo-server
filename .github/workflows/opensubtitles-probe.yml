@@ -1,0 +1,37 @@
+# Test branch only. Runs the same live OpenSubtitles searches through Silo's
+# provider as it is on main and as it is on this branch. Prints counts only.
+#
+# Put this file in .github/workflows/ and main.go in
+# internal/subtitles/opensubtitles/liveprobe/ on a sim/ branch made from the fix.
+name: OpenSubtitles search probe
+
+on:
+  push:
+    branches: [sim/opensubtitles-probe]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 238544dc3d6e323eab3000fdd59b5ed3f178f845
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Search with the fix
+        run: go run ./internal/subtitles/opensubtitles/liveprobe
+      - name: Search with main's provider
+        if: always()
+        run: |
+          git fetch -q --depth=1 https://github.com/Silo-Server/silo-server.git "$BASE"
+          git checkout -q FETCH_HEAD -- internal/subtitles/opensubtitles/opensubtitles.go
+          go run ./internal/subtitles/opensubtitles/liveprobe
