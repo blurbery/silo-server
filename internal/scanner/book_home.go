@@ -91,6 +91,14 @@ func (p *bookProbes) gone(ctx context.Context, s *Scanner, folder *models.MediaF
 	return missing && (emptyAncestor == nil || emptyAncestor.ModTime().After(indexedAt)), ctx.Err()
 }
 
+// dropped reports whether row lies outside every library root: its folder was
+// removed from the library. The library does not have that copy any more, so the
+// same file at another path takes the row's place, even while the old path works.
+// It is false before load has run.
+func (p *bookProbes) dropped(row *models.MediaFile) bool {
+	return len(p.roots) > 0 && scopeLibraryRoot(row.FilePath, p.roots) == ""
+}
+
 // allGone reports whether the files of all rows are gone.
 func (p *bookProbes) allGone(ctx context.Context, s *Scanner, folder *models.MediaFolder, rows []*models.MediaFile) (bool, error) {
 	for _, row := range rows {
@@ -278,7 +286,9 @@ func (s *Scanner) audiobooksAtPlace(ctx context.Context, q bookQueryer, folderID
 // modification times, and none of them still at its old path. What the files or
 // their path say does not matter, since people rename a folder to correct that. It
 // returns "" when several items qualify, or none. A copy of a merged item's folder is
-// no move while another folder of the item holds the same files.
+// no move while another folder of the item holds the same files. When no item
+// qualifies, one whose files are these but lie in a removed folder does
+// (bookProbes.dropped).
 func (s *Scanner) findMovedAudiobook(ctx context.Context, q bookQueryer, folder *models.MediaFolder, probes *bookProbes, files []audiobookDiskFile) (contentID string, left []*models.MediaFile, err error) {
 	if len(files) == 0 {
 		return "", nil, nil
@@ -298,22 +308,30 @@ func (s *Scanner) findMovedAudiobook(ctx context.Context, q bookQueryer, folder 
 	if err != nil {
 		return "", nil, err
 	}
+	var moved, dropped []string
+	leftBy := make(map[string][]*models.MediaFile)
 	for _, id := range candidates {
 		held := foldersHolding(folders[id], files)
 		if len(held) == 0 {
 			continue
 		}
-		if gone, err := probes.allGone(ctx, s, folder, slices.Concat(held...)); err != nil {
+		leftBy[id] = held[0]
+		inLibrary := slices.DeleteFunc(slices.Concat(held...), probes.dropped)
+		if len(inLibrary) == 0 {
+			dropped = append(dropped, id)
+		} else if gone, err := probes.allGone(ctx, s, folder, inLibrary); err != nil {
 			return "", nil, err
-		} else if !gone {
-			continue
+		} else if gone {
+			moved = append(moved, id)
 		}
-		if contentID != "" {
-			return "", nil, nil
-		}
-		contentID, left = id, held[0]
 	}
-	return contentID, left, nil
+	if len(moved) == 0 {
+		moved = dropped
+	}
+	if len(moved) != 1 {
+		return "", nil, nil
+	}
+	return moved[0], leftBy[moved[0]], nil
 }
 
 // foldersHolding returns the folders whose rows are those of the very files on disk.
@@ -349,7 +367,8 @@ const maxEbookMoveCandidates = 8
 //     very file;
 //  2. the item of the one file that was moved here: the same size and
 //     modification time, whatever its path or its files say about the book,
-//     since people rename a file to correct that;
+//     since people rename a file to correct that. When no file was moved, the one
+//     such file in a removed folder counts (bookProbes.dropped);
 //  3. the item whose other file went missing from this path, when all of it did;
 //  4. once the book was read, the item of a file moved here that was written
 //     again: the same size and group key, and no other work named;
@@ -387,13 +406,15 @@ func (s *Scanner) settleEbook(ctx context.Context, q bookQueryer, folder *models
 	}
 	joins := file.ContentGroupKey != "" && len(candidates) <= maxEbookMoveCandidates
 	move := func(sameFile bool) error {
-		var moved []*models.MediaFile
+		var moved, dropped []*models.MediaFile
 		var held []string // items that still have such a file
 		for _, candidate := range candidates {
 			if candidate.sameFile != sameFile {
 				continue
 			}
-			if gone, err := probes.gone(ctx, s, folder, candidate.row.FilePath, candidate.row.CreatedAt); err != nil {
+			if sameFile && probes.dropped(&candidate.row) {
+				dropped = append(dropped, &candidate.row)
+			} else if gone, err := probes.gone(ctx, s, folder, candidate.row.FilePath, candidate.row.CreatedAt); err != nil {
 				return err
 			} else if gone {
 				moved = append(moved, &candidate.row)
@@ -401,7 +422,10 @@ func (s *Scanner) settleEbook(ctx context.Context, q bookQueryer, folder *models
 				held = append(held, candidate.row.ContentID)
 			}
 		}
-		moved = slices.DeleteFunc(moved, func(row *models.MediaFile) bool { return slices.Contains(held, row.ContentID) })
+		copied := func(row *models.MediaFile) bool { return slices.Contains(held, row.ContentID) }
+		if moved = slices.DeleteFunc(moved, copied); len(moved) == 0 {
+			moved = slices.DeleteFunc(dropped, copied)
+		}
 		if len(moved) != 1 || len(candidates) > maxEbookMoveCandidates {
 			joins = joins && len(moved) == 0
 			return nil

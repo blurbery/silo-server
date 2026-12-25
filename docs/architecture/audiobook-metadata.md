@@ -121,9 +121,16 @@ and not empty (`bookProbes.gone`). If a folder above it is empty, that folder
 must have changed since the file was indexed; otherwise it may be a dropped
 mount or unplugged disk rather than a move. A file row marked missing proves
 nothing on its own, since a scan marks files missing on a dropped mount just as
-it does after a move or deletion. If the file's library root was removed from
-the library settings, there is no root to check, so the nearest folder above the
-file that still exists gets the same empty-folder check.
+it does after a move or deletion.
+
+A file whose library root was removed from the library settings no longer counts
+as a copy the library has. In step 2, when no item inside the library's paths
+qualifies, the one item whose very same files lie outside them does, even when
+they are still at their old path (`bookProbes.dropped`). So a book keeps its item
+and progress when its folder is replaced by a symlink to it, another mount of the
+same storage, or a copy with the same modification times. In the other steps
+there is no root to check, so the nearest folder above the file that still
+exists gets the same empty-folder check.
 
 When an admin merges two audiobooks into one item while both folders stay on
 disk, each folder keeps its own last read and is compared only against it. The

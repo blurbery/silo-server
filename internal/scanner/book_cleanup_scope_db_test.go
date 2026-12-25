@@ -143,6 +143,110 @@ func checkBookScanCleanupScope(t *testing.T, libraryKind, scan string) {
 	assertBookCleanupProgress(t, pool, audio, ebook, partial)
 }
 
+// Removing a folder from a book library hides its books, though their files are
+// still on disk. Their items and progress are held and come back with the folder,
+// or with the same files in another one. A folder replaced by one without books,
+// or by one that is offline, changes nothing yet.
+func TestRemovedBookFolderDB(t *testing.T) {
+	for _, kind := range []string{"ebooks", "audiobooks"} {
+		t.Run(kind, func(t *testing.T) {
+			lib := newBookInfoLibrary(t, kind)
+			lib.scanner = NewScanner(NewFileRepository(lib.pool), lib.scanner.ffprobePath, nil, 1, true, time.Hour)
+			t.Cleanup(func() {
+				_, _ = lib.pool.Exec(context.Background(), `DELETE FROM media_folder_paths WHERE media_folder_id = $1`, lib.folder.ID)
+			})
+			savePaths := func(paths ...string) {
+				t.Helper()
+				lib.exec(`DELETE FROM media_folder_paths WHERE media_folder_id = $1`, lib.folder.ID)
+				lib.exec(`INSERT INTO media_folder_paths (media_folder_id, path) SELECT $1, unnest($2::text[])`, lib.folder.ID, paths)
+			}
+			scan := func(paths ...string) {
+				t.Helper()
+				savePaths(paths...)
+				lib.folder.Paths = paths
+				lib.scan()
+			}
+
+			shelf, copied := t.TempDir(), t.TempDir()
+			name := "book.epub"
+			inDir := func(dir string) string { return "../" + filepath.Base(dir) + "/Book/" + name }
+			if kind == "ebooks" {
+				lib.epub(inDir(shelf), epubInfo("Book", "Author"))
+			} else {
+				name = "book.mp3"
+				lib.audio(inDir(shelf), `"album":"Book","artist":"Author"`)
+			}
+			copyTo := func(dir string) {
+				t.Helper()
+				if err := os.CopyFS(dir, os.DirFS(filepath.Join(shelf, "Book"))); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(filepath.Join(shelf, "Book", name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(filepath.Join(dir, name), info.ModTime(), info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			copyTo(lib.path("Kept")) // a second copy, which is a book of its own
+			scan(lib.root, shelf)
+			id, kept := lib.id(inDir(shelf)), lib.id("Kept/"+name)
+			if id == kept {
+				t.Fatalf("both copies are item %s", id)
+			}
+			var audio, ebook bookCleanupRow
+			row := bookCleanupRow{contentID: id}
+			if _, err := fmt.Sscan(lib.value(inDir(shelf), "mf.id"), &row.fileID); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "ebooks" {
+				ebook = row
+			} else {
+				audio = row
+			}
+			seedBookCleanupProgress(t, lib.pool, audio, ebook)
+			check := func(step string, want bool) {
+				t.Helper()
+				var item, file, membership bool
+				if err := lib.pool.QueryRow(t.Context(), `
+					SELECT EXISTS (SELECT 1 FROM media_items WHERE content_id = $1),
+					       EXISTS (SELECT 1 FROM media_files WHERE content_id = $1 AND missing_since IS NULL),
+					       EXISTS (SELECT 1 FROM media_item_libraries WHERE content_id = $1 AND media_folder_id = $2)
+				`, id, lib.folder.ID).Scan(&item, &file, &membership); err != nil {
+					t.Fatal(err)
+				}
+				if !item || file != want || membership != want {
+					t.Fatalf("%s: item/present file/membership = %v/%v/%v, want true/%v/%v", step, item, file, membership, want, want)
+				}
+				assertBookCleanupProgress(t, lib.pool, audio, ebook, kind == "ebooks")
+			}
+
+			scan(lib.root, t.TempDir())
+			check("replaced by an empty folder", true)
+			scan(lib.root, filepath.Join(t.TempDir(), "offline"))
+			check("replaced by an offline folder", true)
+			savePaths(lib.root, shelf)
+			lib.folder.Paths = []string{lib.root}
+			lib.scan()
+			check("put back while the scan ran", true)
+
+			scan(lib.root)
+			check("removed", false)
+			lib.rename("Kept", "Renamed")
+			lib.scan()
+			lib.wantValue("renamed beside a removed copy", "Renamed/"+name, "mi.content_id", kept)
+			scan(lib.root, shelf)
+			check("put back", true)
+
+			copyTo(filepath.Join(copied, "Book"))
+			scan(lib.root, copied)
+			check("replaced by a copy", true)
+			lib.wantValue("replaced by a copy", inDir(copied), "mi.content_id", id)
+		})
+	}
+}
+
 func newBookCleanupFolder(t *testing.T, pool *pgxpool.Pool, kind string) (*models.MediaFolder, string) {
 	t.Helper()
 	root := t.TempDir()

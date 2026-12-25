@@ -561,6 +561,13 @@ func (s *Scanner) reconcileMissingEbookFiles(ctx context.Context, folder *models
 			missing++
 		}
 	}
+	// A manga chapter would not get the removal grace: the sweep below would
+	// delete it, and its reading progress, in this same scan.
+	if fullScan && librarykind.IsEbook(folder.Type) {
+		if err := s.markMissingOutsideRoots(ctx, folder, inventoryAt, seenPaths, protectedRoots, result); err != nil {
+			return err
+		}
+	}
 
 	var trashed, removedMemberships, deletedItems int
 	if librarykind.IsEbook(folder.Type) {

@@ -97,6 +97,18 @@ on a full library scan (`scopeRootVanished`). A folder whose parent is gone too,
 or that sits below a dangling symlink, stays protected, and the library root's
 own probes still apply to that scan.
 
+Files outside every library path belong to a folder an administrator removed from
+the library. A full scan of an audiobook or ebook library marks them
+`missing_since` at its end, though they may still be on disk
+(`Scanner.markMissingOutsideRoots`). From there they are like any removed file:
+hidden, held for the removal grace, and back when the folder is. The folder may
+have been replaced by one that is not mounted or filled yet, so a scan marks none
+unless it saw a file under every library path and no path was protected. It also
+marks none when the library's paths changed after it started. Movie, series, and
+mixed libraries delete such rows at the end of the scan instead. Manga and podcast
+libraries keep them listed: their items have no grace, so a scan that marked them
+would delete them, and their progress, at once.
+
 Playback marks a file too: a start, replan, or media request on the API server
 that finds the file gone hides it at once instead of waiting for a scan. It
 first looks for a dangling symlink at or above the file and checks the
