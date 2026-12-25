@@ -37,7 +37,8 @@ export default async (web) => {
     const label = (await link.innerText()).trim();
     await link.click();
     await page.locator("foliate-view iframe").first().waitFor({ state: "attached", timeout: 30000 });
-    await button(page, "Close reader panel").click();
+    // The panel covers the text on a phone. Beside the text, closing it lays the pages out again, so it stays.
+    if (page.sim.size === "phone") await button(page, "Close reader panel").click();
     await page.waitForTimeout(3000);
     return label;
   }
@@ -89,6 +90,11 @@ export default async (web) => {
     const again = await shown(page);
     web.expect(`${name}, ${size}: the book reopens ${kept ? "where it was left" : "at the start, its place not kept"}`, kept ? again === at : again !== at, `button "${label}"; left at ${at}, reopened at ${again}`);
     await web.shot(page, { fast: "3-reopened", far: "4-five-minutes-reopened", right: "5-right-clock-reopened" }[clock]);
+    if (clock === "right" && size === "desktop") {
+      await button(page, "Close reader panel").click();
+      await page.waitForTimeout(2000);
+      web.note(`${name}, ${size}: closing the side panel then shows ${await shown(page)}`);
+    }
   }
 
   // The fast case is what changes; "kept" is what should happen with the fix.
@@ -100,31 +106,26 @@ export default async (web) => {
   for (const one of cases)
     await Promise.all(["desktop", "phone"].map((size) => web.session({ name: one.clock, size, user: `${one.clock}-${size}` }, (page) => run(page, { ...one, size }))));
 
-  // Removing the book from History while its saved time is still ahead of the server.
+  // Clearing the book's history while its saved time is still ahead of the server. The web
+  // History page lists no books, so this asks the API and looks at Continue Reading.
   await web.session({ name: "history", user: "history" }, async (page) => {
     await setClock(page, 90);
     await web.openItem(page, TITLE);
     await openBook(page);
     await read(page);
     await leave(page);
-    const saved = row("history");
-    if (!saved) return web.note("History, 90 s ahead: nothing was saved, so there is nothing to remove");
-    const card = page.getByRole("link", { name: `Read ${TITLE}` });
-    await web.open(page, `/library/${web.library("Ebooks")}`);
-    const listed = await card.count();
-    await web.open(page, "/catalog?source=history");
-    await button(page, "Select").click();
-    await button(page, `Select ${TITLE}`).click();
-    await button(page, "Remove Selected").click();
-    const ahead = row("history").ahead;
-    const answer = page.waitForResponse((r) => r.url().includes("/history/remove"));
-    await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: "Remove", exact: true }).click();
-    const status = (await answer).status();
-    await page.waitForTimeout(1500);
-    await web.open(page, "/catalog?source=history");
-    const inHistory = await page.locator("main").getByRole("link", { name: TITLE, exact: true }).count();
-    await web.open(page, `/library/${web.library("Ebooks")}`);
-    web.expect("History, 90 s ahead: removing the book takes it out of History and Continue Reading", ahead > 0 && listed > 0 && inHistory === 0 && (await card.count()) === 0,
-      `answered ${status} with the saved time still ${ahead} s ahead; Continue Reading cards ${listed}, then ${await card.count()}; in History afterwards ${inHistory}`);
+    if (!row("history")) return web.note("Clearing history, 90 s ahead: nothing was saved, so there is nothing to clear");
+    const cards = async () => {
+      await web.open(page, `/library/${web.library("Ebooks")}`);
+      return page.getByRole("link", { name: `Read ${TITLE}` }).count();
+    };
+    const listed = await cards();
+    const account = web.accounts.history;
+    const call = (path, body, headers) => fetch(web.silo + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Silo-Device-Id": account.device, "X-Silo-Device-Name": "sim", ...headers }, body: JSON.stringify(body) });
+    const { access_token } = await (await call("/api/v2/auth/login", { username: "history", password: account.password })).json();
+    const { ahead } = row("history");
+    const { status } = await call("/api/v2/history/remove", { targets: [{ content_id: web.items[TITLE], scope: "item" }] }, { Authorization: `Bearer ${access_token}`, "X-Profile-Id": Object.values(account.profiles)[0] });
+    const after = await cards();
+    web.expect("Clearing history, 90 s ahead: the book leaves Continue Reading", status === 204 && ahead > 0 && listed > 0 && after === 0, `answered ${status} with the saved time still ${ahead} s ahead; cards ${listed}, then ${after}`);
   });
 };
