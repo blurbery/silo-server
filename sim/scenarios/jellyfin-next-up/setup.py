@@ -1,0 +1,31 @@
+from datetime import datetime, timedelta, timezone
+
+# First episode of each show, watched this many days ago.
+WATCHED = {"Harbour Semaphore": 400, "The Quiet Foundry": 20}
+
+
+def setup(sim):
+    """casey watched the first episode of one show 400 days ago and of another 20 days ago."""
+    version = sim.api("GET", "/api/v2/admin/jellyfin-compat/status").get("installed_version")
+    sim.note(f"Jellyfin Web {version}, as Silo installs it")
+    now = datetime.now(timezone.utc)
+    shows = {s["Name"]: s["Id"] for s in sim.jf("GET", "/Items?userId={user}&recursive=true&includeItemTypes=Series", user="casey").json()["Items"]}
+    for show, days in WATCHED.items():
+        episodes = sim.jf("GET", f"/Shows/{shows[show]}/Episodes?userId={{user}}", user="casey").json()["Items"]
+        when = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        r = sim.jf("POST", f"/UserPlayedItems/{episodes[0]['Id']}?userId={{user}}&datePlayed={when}", user="casey")
+        sim.note(f"{show}: {episodes[0]['Name']} marked watched {days} days ago ({r.status})")
+    for title, played, days in sim.psql(
+            "SELECT s.title, p.completed, round(extract(epoch FROM now() - p.updated_at) / 86400) FROM user_watch_progress p"
+            " JOIN episodes e ON e.content_id = p.media_item_id JOIN media_items s ON s.content_id = e.series_id ORDER BY 1"):
+        sim.note(f"stored: {title}, completed {played}, last watched {days} days ago")
+
+    def next_up(**query):
+        r = sim.jf("GET", "/Shows/NextUp?userId={user}" + "".join(f"&{k}={v}" for k, v in query.items()), user="casey")
+        return sorted(f"{i['SeriesName']} S{i['ParentIndexNumber']}E{i['IndexNumber']}" for i in r.json()["Items"])
+
+    cutoff = now - timedelta(days=365)
+    sim.note(f"API, no cutoff: {next_up()}")
+    sim.note(f"API, cutoff 365 days ago as a full timestamp: {next_up(nextUpDateCutoff=cutoff.strftime('%Y-%m-%dT%H:%M:%SZ'))}")
+    sim.note(f"API, the same cutoff as a date alone: {next_up(nextUpDateCutoff=cutoff.strftime('%Y-%m-%d'))}")
+    sim.note(f"API, an unreadable cutoff: {next_up(nextUpDateCutoff='soon')}")

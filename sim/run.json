@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
+  "scenario": "jellyfin-next-up",
   "before": "238544dc3",
-  "after": "238544dc3"
+  "after": "sim/t-fix-jellyfin-next-up-cutoff"
 }
