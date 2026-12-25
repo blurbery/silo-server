@@ -3,9 +3,8 @@ WATCHED = 240
 
 def setup(sim):
     """Marks the same 240 films watched for three accounts, an hour apart in title order."""
-    films = sim.psql("SELECT content_id, title FROM media_items WHERE type = 'movie' AND status = 'matched' AND title <> 'The Long Tramway' ORDER BY title")[:WATCHED]
-    if len(films) != WATCHED:
-        films = sim.psql(f"SELECT content_id, title FROM media_items WHERE type = 'movie' ORDER BY title LIMIT {WATCHED}")
+    films = sim.psql("SELECT content_id, title FROM media_items WHERE type = 'movie' AND status = 'matched' ORDER BY title")
+    sim.expect("240 films have their metadata", len(films) == WATCHED, str(len(films)))
     ids = [f[0] for f in films]
     for user in ("casey", "robin", "sasha"):
         if user != "casey":
