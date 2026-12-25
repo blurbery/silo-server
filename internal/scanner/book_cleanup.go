@@ -57,6 +57,88 @@ func (s *Scanner) sweepMissingBooks(ctx context.Context, folder *models.MediaFol
 	return trashed, removedMemberships, deletedItems, nil
 }
 
+// markMissingOutsideRoots marks missing the files of an ebook or audiobook
+// library that lie outside every library root: an edit removed their folder.
+// Their files may still be on disk, so no walk finds them gone. The sweep that
+// follows then treats them like any other missing file.
+//
+// The folder may instead have been replaced by one that is not mounted or filled
+// yet, whose books would take these files' place (bookProbes.dropped). So a full
+// scan calls it with the protectedRoots of its sweep, and it acts only when there
+// are none and seenPaths, the files the walk saw, has one under every root.
+// Files in seenPaths, or written since inventoryAt, stay as they are.
+func (s *Scanner) markMissingOutsideRoots(ctx context.Context, folder *models.MediaFolder, inventoryAt time.Time, seenPaths map[string]bool, protectedRoots []string, result *ScanResult) error {
+	roots := cleanScanRoots(folder.Paths)
+	empty := func(root string) bool {
+		for path := range seenPaths {
+			if pathWithinAnyRoot(path, []string{root}) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(protectedRoots) > 0 || slices.ContainsFunc(roots, empty) {
+		slog.InfoContext(ctx, "scanner: a library path was empty or not fully read; keeping any books of removed paths", "component", "scanner",
+			"folder_id", folder.ID)
+		return nil
+	}
+	marked, err := s.fileRepo.markMissingOutsideRoots(ctx, folder.ID, roots, folder.Paths, seenPaths, inventoryAt)
+	result.Missing += marked
+	if marked > 0 {
+		slog.InfoContext(ctx, "scanner: marked files of removed library paths missing", "component", "scanner",
+			"folder_id", folder.ID, "missing", marked)
+	}
+	return err
+}
+
+// outsideRootsMarkBatchSize bounds the rows one statement locks, since other
+// scans write the same rows.
+const outsideRootsMarkBatchSize = 500
+
+// markMissingOutsideRoots marks missing the folder's present rows outside every
+// one of roots that no write has touched since before and that are not in
+// seenPaths, and returns how many it marked. Each update repeats the listing's
+// conditions: by then an edit may have replaced loadedPaths, the library paths
+// the scan loaded, or another library's scan may have taken the row.
+func (r *FileRepository) markMissingOutsideRoots(ctx context.Context, folderID int, roots, loadedPaths []string, seenPaths map[string]bool, before time.Time) (int, error) {
+	filter, args, err := outsideRootsFilter(folderID, roots, loadedPaths)
+	if err != nil {
+		return 0, fmt.Errorf("marking files outside roots missing: %w", err)
+	}
+	args = append(args, before)
+	filter += fmt.Sprintf(" AND missing_since IS NULL AND updated_at < $%d", len(args))
+	rows, err := r.pool.Query(ctx, `SELECT id, file_path, missing_since FROM media_files WHERE `+filter+` ORDER BY id`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("querying files outside roots: %w", err)
+	}
+	files, err := scanPresenceRows(rows)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]int, 0, len(files))
+	for _, file := range files {
+		if !seenPaths[file.FilePath] {
+			ids = append(ids, file.ID)
+		}
+	}
+	marked := 0
+	update := fmt.Sprintf(`UPDATE media_files SET missing_since = NOW(), updated_at = NOW()
+		WHERE id = ANY($%d) AND %s`, len(args)+1, filter)
+	for batch := range slices.Chunk(ids, outsideRootsMarkBatchSize) {
+		err := catalog.RetryOnDeadlock(ctx, func() error {
+			tag, err := r.pool.Exec(ctx, update, append(slices.Clone(args), batch)...)
+			if err == nil {
+				marked += int(tag.RowsAffected())
+			}
+			return err
+		})
+		if err != nil {
+			return marked, fmt.Errorf("marking files outside roots missing: %w", err)
+		}
+	}
+	return marked, nil
+}
+
 func (s *Scanner) deleteOrphanedBookArtwork(ctx context.Context, imageDirs []string) {
 	if s.artworkStore != nil {
 		for _, dir := range imageDirs {

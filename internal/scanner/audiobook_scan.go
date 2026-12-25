@@ -1138,6 +1138,11 @@ func (s *Scanner) reconcileAudiobookMissingFiles(ctx context.Context, folder *mo
 			missing++
 		}
 	}
+	if scope.Full {
+		if err := s.markMissingOutsideRoots(ctx, folder, inventoryAt, scope.SeenPaths, scope.ProtectedRoots, result); err != nil {
+			return err
+		}
+	}
 
 	// The empty-walk guard and mark pass use the actual walk. Only the
 	// cleanup sweep treats rows retired by a successful write as absent,
