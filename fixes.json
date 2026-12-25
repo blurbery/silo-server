@@ -1,30 +1,49 @@
 {
  "go": [
   {
+   "ref": "sim/t-7030-review",
+   "pkgs": "./internal/metadata",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
+   "name": "review",
+   "modes": [
+    "with"
+   ]
+  },
+  {
+   "ref": "sim/t-7030-review",
+   "pkgs": "./internal/metadata",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
+   "name": "review-old",
+   "modes": [
+    "without"
+   ],
+   "base": "a9da43c50"
+  },
+  {
+   "ref": "sim/t-7030-review",
+   "pkgs": "./internal/metadata ./internal/metadata/nfo ./internal/metadata/tmdb ./internal/metadata/translation",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
    "name": "metadata",
-   "ref": "fix/sportarr-series-auto-match",
-   "pkgs": "./internal/metadata ./internal/metadata/nfo ./internal/metadata/tmdb ./internal/metadata/translation ./internal/metadata/showstatus",
-   "tests": "X",
    "modes": [
     "package"
    ],
    "pins": true
   },
   {
-   "name": "scanner",
-   "ref": "fix/sportarr-series-auto-match",
-   "pkgs": "./internal/scanner ./internal/scanbench ./internal/taskmanager/tasks ./internal/worker ./internal/naming",
-   "tests": "X",
+   "ref": "sim/t-7030-review",
+   "pkgs": "./internal/scanner ./internal/scanbench ./internal/taskmanager/tasks ./internal/worker",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
+   "name": "consumers",
    "modes": [
     "package"
    ],
    "pins": true
   },
   {
+   "ref": "sim/t-7030-review",
+   "pkgs": "./internal/api/handlers ./internal/requests",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
    "name": "handlers",
-   "ref": "fix/sportarr-series-auto-match",
-   "pkgs": "./internal/api/handlers ./internal/bookenrich ./internal/requests",
-   "tests": "X",
    "modes": [
     "package"
    ],
