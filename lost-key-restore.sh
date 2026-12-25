@@ -45,6 +45,13 @@ others() { # what the old key protects, or lets someone in: counted
   for t in api_keys invitations invite_codes stream_nodes notification_webhooks auth_sessions; do
     sql "SELECT '$t: '||count(*) FROM $t"
   done
+  sql "SELECT 'request server '||name||': on='||enabled||', credential='||(api_key_ref<>'') FROM request_integrations"
+  sql "SELECT 'autoscan connection '||name||': credential='||(coalesce(api_key_ref,'')<>'') FROM autoscan_connections"
+  sql "SELECT 'import source '||name||': on='||enabled||', credential='||(coalesce(admin_token,'')<>'') FROM history_import_sources"
+  sql "SELECT 'subtitle provider '||provider_name||': on='||enabled||', credential='||(coalesce(api_key,'')<>'' OR coalesce(password,'')<>'') FROM subtitle_provider_config ORDER BY 1"
+  sql "SELECT 'plugin '||plugin_id||': on='||enabled FROM plugin_installations ORDER BY 1"
+  sql "SELECT 'setting '||key||'='||value FROM server_settings WHERE key IN ('email.enabled','email.smtp_host','server.public_url') ORDER BY 1"
+  sql "SELECT 'email.smtp_password set: '||count(*) FROM server_settings WHERE key='email.smtp_password' AND value<>''"
   sql "SELECT 'mdblist.api_key set: '||count(*) FROM server_settings WHERE key='mdblist.api_key' AND value<>''"
 }
 check_value() { printf %s "$1" | docker run --rm -i --entrypoint silo "$IMAGE" secret check; }
@@ -62,7 +69,14 @@ sudo chmod -R a+rX "$ROOT/media"
 
 say "Old server: two accounts, an extra profile, a library and a play"
 server old "$OLD_KEY"; cd "$ROOT/old"
-echo 'SILO_MDBLIST_API_KEY=placeholder-credential' >> .env   # one more encrypted setting, to see it cleared
+cat >> .env <<'ENV'   # more settings whose fate the restore decides
+SILO_MDBLIST_API_KEY=placeholder-credential
+SILO_PUBLIC_URL=https://old.example.test
+SILO_SMTP_ENABLED=true
+SILO_SMTP_HOST=smtp.example.test
+SILO_SMTP_PASSWORD=placeholder-credential
+SILO_SMTP_FROM_ADDRESS=silo@example.test
+ENV
 docker compose up -d; ready
 T="$(curl -fsS "$BASE/api/v2/auth/setup" -H 'Content-Type: application/json' --data \
   "$(jq -n --arg p "$PW" '{username:"owner",email:"owner@example.test",password:$p,create_default_profile:true,default_profile_name:"Owner"}')" | jq -er .access_token)"
@@ -80,6 +94,11 @@ done
 api POST /admin/api-keys "$T" "$P" '{"label":"proof key"}' >/dev/null || echo "note: no API key made"
 api POST /admin/invite-codes "$T" "$P" '{"code":"PROOFCODE1","max_uses":1}' >/dev/null || echo "note: no invite code made"
 api POST /admin/nodes "$T" "$P" '{"name":"gpu-1","type":"transcode","url":"http://192.0.2.10:8082"}' >/dev/null || echo "note: no node made"
+seed() { sql "$2" >/dev/null || echo "note: no $1 row made"; }
+seed "request server" "INSERT INTO request_integrations (id,name,enabled,base_url,api_key_ref,supported_media_types) VALUES (gen_random_uuid()::text,'Radarr',true,'http://192.0.2.11:7878','placeholder','{movie}')"
+seed "autoscan connection" "INSERT INTO autoscan_connections (name,kind,base_url,api_key_ref) VALUES ('Radarr','radarr','http://192.0.2.11:7878','placeholder')"
+seed "import source" "INSERT INTO history_import_sources (name,source_type,base_url,enabled,admin_token) VALUES ('Old server','emby','http://192.0.2.12:8096',true,'placeholder')"
+api PUT /admin/subtitle-providers/opensubtitles "$T" "$P" '{"enabled":true,"username":"proof","password":"placeholder","api_key":"placeholder"}' >/dev/null || echo "note: no subtitle provider set"
 api POST "/watched/$item" "$T" "$P" >/dev/null
 
 say "Old server: back up now, on this server's disk"
