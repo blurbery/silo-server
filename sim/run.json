@@ -1,5 +1,1 @@
-{
-  "scenario": "smoke",
-  "before": "238544dc3",
-  "after": "238544dc3"
-}
+{ "scenario": "sportarr-match", "before": "893e2b9f9", "after": "a9da43c50" }
