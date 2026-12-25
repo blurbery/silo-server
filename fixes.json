@@ -1,22 +1,37 @@
 {
  "go": [
   {
-   "name": "search-index-backlog",
-   "ref": "sim/t-fix-search-index-backlog",
-   "pkgs": "./internal/catalog",
-   "tests": "TestSearchIndexSync|TestSearchSync|TestSearchRebuild|TestCatalogSearchIndex",
-   "pins": true,
-   "modes": [
-    "with",
-    "package"
-   ]
+   "name": "webhook-short-play",
+   "ref": "fix/webhook-short-play",
+   "pkgs": "./internal/webhooksync",
+   "tests": "TestShort",
+   "pins": true
   },
   {
-   "name": "genre-studio",
-   "ref": "sim/t-fix-jellyfin-genre-studio-pages",
-   "pkgs": "./internal/jellycompat",
-   "tests": "TestGenreAndStudioIDsOpenAsItems",
-   "pins": true
+   "name": "webhook-min-only",
+   "ref": "fix/webhook-short-play",
+   "pkgs": "./internal/webhooksync",
+   "tests": "TestShortItemStop",
+   "modes": [
+    "without"
+   ],
+   "only": "sed -i '/thresholds.WatchedPct = 100/d' internal/webhooksync/service.go"
+  },
+  {
+   "name": "email-repeat",
+   "ref": "fix/email-repeat-after-delivery",
+   "pkgs": "./internal/mail ./internal/notifications",
+   "tests": "TestSendReportsWhetherTheServerAcceptedTheMessage"
+  },
+  {
+   "name": "download-short-read",
+   "ref": "fix/download-short-read",
+   "pkgs": "./internal/playback",
+   "tests": "TestPrepareFile",
+   "modes": [
+    "with",
+    "without"
+   ]
   }
  ],
  "web": []
