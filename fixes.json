@@ -1,1 +1,4 @@
-{"go":[{"name":"ebook-place","ref":"fix/ebook-place-deleted-format","pkgs":"./internal/scanner ./internal/catalog","tests":"TestDeletedEbookFormatKeepsReadingPlaceDB","pins":true}],"web":[]}
+{"go":[
+{"name":"ebook-place","ref":"sim/t-fix-ebook-place-deleted-format-2","pkgs":"./internal/scanner ./internal/catalog","tests":"TestDeletedEbookFormatKeepsReadingPlaceDB","pins":true},
+{"name":"previous-version","ref":"sim/t-fix-ebook-place-deleted-format-2","pkgs":"./internal/scanner","tests":"TestDeletedEbookFormatKeepsReadingPlaceDB","modes":["without"],"only":"git checkout -q c67ccd6237b9f09bb887e02f75e398f6ae617b93 -- internal/catalog internal/scanner/book_home.go internal/scanner/file_repo.go"}
+],"web":[]}
