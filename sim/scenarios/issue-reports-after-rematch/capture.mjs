@@ -9,12 +9,12 @@ export default async (web) => {
   const report = async (page, open, text) => {
     await open();
     await page.getByRole("button", { name: "More actions" }).first().click();
-    await page.getByText("Report an issue", { exact: true }).first().click();
+    await page.getByText(/^Report an issue$/i).first().click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Details or artwork" }).click();
     await dialog.locator("textarea").fill(text);
     const sent = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/api/v2/issues"));
-    await dialog.getByRole("button", { name: "Report issue" }).click();
+    await dialog.getByRole("button", { name: /^Report issue$/i }).click();
     const response = await sent;
     if (!response.ok()) throw new Error(`the report answered ${response.status()}`);
     return (await response.json()).id;
@@ -25,6 +25,8 @@ export default async (web) => {
     mine = await report(page, () => web.open(page, `/item/${wrong}`), words);
     other = await report(page, () => web.openItem(page, OTHER), "The poster belongs to another film.");
   });
+
+  if (!mine || !other) throw new Error("the reports were not made");
 
   const look = async (step) => {
     for (const size of SIZES)
@@ -71,7 +73,8 @@ export default async (web) => {
   await web.session({ name: "match", user: "admin" }, async (page) => {
     await web.open(page, `/item/${wrong}`);
     await page.getByRole("button", { name: "More actions" }).first().click();
-    await page.getByText("Match Item", { exact: true }).first().click();
+    await page.getByText("Manage", { exact: true }).last().click();
+    await page.getByText(/^Match Item$/i).last().click();
     const dialog = page.getByRole("dialog");
     await dialog.locator("#match-year").fill("2014");
     await dialog.getByRole("button", { name: "Search", exact: true }).click();
