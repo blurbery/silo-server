@@ -27,7 +27,7 @@ jobs:
         with: {persist-credentials: false}
       - id: p
         run: |
-          echo "go=$(jq -c '[.go[] | . as $f | ("with","without","package") | $f + {mode: .}]' fixes.json)" >> "$GITHUB_OUTPUT"
+          echo "go=$(jq -c '[.go[] | . as $f | (($f.modes // ["with","without","package"])[]) | $f + {mode: .}]' fixes.json)" >> "$GITHUB_OUTPUT"
           echo "golint=$(jq -c '.go' fixes.json)" >> "$GITHUB_OUTPUT"
           echo "web=$(jq -c '[.web[] | . as $f | ("with","without") | $f + {mode: .}]' fixes.json)" >> "$GITHUB_OUTPUT"
   go:

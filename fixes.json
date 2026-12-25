@@ -1,9 +1,23 @@
-{"go":[
-{"name":"restore-preview","ref":"sim/t-fix-restore-preview-remote-images","pkgs":"./internal/backup ./internal/apiv2","tests":"TestPreviewComparesManyImagesDB|TestSelectiveRestoreDB|TestRestoreFromUploadDB","pins":true},
-{"name":"metadata-timeouts","ref":"sim/t-fix-metadata-timeout-failures","pkgs":"./internal/metadata ./internal/taskmanager/...","tests":"TestRefreshRecordsOnlyItsOwnTimeout","pins":true},
-{"name":"book-folder-removed","ref":"sim/t-fix-book-folder-removed","pkgs":"./internal/scanner","tests":"TestRemovedBookFolderDB|TestEbookScanBatchesSkipQueries","pins":true},
-{"name":"download-short-read","ref":"sim/t-fix-download-short-read","pkgs":"./internal/playback","tests":"TestPrepareFile"},
-{"name":"sqlite-message","ref":"sim/t-fix-sqlite-backup-message","pkgs":"./internal/backup","tests":"TestPlanSweep","pins":true}
-],"web":[
-{"name":"other-format","ref":"sim/t-fix-ebook-other-format-place","tests":"src/reader/FoliateBookReader.component.test.tsx src/pages/EbookReader.test.tsx","dirs":"src/reader src/pages/EbookReader.test.tsx"}
-]}
+{
+ "go": [
+  {
+   "name": "subtitle-check-off",
+   "ref": "sim/t-subtitle-off",
+   "pkgs": "./internal/playback",
+   "tests": "TestServeExtractOfASourceTheDemuxerStoppedIn|TestWholeExtractsFailWhenTheSourceIsCutOff",
+   "modes": [
+    "with"
+   ]
+  },
+  {
+   "name": "base-cmd-silo",
+   "ref": "sim/t-base",
+   "pkgs": "./cmd/silo",
+   "tests": "TestBeforeMigrateBackupOnAnOldSchemaDB",
+   "modes": [
+    "with"
+   ]
+  }
+ ],
+ "web": []
+}
