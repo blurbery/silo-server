@@ -16,7 +16,7 @@ const (
 
 // SearchRequest contains the parameters for searching subtitle providers.
 type SearchRequest struct {
-	IMDbID    string
+	IMDbID    string // the series' ID for an episode
 	TMDbID    string
 	Title     string
 	Year      int

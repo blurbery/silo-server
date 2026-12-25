@@ -83,8 +83,16 @@ func (p *Provider) Search(ctx context.Context, req subtitles.SearchRequest) ([]s
 	}
 
 	params := url.Values{}
-	if req.IMDbID != "" {
-		params.Set("imdb_id", req.IMDbID)
+	// OpenSubtitles documents IMDb IDs as integers: no "tt", no leading zeroes.
+	imdbID := strings.TrimLeft(strings.TrimPrefix(req.IMDbID, "tt"), "0")
+	if imdbID != "" {
+		// An episode search carries the series' ID. OpenSubtitles reads imdb_id
+		// as the episode's own ID and takes the series' in parent_imdb_id.
+		if req.Season > 0 {
+			params.Set("parent_imdb_id", imdbID)
+		} else {
+			params.Set("imdb_id", imdbID)
+		}
 	}
 	if len(req.Languages) > 0 {
 		params.Set("languages", strings.Join(req.Languages, ","))
@@ -99,7 +107,7 @@ func (p *Provider) Search(ctx context.Context, req subtitles.SearchRequest) ([]s
 	if req.FileHash != "" {
 		params.Set("moviehash", req.FileHash)
 	}
-	if req.Title != "" && req.IMDbID == "" {
+	if req.Title != "" && imdbID == "" {
 		params.Set("query", req.Title)
 	}
 

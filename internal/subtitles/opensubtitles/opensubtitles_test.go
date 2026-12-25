@@ -3,6 +3,7 @@ package opensubtitles
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 
@@ -28,5 +29,33 @@ func TestLoginRefusesRedirectOffTheAPIHost(t *testing.T) {
 	}
 	if n := otherHits.Load(); n != 0 {
 		t.Fatalf("off-host server received %d requests", n)
+	}
+}
+
+func TestSearchSendsSeriesIDAsParentForEpisodes(t *testing.T) {
+	var got url.Values
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer api.Close()
+
+	tests := []struct {
+		name         string
+		req          subtitles.SearchRequest
+		imdb, parent string
+	}{
+		{"episode", subtitles.SearchRequest{IMDbID: "tt0108778", Season: 5, Episode: 14}, "", "108778"},
+		{"movie", subtitles.SearchRequest{IMDbID: "tt0133093"}, "133093", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := New(Config{BaseURL: api.URL}).Search(t.Context(), tt.req); err != nil {
+				t.Fatal(err)
+			}
+			if imdb, parent := got.Get("imdb_id"), got.Get("parent_imdb_id"); imdb != tt.imdb || parent != tt.parent {
+				t.Fatalf("imdb_id = %q, parent_imdb_id = %q; want %q, %q", imdb, parent, tt.imdb, tt.parent)
+			}
+		})
 	}
 }
