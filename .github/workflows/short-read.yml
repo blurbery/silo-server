@@ -1,0 +1,61 @@
+# Test branch only. Runs Silo's own download preparation and subtitle extraction
+# on a disk with unreadable sectors, before and after a fix.
+name: Short read
+
+on:
+  push:
+    branches: [sim/audit-short-read]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 238544dc3d6e323eab3000fdd59b5ed3f178f845
+  IMAGE: ghcr.io/silo-server/silo-server:nightly
+
+jobs:
+  probe:
+    name: ${{ matrix.kind }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: download
+            fix: 53c157cadef3775dce597ef0551b9dcb78426586
+          - kind: subtitle
+            fix: 83dd4e7dcda93230e7d52313d0c323f397da663f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.fix }}
+          path: silo
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: silo/go.mod
+          cache: false
+      - name: Build the probe with and without the fix
+        working-directory: silo
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir cmd/shortread
+          cp ../probe/${{ matrix.kind }}/main.go cmd/shortread/
+          go build -trimpath -o ../probe/fix ./cmd/shortread
+          git checkout -q "$BASE"
+          go build -trimpath -o ../probe/base ./cmd/shortread
+          git log --oneline -1
+      - name: Pull the shipped image
+        run: docker pull -q "$IMAGE" && docker image inspect -f '{{index .RepoDigests 0}}' "$IMAGE"
+      - name: Install dmsetup
+        run: sudo apt-get update -q && sudo apt-get install -y -q dmsetup
+      - name: Run
+        working-directory: probe
+        run: sudo --preserve-env=IMAGE ./run.sh ${{ matrix.kind }}
