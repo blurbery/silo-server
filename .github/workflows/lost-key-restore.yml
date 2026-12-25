@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [lost-key-restore, moved-artwork-restore]
+        script: [image-move-restore]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -31,4 +31,4 @@ jobs:
       - name: Logs
         if: failure()
         run: |
-          for d in old new; do echo "== $d"; (cd "$RUNNER_TEMP/proof/$d" && docker compose logs --no-log-prefix --tail 120 silo) || true; done
+          for d in old other new; do echo "== $d"; (cd "$RUNNER_TEMP/proof/$d" && docker compose logs --no-log-prefix --tail 120 silo) || true; done
