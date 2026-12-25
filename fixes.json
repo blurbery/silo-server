@@ -1,23 +1,25 @@
 {
  "go": [
   {
-   "name": "storage-move-uploads",
-   "ref": "fix/storage-move-uploads",
-   "pkgs": "./internal/storagetransition",
-   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
+   "name": "issue-reports",
+   "ref": "fix/issue-reports-after-rematch",
+   "pkgs": "./internal/metadata ./internal/catalog/filesplit ./internal/issues",
+   "tests": "TestCorrectedMatchKeepsIssueReportsDB|TestMergedMoviesKeepTrackedIssuesDB|TestMoveSpannedEpisodeStateByFileNumbersDB",
    "modes": [
-    "with"
-   ]
+    "with",
+    "package"
+   ],
+   "pins": true
   },
   {
-   "name": "storage-unsaved-off",
-   "ref": "fix/storage-move-uploads",
-   "pkgs": "./internal/storagetransition",
-   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
+   "name": "issue-old-merge-rule",
+   "ref": "fix/issue-reports-after-rematch",
+   "pkgs": "./internal/metadata",
+   "tests": "TestMergedMoviesKeepTrackedIssuesDB",
    "modes": [
     "without"
    ],
-   "only": "sed -i 's/keys = append(keys, unsaved...)/_ = unsaved/' internal/storagetransition/uploaded_artwork.go"
+   "only": "git checkout -q 98bdbd6de -- internal/issues/content_move.go"
   }
  ],
  "web": []
