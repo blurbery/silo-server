@@ -14,7 +14,6 @@ env:
   GONOSUMDB: github.com/Silo-Server/*
   CGO_ENABLED: '1'
   SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-  SILO_SKIP_BACKUP_BEFORE_MIGRATE: 'true'
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -51,6 +50,8 @@ jobs:
       DB: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
       PKGS: ${{ matrix.fix.pkgs }}
       TESTS: ${{ matrix.fix.tests }}
+      ONLY: ${{ matrix.fix.only }}
+      STUB: ${{ matrix.fix.stub }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,11 +82,13 @@ jobs:
         if: matrix.fix.mode == 'without'
         run: |
           base=$(git merge-base HEAD up/main); [ -n "${{ matrix.fix.base }}" ] && base='${{ matrix.fix.base }}'
+          if [ -n "$ONLY" ]; then eval "$ONLY"; else
           git diff --name-only --diff-filter=M "$base" HEAD -- '*.go' ':!*_test.go' | xargs -r git checkout -q "$base" --
           git diff --name-only --diff-filter=A "$base" HEAD -- '*.go' ':!*_test.go' | xargs -r git rm -q -f --
-          git status --short
+          eval "$STUB"; fi
+          git status --short; git diff HEAD --stat | tail -8
           if SILO_TEST_DATABASE_URL="$DB" go test -trimpath -count=1 -run "$TESTS" $PKGS > out.log 2>&1; then rc=0; else rc=1; fi
-          grep -vE 'level=|^time=|^\{"time' out.log | tail -80
+          grep -vE 'level=|^time=|^\{"time' out.log | grep -vE '^\s+(uploaded_artwork_db_test)' | grep -E '^(\s*--- FAIL|FAIL|ok|panic)|_test\.go:[0-9]+|build failed|undefined' | head -90
           [ $rc = 1 ] && echo "RESULT: fails without the change" || { echo "RESULT: PASSES without the change"; exit 1; }
           ! grep -qE 'build failed|undefined:' out.log || { echo "RESULT: compile error, proves nothing"; exit 1; }
       - name: whole packages, as CI runs them (no database)
