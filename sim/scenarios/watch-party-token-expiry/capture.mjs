@@ -4,13 +4,16 @@ import path from "node:path";
 
 const FILM = "The Long Tramway";
 const LIFETIME = 120_000;
+// The host's lobby prints the room's join link below this line.
+const ABOVE_INVITE = { clip: { x: 0, y: 0, width: 1440, height: 372 } };
 
 export default async (web) => {
+  web.silo = "http://localhost:8080";
   /** Writes down one browser's token refreshes, socket tickets and room sockets. Room ids are left out, and no header or body is written. */
   const watch = (page, who, log) => {
     const state = { issued: 0, others: 0 };
     const add = (text) => log.lines.push({ at: Date.now(), who, text });
-    const where = (url) => new URL(url).pathname.replace(/\/rooms\/[^/]+/, "/rooms/{room}");
+    const where = (url) => new URL(url).pathname.replace(/\/rooms\/[^/]+/, "/rooms/{room}").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/, "{session}");
     page.on("response", (response) => {
       const at = where(response.url());
       if (!at.startsWith("/api/v2/")) return;
@@ -64,10 +67,17 @@ export default async (web) => {
     web.note(`${name}: waits ${Math.round(left / 1000)}s, until 15s after the later token has run out`);
     await page.waitForTimeout(Math.max(left, 0));
   };
-  const says = async (page) => (await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 260);
+  const says = async (page) => (await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 420).replace(/\S*token=\S*/g, "{join link}");
   const inRoom = async (page) => /^\/rooms\/./.test(new URL(page.url()).pathname) && !/You don't have access|has ended|no longer active/.test(await page.locator("body").innerText());
   const both = async (name, step, host, guest) => {
-    await web.shot(host, `${name}-${step}-host`);
+    if (name === "play" && host.sim.size === "desktop")
+      for (const page of [host, guest]) {
+        // A moved pointer brings up the player's controls.
+        await page.mouse.move(700, 400);
+        await page.mouse.move(720, 420, { steps: 4 });
+        await page.waitForTimeout(500);
+      }
+    await web.shot(host, `${name}-${step}-host`, name === "lobby" && host.sim.size === "desktop" ? ABOVE_INVITE : {});
     await web.shot(guest, `${name}-${step}-guest`);
   };
 
