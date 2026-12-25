@@ -11,7 +11,7 @@ export default async function capture(web) {
       const cards = () => page.locator(".itemsContainer .card:visible").count();
       const spinning = () => page.locator(".docspinner.mdlSpinnerActive, .mdl-spinner.is-active, .mdlSpinnerActive").count();
 
-      const details = async () => {
+      const details = async (film) => {
         await web.jellyfinLibrary(page, "Movies");
         const found = (await web.jellyfinApi(page, `/Items?userId={user}&recursive=true&includeItemTypes=Movie&searchTerm=${encodeURIComponent(film)}`)).Items.find((i) => i.Name === film);
         await web.jellyfinOpen(page, `/details?id=${found.Id}&serverId=${found.ServerId}`);
@@ -19,9 +19,9 @@ export default async function capture(web) {
         await page.locator(".detailsGroupItem a:visible").first().scrollIntoViewIfNeeded();
         await page.waitForTimeout(800);
       };
-      const follow = async (kind, name, param, wanted) => {
-        await details();
-        if (kind === "genre") await web.shot(page, "0-details");
+      const follow = async (kind, name, param, wanted, title = film, shot = kind) => {
+        await details(title);
+        if (shot !== "studio") await web.shot(page, shot === "genre" ? "0-details" : `${shot}-details`);
         const link = page.locator(".detailsGroupItem a:visible", { hasText: new RegExp(`^\\s*${name}\\s*$`) }).first();
         const id = new URLSearchParams((await link.getAttribute("href")).split("?")[1]).get(param);
         answers.length = 0;
@@ -39,11 +39,12 @@ export default async function capture(web) {
         }
         web.note(`${size}, ${kind} ${name}: ${await cards()} titles on the page ${((Date.now() - began) / 1000).toFixed(0)} s after the click, spinner ${(await spinning()) ? "still turning" : "gone"}`);
         if (wanted) web.expect(`${size}: the ${name} page lists the ${wanted} titles the database has`, (await cards()) === wanted, String(await cards()));
-        await web.shot(page, kind);
+        await web.shot(page, shot);
       };
       await follow("genre", genre, "genreId", genreCount);
       await follow("studio", studio, "studioId", studioCount);
-      const director = (await (async () => { await details(); return page.locator(".detailsGroupItem", { hasText: "Director" }).locator("a:visible").first().innerText(); })()).trim();
+      await follow("studio", "007", "studioId", 1, "The Seventh Ledger", "studio-007");
+      const director = (await (async () => { await details(film); return page.locator(".detailsGroupItem", { hasText: "Director" }).locator("a:visible").first().innerText(); })()).trim();
       await page.locator(".detailsGroupItem a:visible", { hasText: director }).first().click();
       await page.mouse.move(0, 0);
       await page.waitForTimeout(6000);
