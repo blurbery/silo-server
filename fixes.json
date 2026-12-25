@@ -1,24 +1,23 @@
 {
  "go": [
   {
-   "name": "storage-fence",
-   "ref": "fix/storage-move-uploads",
-   "pkgs": "./internal/blobstore ./internal/s3client ./internal/storagetransition ./internal/imagecache",
-   "tests": "TestFencedMatches|TestObjectMatchesWaits|TestPreserveUploadsCopiesUploadedArtworkDB",
+   "name": "metadata-timeouts",
+   "ref": "fix/metadata-timeout-failures",
+   "pkgs": "./internal/metadata",
+   "tests": "TestRefreshRecordsOnlyItsOwnTimeout|TestSeasonCutOffInSeriesPassIsRetriedLater",
    "modes": [
-    "with",
-    "package"
+    "with"
    ]
   },
   {
-   "name": "storage-fence-off",
-   "ref": "fix/storage-move-uploads",
-   "pkgs": "./internal/blobstore ./internal/s3client",
-   "tests": "TestFencedMatches|TestObjectMatchesWaits",
+   "name": "metadata-cutoff-off",
+   "ref": "fix/metadata-timeout-failures",
+   "pkgs": "./internal/metadata",
+   "tests": "TestSeasonCutOffInSeriesPassIsRetriedLater",
    "modes": [
     "without"
    ],
-   "only": "git checkout -q 9097bf2e2 -- internal/blobstore/fence.go internal/s3client/client.go"
+   "only": "git checkout -q ba8a7f9c4 -- internal/metadata/scheduled_refresh_batch.go"
   }
  ],
  "web": []
