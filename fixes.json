@@ -1,44 +1,23 @@
 {
  "go": [
   {
-   "name": "address-busy",
-   "ref": "fix/jellyfin-address-grant-activity",
-   "pkgs": "./internal/jellycompat",
-   "tests": "TestStreamGrants|TestProgressReportsKeepDurableAddressGrantDB",
+   "name": "storage-move-uploads",
+   "ref": "fix/storage-move-uploads",
+   "pkgs": "./internal/storagetransition",
+   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
    "modes": [
     "with"
    ]
   },
   {
-   "name": "address-busy-off",
-   "ref": "fix/jellyfin-address-grant-activity",
-   "pkgs": "./internal/jellycompat",
-   "tests": "TestStreamGrantsSurviveBusyAddressDB",
+   "name": "storage-unsaved-off",
+   "ref": "fix/storage-move-uploads",
+   "pkgs": "./internal/storagetransition",
+   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
    "modes": [
     "without"
    ],
-   "only": "perl -0pi -e 's/AND replace\\(lower\\(data->>.RouteItemID.\\), .-., ..\\) = replace\\(lower\\(\\$4::text\\), .-., ..\\)/AND \\$4::text IS NOT NULL/' internal/jellycompat/playback_sessions_postgres.go"
-  },
-  {
-   "name": "search-index-backlog",
-   "ref": "fix/search-index-backlog",
-   "pkgs": "./internal/catalog",
-   "tests": "TestSearchIndexSync|TestSearchSync|TestSearchRebuild",
-   "modes": [
-    "with",
-    "without"
-   ]
-  },
-  {
-   "name": "webhook-short-play",
-   "ref": "fix/webhook-short-play",
-   "pkgs": "./internal/webhooksync ./internal/userstore",
-   "tests": "TestShort|TestResolveProgress",
-   "modes": [
-    "with",
-    "package"
-   ],
-   "pins": true
+   "only": "sed -i 's/keys = append(keys, unsaved...)/_ = unsaved/' internal/storagetransition/uploaded_artwork.go"
   }
  ],
  "web": []
