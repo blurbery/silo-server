@@ -4,15 +4,15 @@
    "name": "sportarr-match",
    "ref": "fix/sportarr-series-auto-match",
    "pkgs": "./internal/metadata/...",
-   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchWaitsForOtherProvidersBeforeProviderOnlySeries",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
    "modes": ["with", "without", "package"],
    "pins": true
   },
   {
-   "name": "sportarr-outage-guard",
+   "name": "sportarr-last-resort-and-outage",
    "ref": "fix/sportarr-series-auto-match",
    "pkgs": "./internal/metadata",
-   "tests": "TestInitialMatchWaitsForOtherProvidersBeforeProviderOnlySeries",
+   "tests": "TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
    "modes": ["without"],
    "only": "git checkout -q 893e2b9f9 -- internal/metadata/service.go"
   }
