@@ -1,4 +1,4 @@
 {"go":[
-{"name":"book-folder-removed","ref":"sim/t-fix-book-folder-removed-2","pkgs":"./internal/scanner","tests":"TestRemovedBookFolderDB|TestBookAlsoInRemovedFolderStaysListedDB","pins":true},
-{"name":"probe-deleted-format","ref":"sim/t-probe-deleted-format","pkgs":"./internal/scanner","tests":"TestProbePlaceOfDeletedFormatDB","modes":["without"]}
+{"name":"book-folder-removed","ref":"sim/t-fix-book-folder-removed-3","pkgs":"./internal/scanner","tests":"TestRemovedBookFolderDB|TestBookAlsoInRemovedFolderStaysListedDB|TestRemovedFolderStaysInOverlappingLibraryDB","pins":true},
+{"name":"overlap-previous-draft","ref":"sim/t-fix-book-folder-removed-3","pkgs":"./internal/scanner","tests":"TestRemovedFolderStaysInOverlappingLibraryDB","modes":["without"],"only":"git fetch -q origin sim/t-fix-book-folder-removed-2 && git checkout -q f0be4203fbb359821c715782992d9cdc7815ac06 -- internal/scanner/book_cleanup.go internal/scanner/book_home.go"}
 ],"web":[]}
