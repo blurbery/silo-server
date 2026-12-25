@@ -1,0 +1,172 @@
+# Test branch only. Runs each change's own tests with and without the change,
+# the whole packages it touches, their pinned database tests, and lint.
+name: Fix tests
+on:
+  push:
+    branches: ['sim/fix-tests-6994']
+permissions:
+  contents: read
+concurrency:
+  group: fix-tests-6994-${{ github.sha }}
+env:
+  UP: https://github.com/Silo-Server/silo-server.git
+  GOPRIVATE: github.com/Silo-Server/*
+  GONOSUMDB: github.com/Silo-Server/*
+  CGO_ENABLED: '1'
+  SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      go: ${{ steps.p.outputs.go }}
+      web: ${{ steps.p.outputs.web }}
+      golint: ${{ steps.p.outputs.golint }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: p
+        run: |
+          echo "go=$(jq -c '[.go[] | . as $f | (($f.modes // ["with","without","package"])[]) | $f + {mode: .}]' fixes.json)" >> "$GITHUB_OUTPUT"
+          echo "golint=$(jq -c '.go' fixes.json)" >> "$GITHUB_OUTPUT"
+          echo "web=$(jq -c '[.web[] | . as $f | ("with","without") | $f + {mode: .}]' fixes.json)" >> "$GITHUB_OUTPUT"
+  go:
+    needs: plan
+    if: needs.plan.outputs.go != '[]'
+    name: go ${{ matrix.fix.name }} ${{ matrix.fix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ${{ fromJSON(needs.plan.outputs.go) }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env: {POSTGRES_USER: silo, POSTGRES_PASSWORD: silo, POSTGRES_DB: silo}
+        ports: ['5432:5432']
+        options: >-
+          --shm-size 256m --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 3s --health-retries 30
+    env:
+      DB: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      PKGS: ${{ matrix.fix.pkgs }}
+      TESTS: ${{ matrix.fix.tests }}
+      ONLY: ${{ matrix.fix.only }}
+      STUB: ${{ matrix.fix.stub }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: blurbery/silo-server
+          ref: ${{ matrix.fix.ref }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - run: |
+          git log -1 --format='tested tree of %H %s'
+          git remote add up "$UP" && git fetch -q --filter=blob:none up main
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL --retry 3 -o /usr/share/postgresql-common/pgdg/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config ffmpeg postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go mod download && make -s embed-stub
+      - if: matrix.fix.mode != 'package' || matrix.fix.pins
+        run: DATABASE_URL="$DB" go run -trimpath ./cmd/silo/ --migrate-only > migrate.log 2>&1 || { tail -30 migrate.log; exit 1; }; rm migrate.log
+      - name: named tests with the change
+        if: matrix.fix.mode == 'with'
+        run: |
+          set -o pipefail
+          SILO_TEST_DATABASE_URL="$DB" go test -trimpath -count=1 -v -run "$TESTS" $PKGS 2>&1 | grep -E '^(=== RUN|\s*--- |ok|FAIL|PASS|panic|\s+\S+_test.go)|build failed|: undefined'
+      - name: named tests without the change (failure expected)
+        if: matrix.fix.mode == 'without'
+        run: |
+          base=$(git merge-base HEAD up/main); [ -n "${{ matrix.fix.base }}" ] && base='${{ matrix.fix.base }}'
+          if [ -n "$ONLY" ]; then eval "$ONLY"; else
+          git diff --name-only --diff-filter=M "$base" HEAD -- '*.go' ':!*_test.go' | xargs -r git checkout -q "$base" --
+          git diff --name-only --diff-filter=A "$base" HEAD -- '*.go' ':!*_test.go' | xargs -r git rm -q -f --
+          eval "$STUB"; fi
+          git status --short; git diff HEAD --stat | tail -8
+          if SILO_TEST_DATABASE_URL="$DB" go test -trimpath -count=1 -run "$TESTS" $PKGS > out.log 2>&1; then rc=0; else rc=1; fi
+          grep -vE 'level=|^time=|^\{"time' out.log | grep -vE '^\s+(uploaded_artwork_db_test)' | grep -E '^(\s*--- FAIL|FAIL|ok|panic)|_test\.go:[0-9]+|build failed|undefined' | head -90
+          [ $rc = 1 ] && echo "RESULT: fails without the change" || { echo "RESULT: PASSES without the change"; exit 1; }
+          ! grep -qE 'build failed|undefined:' out.log || { echo "RESULT: compile error, proves nothing"; exit 1; }
+      - name: whole packages, as CI runs them (no database)
+        if: matrix.fix.mode == 'package'
+        run: |
+          set -o pipefail
+          go test -trimpath -count=1 -timeout 45m $PKGS 2>&1 | grep -E '^(\s*--- FAIL|ok|FAIL|panic|\s+\S+_test.go)|build failed'
+      - name: pinned database tests of those packages
+        if: always() && matrix.fix.mode == 'package' && matrix.fix.pins
+        run: |
+          cat scripts/ci/db-pins.txt scripts/ci/db-contracts.txt $(find scripts/ci/db-contracts -name '*.txt') > all.txt
+          : > mine.txt; for p in $PKGS; do grep -E "^$p " all.txt >> mine.txt || true; done; wc -l mine.txt
+          set -o pipefail
+          SILO_TEST_DATABASE_URL="$DB" go run ./scripts/ci/dbpins -shared -list mine.txt 2>&1 | grep -vE 'level=|^time=|^\{"time|^=== |^\s*--- PASS' | tail -60
+  lint:
+    needs: plan
+    if: needs.plan.outputs.go != '[]'
+    name: lint ${{ matrix.fix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ${{ fromJSON(needs.plan.outputs.golint) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: blurbery/silo-server, ref: '${{ matrix.fix.ref }}', fetch-depth: 0, filter: 'blob:none', persist-credentials: false}
+      - run: |
+          git remote add up "$UP" && git fetch -q --filter=blob:none up main
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libvips-dev pkg-config
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: |
+          go mod download && make -s embed-stub
+          v=$(grep -rhoE 'GOLANGCI_LINT_VERSION[:=] *"?v[0-9.]+' .github Makefile scripts | grep -oE 'v[0-9.]+' | head -1); echo "golangci-lint $v"
+          curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b "$HOME/bin" "$v"; echo "$HOME/bin" >> "$GITHUB_PATH"
+      - run: test -z "$(gofmt -l $(git diff --name-only --diff-filter=d up/main...HEAD -- '*.go'))"
+      - if: always()
+        run: BASE_REF=up/main scripts/lint-changed.sh --timeout 50m
+      - if: always()
+        run: make verify-size-ratchet BASE_REF=up/main
+      - if: always() && matrix.fix.contract
+        run: make verify-apiv2-openapi && make verify-apiv2-contract BASE_REF=up/main
+  web:
+    needs: plan
+    if: needs.plan.outputs.web != '[]'
+    name: web ${{ matrix.fix.name }} ${{ matrix.fix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ${{ fromJSON(needs.plan.outputs.web) }}
+    defaults: {run: {working-directory: web}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: blurbery/silo-server, ref: '${{ matrix.fix.ref }}', fetch-depth: 0, filter: 'blob:none', persist-credentials: false}
+      - run: git log -1 --format='tested tree of %H'; git remote add up "$UP" && git fetch -q --filter=blob:none up main
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with: {package_json_file: web/package.json}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: {node-version: 24, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml}
+      - run: pnpm install --frozen-lockfile
+      - name: tests with the change
+        if: matrix.fix.mode == 'with' && matrix.fix.tests != ''
+        run: pnpm exec vitest run --reporter=verbose ${{ matrix.fix.tests }} 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+      - name: neighbours, types, lint, format
+        if: always() && matrix.fix.mode == 'with'
+        run: |
+          rc=0
+          pnpm exec vitest run ${{ matrix.fix.dirs }} 2>&1 | tail -40; [ ${PIPESTATUS[0]} = 0 ] || rc=1
+          pnpm exec tsc -b || rc=1
+          files=$(git diff --name-only --relative --diff-filter=d up/main...HEAD -- src | grep -E '\.tsx?$'); pnpm exec eslint $files || rc=1; pnpm exec prettier --check $files || rc=1
+          exit $rc
+      - name: tests without the change (failure expected)
+        if: matrix.fix.mode == 'without' && matrix.fix.tests != ''
+        run: |
+          base=$(git merge-base HEAD up/main)
+          git diff --name-only --relative --diff-filter=M "$base" HEAD -- src ':!*.test.*' | xargs -r git checkout -q "$base" --
+          git status --short
+          pnpm exec vitest run ${{ matrix.fix.tests }} 2>&1 | tail -90; [ ${PIPESTATUS[0]} != 0 ] && echo "RESULT: fails without the change" || { echo "RESULT: PASSES without the change"; exit 1; }

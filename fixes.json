@@ -1,0 +1,4 @@
+{"go":[
+{"name":"book-folder-removed","ref":"sim/t-fix-book-folder-removed-2","pkgs":"./internal/scanner","tests":"TestRemovedBookFolderDB|TestBookAlsoInRemovedFolderStaysListedDB","pins":true},
+{"name":"probe-deleted-format","ref":"sim/t-probe-deleted-format","pkgs":"./internal/scanner","tests":"TestProbePlaceOfDeletedFormatDB","modes":["without"]}
+],"web":[]}
