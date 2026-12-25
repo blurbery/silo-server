@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
-  "before": "238544dc3",
-  "after": "238544dc3"
+  "scenario": "sqlite-backup-message",
+  "before": "sim/t-base",
+  "after": "fix/sqlite-backup-message"
 }
