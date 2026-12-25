@@ -1,1 +1,1 @@
-{"go":[{"name":"ebook-place","ref":"sim/t-fix-ebook-place-deleted-format","pkgs":"./internal/scanner ./internal/catalog","tests":"TestDeletedEbookFormatKeepsReadingPlaceDB","pins":true}],"web":[]}
+{"go":[{"name":"ebook-place","ref":"fix/ebook-place-deleted-format","pkgs":"./internal/scanner ./internal/catalog","tests":"TestDeletedEbookFormatKeepsReadingPlaceDB","pins":true}],"web":[]}
