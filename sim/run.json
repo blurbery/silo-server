@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
+  "scenario": "watch-party-token-expiry",
   "before": "238544dc3",
-  "after": "238544dc3"
+  "after": "sim/t-fix-watch-party-token-expiry"
 }
