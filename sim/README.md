@@ -123,8 +123,10 @@ artifacts for 30 days and reused by every `sim/audit-*` branch: Actions caches c
 from a sibling branch. Jellyfin Web is installed by Silo's own installer, through its admin API,
 the first time and restored after that.
 
-Measured on the smoke scenario: about 2.5 to 3.5 minutes when both builds or the web app and Go
-cache are kept, about 12 minutes from nothing (server build 5, Jellyfin Web 3 to 4.5).
+The smoke scenario took 3 min 10 s with both builds kept, 3 min 26 s with one new commit whose
+web app and Go modules were unchanged, and 7 min 23 s when Jellyfin Web had to be installed. A run
+from nothing was not timed end to end; its parts add up to about 12 minutes. A change under `web/`
+rebuilds the web app, which was not timed with a kept Go cache.
 
 ## Limits
 
