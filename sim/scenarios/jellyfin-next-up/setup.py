@@ -9,6 +9,9 @@ def setup(sim):
     version = sim.api("GET", "/api/v2/admin/jellyfin-compat/status").get("installed_version")
     sim.note(f"Jellyfin Web {version}, as Silo installs it")
     now = datetime.now(timezone.utc)
+    # The same "recently added" rows on both sides, whatever order the scan took.
+    sim.psql("UPDATE media_items m SET created_at = r.at FROM (SELECT content_id, timestamptz '2026-01-01' + row_number() OVER (ORDER BY md5(title)) * interval '1 hour' AS at FROM media_items) r WHERE r.content_id = m.content_id")
+    sim.psql("UPDATE media_item_libraries l SET first_seen_at = m.created_at FROM media_items m WHERE m.content_id = l.content_id")
     shows = {s["Name"]: s["Id"] for s in sim.jf("GET", "/Items?userId={user}&recursive=true&includeItemTypes=Series", user="casey").json()["Items"]}
     for show, days in WATCHED.items():
         episodes = sim.jf("GET", f"/Shows/{shows[show]}/Episodes?userId={{user}}", user="casey").json()["Items"]
