@@ -1,23 +1,11 @@
 {
  "go": [
   {
-   "name": "metadata-timeouts",
-   "ref": "fix/metadata-timeout-failures",
-   "pkgs": "./internal/metadata",
-   "tests": "TestRefreshRecordsOnlyItsOwnTimeout|TestSeasonCutOffInSeriesPassIsRetriedLater",
-   "modes": [
-    "with"
-   ]
-  },
-  {
-   "name": "metadata-cutoff-off",
-   "ref": "fix/metadata-timeout-failures",
-   "pkgs": "./internal/metadata",
-   "tests": "TestSeasonCutOffInSeriesPassIsRetriedLater",
-   "modes": [
-    "without"
-   ],
-   "only": "git checkout -q ba8a7f9c4 -- internal/metadata/scheduled_refresh_batch.go"
+   "name": "restore-image-move",
+   "ref": "sim/t-fix-restore-after-image-move",
+   "pkgs": "./internal/backup",
+   "tests": "TestSwap",
+   "pins": true
   }
  ],
  "web": []
