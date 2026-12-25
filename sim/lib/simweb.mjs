@@ -157,6 +157,7 @@ export class Web {
       await page.getByRole("button", { name: "Confirm", exact: true }).click();
     }
     await page.waitForURL((u) => !u.pathname.startsWith("/profiles"), { timeout: 30000 });
+    if (page.sim) page.sim.toured = false; // each profile has its own tour
   }
 
   /** Opens a path of the Silo web app and waits for it to settle. */

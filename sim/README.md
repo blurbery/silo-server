@@ -122,3 +122,15 @@ already makes the media. Builds, the Go build cache, the web app and Jellyfin We
 artifacts for 30 days and reused by every `sim/audit-*` branch: Actions caches cannot be read
 from a sibling branch. Jellyfin Web is installed by Silo's own installer, through its admin API,
 the first time and restored after that.
+
+Measured on the smoke scenario: about 2.5 to 3.5 minutes when both builds or the web app and Go
+cache are kept, about 12 minutes from nothing (server build 5, Jellyfin Web 3 to 4.5).
+
+## Limits
+
+- ffmpeg is Ubuntu 24.04's, not the patched build in the Silo image, and there is no GPU. A
+  scenario about exact ffmpeg output should say so.
+- The browser is desktop Chrome; `phone` is a Chrome viewport with touch, not a phone browser.
+- One node only: no separate proxy or transcode node.
+- Home lists recently added titles in scan order, so its first row can differ between sides.
+- Books have no metadata provider and stay `pending` in the catalog; they open and read normally.

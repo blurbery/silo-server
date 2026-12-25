@@ -1,5 +1,5 @@
 {
   "scenario": "smoke",
   "before": "238544dc3",
-  "after": "581e923b0f020d1e3e4fab271da03285feb44d85"
+  "after": "238544dc3"
 }
