@@ -126,6 +126,18 @@ async function near(web, page) {
   await tick(page, films[9].title);
   const one = await remove(web, page);
   web.expect("desktop: one title on its own is removed", one.targets.length === 1 && left(web, "sasha", [films[9]]).ticked.length === 0, `${left(web, "sasha", []).total} titles left; dialog: ${one.words}`);
+  // Select Loaded, with one title from the fourth page already ticked.
+  await start(web, page);
+  await tick(page, films[202].title);
+  await top(page);
+  await button(page, "Select Loaded").click();
+  const all = await selectedBar(page).innerText();
+  await button(page, "Remove Selected").click();
+  const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  const words = (await dialog.innerText()).match(/\d+ selected items?/)?.[0];
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await button(page, "Clear").click();
+  web.note(`desktop: one title ticked on the fourth page, then Select Loaded at the top: the bar says "${all}", the dialog "${words}"; after Clear the bar says "${await selectedBar(page).innerText()}"`);
 }
 
 export default async (web) => {
