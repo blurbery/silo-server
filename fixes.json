@@ -1,42 +1,25 @@
 {
  "go": [
   {
-   "name": "storage-move-uploads",
-   "ref": "fix/storage-move-uploads",
-   "pkgs": "./internal/storagetransition",
-   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
+   "name": "ebook-fast-clock",
+   "ref": "fix/ebook-progress-fast-clock",
+   "pkgs": "./internal/api/handlers",
+   "tests": "TestEbookProgress",
    "modes": [
-    "with",
-    "without"
-   ]
+    "with"
+   ],
+   "pins": true
   },
   {
-   "name": "storage-unsaved-only",
-   "ref": "fix/storage-move-uploads",
-   "pkgs": "./internal/storagetransition",
-   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
+   "name": "ebook-mark-only",
+   "ref": "fix/ebook-progress-fast-clock",
+   "pkgs": "./internal/api/handlers",
+   "tests": "TestEbookProgressEventsPostgres",
    "modes": [
     "without"
    ],
-   "only": "sed -i 's/selects := \\[\\]string{unsavedArtworkSQL}/var selects []string; _ = unsavedArtworkSQL/' internal/storagetransition/uploaded_artwork.go"
-  },
-  {
-   "name": "history-missing",
-   "ref": "fix/history-remove-selected",
-   "pkgs": "./internal/api/handlers",
-   "tests": "TestRemoveHistorySkipsMissingTargets",
-   "modes": [
-    "with",
-    "without"
-   ]
+   "only": "perl -0pi -e 's/if !now\\.After\\(existing\\.UpdatedAt\\)/if false/' internal/api/handlers/ebook_read_state.go"
   }
  ],
- "web": [
-  {
-   "name": "other-format",
-   "ref": "fix/ebook-other-format-place",
-   "tests": "src/reader/FoliateBookReader.component.test.tsx src/pages/EbookReader.test.tsx",
-   "dirs": "src/reader src/pages/EbookReader.test.tsx"
-  }
- ]
+ "web": []
 }
