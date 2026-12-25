@@ -276,17 +276,73 @@ func (h *PlaybackHandler) recordNodeRoutingAssignment(ctx context.Context, playS
 			return fmt.Errorf("persist Jellyfin-compatible node route: %w", err)
 		}
 	}
+	if h.mirrorNodeRoutingAssignment(ctx, sessionID, assignment) {
+		h.syncSessionsNow(ctx, "compat_node_routing")
+	}
+	return nil
+}
+
+// mirrorNodeRoutingAssignment puts a committed route on the native session and
+// reports whether it did.
+func (h *PlaybackHandler) mirrorNodeRoutingAssignment(ctx context.Context, sessionID string, assignment playback.NodeRoutingAssignment) bool {
 	setter, ok := h.sessionMgr.(nodeRoutingAssignmentSetter)
 	if !ok {
-		return nil
+		return false
 	}
 	if err := setter.SetNodeRoutingAssignment(sessionID, assignment); err != nil {
 		slog.WarnContext(ctx, "record Jellyfin-compatible node route failed", "component", "jellycompat",
 			"error", err, "playback_session_id", sessionID)
-		return nil
+		return false
 	}
-	h.syncSessionsNow(ctx, "compat_node_routing")
+	return true
+}
+
+// streamRouteRefreshInterval is how old a play's stored activity can be before
+// a progressive request with an unchanged route refreshes it. Another API
+// server can end a play whose stored activity passes
+// playback.DefaultActiveSessionGrace. This is a third of that, so requests up
+// to 30 seconds apart still keep the play inside it.
+const streamRouteRefreshInterval = 15 * time.Second
+
+// recordStreamRoute is recordNodeRoutingAssignment for a progressive stream,
+// which a player requests again for every seek, reconnect and range it reads.
+// While the play already holds this route, a request only refreshes the play's
+// activity, at most once per streamRouteRefreshInterval. Losing that refresh
+// does not fail the stream: the stored route is still the right one.
+func (h *PlaybackHandler) recordStreamRoute(ctx context.Context, playSessionID, sessionID string, assignment playback.NodeRoutingAssignment) error {
+	assignment.NetworkProvider = new(netaccess.PathFromContext(ctx).Provider)
+	play, ok := h.playbackStore.Get(playSessionID)
+	if !ok || play.UpstreamSessionID != sessionID || play.RoutingAssignment == nil ||
+		!reflect.DeepEqual(*play.RoutingAssignment, assignment) {
+		return h.recordNodeRoutingAssignment(ctx, playSessionID, sessionID, assignment)
+	}
+	if time.Since(play.UpdatedAt).Abs() >= streamRouteRefreshInterval {
+		err := h.playbackStore.Update(playSessionID, func(*PlaybackSession) error { return nil })
+		if errors.Is(err, ErrSessionNotFound) {
+			return fmt.Errorf("refresh Jellyfin-compatible play: %w", err)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "refresh Jellyfin-compatible play failed", "component", "jellycompat",
+				"error", err, "playback_session_id", sessionID)
+		}
+	}
+	native, err := h.sessionMgr.GetSession(sessionID)
+	mirrored := err == nil && reflect.DeepEqual(nativeRoutingAssignment(native), assignment)
+	// Set even when unchanged: it also counts as the client's contact, which
+	// keeps a play alive here while a proxy serves its bytes.
+	if h.mirrorNodeRoutingAssignment(ctx, sessionID, assignment) && !mirrored {
+		h.syncSessionsNow(ctx, "compat_node_routing")
+	}
 	return nil
+}
+
+// nativeRoutingAssignment is the route a native session last recorded.
+func nativeRoutingAssignment(s *playback.Session) playback.NodeRoutingAssignment {
+	return playback.NodeRoutingAssignment{
+		NetworkProvider: s.RoutingNetworkProvider, Workload: s.RoutingWorkload,
+		Execution: s.RoutingExecution, ExecutionNodeID: s.RoutingExecutionNodeID, ExecutionNodeURL: s.RoutingExecutionNodeURL,
+		Egress: s.RoutingEgress, EgressNodeID: s.RoutingEgressNodeID, EgressNodeURL: s.RoutingEgressNodeURL,
+	}
 }
 
 // recordTranscodeStreamDetails publishes the actual HLS output after a local
