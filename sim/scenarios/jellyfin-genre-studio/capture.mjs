@@ -28,8 +28,10 @@ export default async function capture(web) {
         const began = Date.now();
         await link.click();
         await page.waitForURL((u) => u.hash.startsWith("#/list"), { timeout: 10000 });
-        await page.locator(".itemsContainer .card:visible").first().waitFor({ timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(3000);
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(2000);
+        for (let n = 0; n < 13 && !(await cards()); n++) await page.waitForTimeout(1000);
+        await page.waitForTimeout(1500);
         for (const [url, r] of answers) {
           if (url.pathname.endsWith(id)) web.note(`${size}, ${kind}: Jellyfin Web sent GET /Users/{user}/Items/{${kind} id}, answered ${r.status()}`);
           else if ([...url.searchParams.keys()].some((k) => k.toLowerCase() === param.toLowerCase() + "s"))
@@ -37,16 +39,15 @@ export default async function capture(web) {
         }
         web.note(`${size}, ${kind} ${name}: ${await cards()} titles on the page ${((Date.now() - began) / 1000).toFixed(0)} s after the click, spinner ${(await spinning()) ? "still turning" : "gone"}`);
         if (wanted) web.expect(`${size}: the ${name} page lists the ${wanted} titles the database has`, (await cards()) === wanted, String(await cards()));
-        await page.mouse.move(0, 0);
-        await web.shot(page, `${kind}`);
+        await web.shot(page, kind);
       };
       await follow("genre", genre, "genreId", genreCount);
       await follow("studio", studio, "studioId", studioCount);
       const director = (await (async () => { await details(); return page.locator(".detailsGroupItem", { hasText: "Director" }).locator("a:visible").first().innerText(); })()).trim();
       await page.locator(".detailsGroupItem a:visible", { hasText: director }).first().click();
+      await page.mouse.move(0, 0);
       await page.waitForTimeout(6000);
       web.note(`${size}, director ${director}: ${web.where(page).split("?")[0]} shows ${await page.locator(".card:visible").count()} cards`);
-      await page.mouse.move(0, 0);
       await web.shot(page, "director");
     });
 }
