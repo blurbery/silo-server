@@ -1,0 +1,29 @@
+# Test branch only. Shows what Silo does when SECRET_KEY is lost, on the
+# published image with the shipped docker-compose.yml.
+name: Lost key restore
+on:
+  push:
+    branches: [sim/lost-key-restore]
+permissions:
+  contents: read
+concurrency:
+  group: lost-key-restore
+  cancel-in-progress: true
+env:
+  COMMIT: 238544dc3d6e323eab3000fdd59b5ed3f178f845
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the shipped Compose file
+        run: curl -fsSLO "https://raw.githubusercontent.com/Silo-Server/silo-server/$COMMIT/docker-compose.yml"
+      - name: Prove it
+        run: bash lost-key-restore.sh
+      - name: Logs
+        if: failure()
+        run: |
+          for d in old new; do echo "== $d"; (cd "$RUNNER_TEMP/proof/$d" && docker compose logs --no-log-prefix --tail 120 silo) || true; done
