@@ -1,38 +1,42 @@
 {
  "go": [
   {
-   "name": "webhook-short-play",
-   "ref": "fix/webhook-short-play",
-   "pkgs": "./internal/webhooksync",
-   "tests": "TestShort",
-   "pins": true
+   "name": "storage-move-uploads",
+   "ref": "fix/storage-move-uploads",
+   "pkgs": "./internal/storagetransition",
+   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
+   "modes": [
+    "with",
+    "without"
+   ]
   },
   {
-   "name": "webhook-min-only",
-   "ref": "fix/webhook-short-play",
-   "pkgs": "./internal/webhooksync",
-   "tests": "TestShortItemStop",
+   "name": "storage-unsaved-only",
+   "ref": "fix/storage-move-uploads",
+   "pkgs": "./internal/storagetransition",
+   "tests": "TestPreserveUploadsCopiesUploadedArtworkDB",
    "modes": [
     "without"
    ],
-   "only": "sed -i '/thresholds.WatchedPct = 100/d' internal/webhooksync/service.go"
+   "only": "sed -i 's/selects := \\[\\]string{unsavedArtworkSQL}/var selects []string; _ = unsavedArtworkSQL/' internal/storagetransition/uploaded_artwork.go"
   },
   {
-   "name": "email-repeat",
-   "ref": "fix/email-repeat-after-delivery",
-   "pkgs": "./internal/mail ./internal/notifications",
-   "tests": "TestSendReportsWhetherTheServerAcceptedTheMessage"
-  },
-  {
-   "name": "download-short-read",
-   "ref": "fix/download-short-read",
-   "pkgs": "./internal/playback",
-   "tests": "TestPrepareFile",
+   "name": "history-missing",
+   "ref": "fix/history-remove-selected",
+   "pkgs": "./internal/api/handlers",
+   "tests": "TestRemoveHistorySkipsMissingTargets",
    "modes": [
     "with",
     "without"
    ]
   }
  ],
- "web": []
+ "web": [
+  {
+   "name": "other-format",
+   "ref": "fix/ebook-other-format-place",
+   "tests": "src/reader/FoliateBookReader.component.test.tsx src/pages/EbookReader.test.tsx",
+   "dirs": "src/reader src/pages/EbookReader.test.tsx"
+  }
+ ]
 }
