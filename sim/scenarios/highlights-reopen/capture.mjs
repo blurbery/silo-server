@@ -101,6 +101,7 @@ async function read(web, page, size) {
 
   await page.getByRole("link", { name: "Back", exact: true }).click();
   await page.waitForURL(/\/item\//);
+  await page.mouse.move(page.viewportSize().width / 2, 5); // off the sidebar, which opens under the pointer
   await web.settle(page);
   await page.getByRole("link", { name: "Continue", exact: true }).click();
   await page.locator("foliate-view").waitFor({ state: "attached", timeout: 30000 });
@@ -129,7 +130,7 @@ async function read(web, page, size) {
 
   // What must not change: a highlight made now shows at once, and deleting it takes it off the page.
   const kept = (await drawn(page, 1)).marks;
-  await highlight(page, 1, 2, 12);
+  await highlight(page, 1, 1, 8);
   state = await drawn(page, 1);
   web.expect(`${size}: a third highlight, made after reopening, is drawn`, state.marks === kept + 1, say(state));
   await openTab(page, "Annotations and bookmarks");
