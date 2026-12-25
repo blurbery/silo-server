@@ -11,7 +11,7 @@ permissions:
 
 env:
   BASE: 238544dc3d6e323eab3000fdd59b5ed3f178f845
-  IMAGE: ghcr.io/silo-server/silo-server:nightly
+  IMAGE: short-read-ffmpeg
 
 jobs:
   probe:
@@ -52,10 +52,8 @@ jobs:
           git checkout -q "$BASE"
           go build -trimpath -o ../probe/base ./cmd/shortread
           git log --oneline -1
-      - name: Pull the shipped image
-        run: docker pull -q "$IMAGE" && docker image inspect -f '{{index .RepoDigests 0}}' "$IMAGE"
-      - name: Install dmsetup
-        run: sudo apt-get update -q && sudo apt-get install -y -q dmsetup
+      - name: Build an image with the FFmpeg Silo ships
+        run: docker build -q -t "$IMAGE" probe
       - name: Run
         working-directory: probe
         run: sudo --preserve-env=IMAGE ./run.sh ${{ matrix.kind }}
