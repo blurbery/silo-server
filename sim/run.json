@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
-  "before": "238544dc3",
-  "after": "238544dc3"
+  "scenario": "deleted-format",
+  "before": "893e2b9f9",
+  "after": "c67ccd6237b9f09bb887e02f75e398f6ae617b93"
 }
