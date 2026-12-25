@@ -32,8 +32,8 @@ export default async (web) => {
     const log = { lines: [] };
     const began = Date.now();
     const context = { permissions: ["clipboard-read", "clipboard-write"] };
-    await web.session({ name: `${name}-host`, size, user: `${name}-host`, context }, (host) =>
-      web.session({ name: `${name}-guest`, size, user: `${name}-guest`, context }, async (guest) => {
+    await web.session({ name: `${name}-host`, size, user: `host-${size}`, context }, (host) =>
+      web.session({ name: `${name}-guest`, size, user: `guest-${size}`, context }, async (guest) => {
         const tokens = [watch(host, "host", log), watch(guest, "guest", log)];
         try {
           await web.openItem(host, FILM);
