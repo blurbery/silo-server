@@ -13,8 +13,13 @@ env:
   COMMIT: 238544dc3d6e323eab3000fdd59b5ed3f178f845
 jobs:
   prove:
+    name: ${{ matrix.script }}
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [lost-key-restore, moved-artwork-restore]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,7 +27,7 @@ jobs:
       - name: Get the shipped Compose file
         run: curl -fsSLO "https://raw.githubusercontent.com/Silo-Server/silo-server/$COMMIT/docker-compose.yml"
       - name: Prove it
-        run: bash lost-key-restore.sh
+        run: bash "${{ matrix.script }}.sh"
       - name: Logs
         if: failure()
         run: |
