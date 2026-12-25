@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
+  "scenario": "issue-reports-after-rematch",
   "before": "238544dc3",
-  "after": "238544dc3"
+  "after": "sim/t-fix-issue-reports-after-rematch"
 }

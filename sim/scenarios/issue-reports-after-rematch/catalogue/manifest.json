@@ -1,0 +1,21 @@
+{
+  "plugin_id": "sim.catalogue",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "presentation": {
+    "display_name": "Synthetic catalogue",
+    "summary": "Two made-up films with the same title, for a test server.",
+    "publisher_name": "Test",
+    "license_spdx": "AGPL-3.0-or-later"
+  },
+  "supported_platforms": [{ "os": "linux", "arch": "amd64" }],
+  "capabilities": [
+    {
+      "type": "metadata_provider.v1",
+      "id": "tmdb",
+      "display_name": "Synthetic catalogue",
+      "description": "Two made-up films with the same title."
+    }
+  ]
+}
