@@ -126,6 +126,7 @@ export class Web {
     await page.click('button[type="submit"]');
     await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
     page.sim = { ...page.sim, user, profile };
+    await page.mouse.move(0, 0); // away from the cards, which lift under the pointer
     await this.settle(page);
   }
 
@@ -161,6 +162,7 @@ export class Web {
   /** Opens a path of the Silo web app and waits for it to settle. */
   async open(page, url) {
     await page.goto(this.silo + url, { waitUntil: "domcontentloaded" });
+    await page.mouse.move(0, 0);
     await this.settle(page);
   }
 
@@ -170,10 +172,15 @@ export class Web {
     await this.open(page, `/item/${encodeURIComponent(this.items[title])}`);
   }
 
-  /** Opens a book in the reader by title and waits for its text. fileId picks a format. */
-  async openReader(page, title, fileId) {
+  /**
+   * Opens a book in the reader by title and waits for its text. fileId picks a
+   * format. On a phone the side panel, open by default, covers the text and is
+   * closed unless panel is true.
+   */
+  async openReader(page, title, { fileId, panel = page.sim?.size !== "phone" } = {}) {
     await this.open(page, `/reader/ebook/${encodeURIComponent(this.items[title])}${fileId ? `?file_id=${fileId}` : ""}`);
     await page.locator("foliate-view").waitFor({ state: "attached", timeout: 30000 });
+    if (!panel) await page.getByRole("button", { name: "Close reader panel" }).click();
     await page.waitForTimeout(2500);
   }
 

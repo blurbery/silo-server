@@ -47,9 +47,17 @@ for name in "${names[@]}"; do
   ("$name"; echo "$name done after $((SECONDS - since))s") > "$logs/$name.log" 2>&1 < /dev/null &
   pids+=($!)
 done
+# Says what is still going, so that a stall can be traced.
+(while sleep 45; do
+  for name in "${names[@]}"; do
+    grep -q "^$name done after" "$logs/$name.log" || echo "[$((SECONDS - since))s] waiting for $name: $(tail -n 1 "$logs/$name.log" | cut -c1-160)"
+  done
+done) &
+beat=$!
 failed=0
 for i in "${!names[@]}"; do
   wait "${pids[$i]}" || { failed=1; echo "::error::${names[$i]} failed"; }
   echo "::group::${names[$i]}"; tail -n 40 "$logs/${names[$i]}.log"; echo "::endgroup::"
 done
+kill $beat
 exit $failed

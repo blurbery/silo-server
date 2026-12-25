@@ -270,6 +270,11 @@ class Sim:
         return self.api("POST", "/api/v2/libraries", {"name": name, "type": kind, "paths": list(paths), "providers": {"levels": levels},
                                                       "realtime_monitoring": False, "trailer_kinds": []})["id"]
 
+    def settings(self, **values):
+        """Changes server settings; "__" stands for ".", as in settings(scanner__realtime_monitoring="true")."""
+        current = self.raw("GET", "/api/v2/admin/settings")
+        self.api("PUT", "/api/v2/admin/settings", {"values": {k.replace("__", "."): v for k, v in values.items()}}, headers={"If-Match": current.headers["ETag"]})
+
     # Waiting --------------------------------------------------------------------
 
     def wait_for(self, check, timeout=60, what="a condition", every=0.5):

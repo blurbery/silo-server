@@ -20,6 +20,16 @@ export default async function capture(web) {
       }),
     ),
   ]);
+  await web.session({ name: "pdf", user: null }, async (page) => {
+    await page.goto(`${web.silo}/login`);
+    await web.signIn(page, "robin", "Wren");
+    await web.openReader(page, "The Glass Causeway", { fileId: web.data.pdf });
+    await web.shot(page, "reader-pdf");
+    await page.goto(`${web.silo}/profiles`, { waitUntil: "networkidle" });
+    await web.chooseProfile(page, "Finch", "2468");
+    await web.settle(page);
+    await web.shot(page, "pin-profile");
+  });
   await web.session({ name: "play", user: "casey", video: "play" }, async (page) => {
     await web.openItem(page, "The Long Tramway");
     await page.getByRole("button", { name: /^(Resume|Play)$/ }).first().click();

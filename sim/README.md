@@ -19,7 +19,7 @@ runner, and no metadata provider is contacted.
    `238544dc3`. Optional: `"sides": ["after"]` runs one side while you iterate.
 4. Commit and push the branch. Each push starts a run and cancels that branch's
    previous one.
-5. Get the results: `gh run download <run id> --repo <fork> -D results`. Each side has one
+5. Get the results: `gh run download <run id> --repo <fork> -p '<name>-*' -D results`. Each side has one
    artifact, `<scenario>-before` and `<scenario>-after`, with the screenshots, videos,
    `notes.md` and `silo.log`. The notes are on the run's summary page too.
 
@@ -42,6 +42,9 @@ one frame a second. Files are under `/mnt/media`, writable by the scenario.
 
 Accounts: `admin` (profile Admin) and `casey` (an ordinary account, profile Casey). Passwords
 are random for each run.
+
+The setup wizard is left unfinished, which keeps online marker lookups off, and real-time
+monitoring is off (`SILO_SCANNER_REALTIME_MONITORING=false`): scan with `sim.scan`.
 
 Silo listens on `127.0.0.1:8080`, Jellyfin on `8096`, Audiobookshelf on `13378`.
 
@@ -70,6 +73,7 @@ def setup(sim):
 | `sim.create_user(name, profile=None, role="user", extra_profiles=())` | An account that every helper can then use by name. |
 | `sim.create_profile(name, user="admin", **fields)` | Another profile, for example with `pin="2468"`. |
 | `sim.create_library(name, kind, *paths)` | A library that reads local files only. |
+| `sim.settings(**values)` | Changes server settings; `__` stands for `.`, as in `sim.settings(scanner__realtime_monitoring="true")`. |
 | `sim.scan(library, path=None, timeout=300)` | Scans and waits; returns `(status, result)`. |
 | `sim.wait_scans(timeout=300)` | Waits until no scan is queued or running. |
 | `sim.wait_for(check, timeout=60, what="…", every=0.5)` | Polls until `check()` is truthy and returns that value. |
@@ -99,7 +103,7 @@ export default async (web) => {
 | --- | --- |
 | `web.session({ name, size, user, profile, app, video, context }, async (page) => …)` | Opens a browser, signs in, runs the function, closes. `size` is `desktop` (1440x900) or `phone` (390x844, 2x). `user: null` stays signed out. `app: "jellyfin"` signs in to Jellyfin Web. `video: "clip"` saves `clip-<size>.mp4`, starting after sign-in. A failure is noted and screenshotted, the other sessions still run, and the side ends red. |
 | `web.open(page, path)` | Opens a page of the web app, waits, passes the profile chooser and skips the tour. |
-| `web.openItem(page, title)`, `web.openReader(page, title, fileId)` | A title's page; a book in the reader. |
+| `web.openItem(page, title)`, `web.openReader(page, title, { fileId, panel })` | A title's page; a book in the reader. The reader's side panel covers the text on a phone, so it is closed there unless `panel: true`. |
 | `web.settle(page, quiet = 1000)` | The same waiting after a click that navigates. |
 | `web.shot(page, name, options = {})` | Saves `<name>-<size>.png`. `{ fullPage: true }` for the whole page. |
 | `web.signIn(page, user, profile)`, `web.chooseProfile(page, profile, pin)` | For sessions opened with `user: null`. |
