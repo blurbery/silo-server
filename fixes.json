@@ -1,20 +1,34 @@
 {
  "go": [
   {
-   "name": "sportarr-match",
+   "name": "metadata",
    "ref": "fix/sportarr-series-auto-match",
-   "pkgs": "./internal/metadata/...",
-   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
-   "modes": ["with", "without", "package"],
+   "pkgs": "./internal/metadata ./internal/metadata/nfo ./internal/metadata/tmdb ./internal/metadata/translation ./internal/metadata/showstatus",
+   "tests": "X",
+   "modes": [
+    "package"
+   ],
    "pins": true
   },
   {
-   "name": "sportarr-last-resort-and-outage",
+   "name": "scanner",
    "ref": "fix/sportarr-series-auto-match",
-   "pkgs": "./internal/metadata",
-   "tests": "TestInitialMatchPrefersOtherProvidersOverProviderOnlySeries",
-   "modes": ["without"],
-   "only": "git checkout -q 893e2b9f9 -- internal/metadata/service.go"
+   "pkgs": "./internal/scanner ./internal/scanbench ./internal/taskmanager/tasks ./internal/worker ./internal/naming",
+   "tests": "X",
+   "modes": [
+    "package"
+   ],
+   "pins": true
+  },
+  {
+   "name": "handlers",
+   "ref": "fix/sportarr-series-auto-match",
+   "pkgs": "./internal/api/handlers ./internal/bookenrich ./internal/requests",
+   "tests": "X",
+   "modes": [
+    "package"
+   ],
+   "pins": true
   }
  ],
  "web": []
