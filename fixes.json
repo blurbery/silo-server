@@ -1,24 +1,18 @@
 {
  "go": [
   {
-   "name": "ebook-fast-clock",
-   "ref": "fix/ebook-progress-fast-clock",
-   "pkgs": "./internal/api/handlers",
-   "tests": "TestEbookProgress",
-   "modes": [
-    "with"
-   ],
-   "pins": true
+   "name": "subtitle-short-read",
+   "ref": "fix/subtitle-short-read",
+   "pkgs": "./internal/playback",
+   "tests": "SourceTheDemuxerStoppedIn|SourceIsCutOff|NamedAfterTheDemuxError",
+   "only": "perl -0pi -e 's/line := subtitleDemuxErrorLog\\.FindStringSubmatch\\(stderr\\)/_, rest, ok := strings.Cut(stderr, ffmpegDemuxErrorLine); var line []string; if ok { line = []string{\"\", rest} }/' internal/playback/subtitles.go"
   },
   {
-   "name": "ebook-mark-only",
-   "ref": "fix/ebook-progress-fast-clock",
-   "pkgs": "./internal/api/handlers",
-   "tests": "TestEbookProgressEventsPostgres",
-   "modes": [
-    "without"
-   ],
-   "only": "perl -0pi -e 's/if !now\\.After\\(existing\\.UpdatedAt\\)/if false/' internal/api/handlers/ebook_read_state.go"
+   "name": "metadata-timeouts",
+   "ref": "fix/metadata-timeout-failures",
+   "pkgs": "./internal/metadata ./internal/taskmanager/...",
+   "tests": "TestRefreshRecordsOnlyItsOwnTimeout|TestSeasonStoredBeforeTimeLimitSettlesItsDebt",
+   "pins": true
   }
  ],
  "web": []
