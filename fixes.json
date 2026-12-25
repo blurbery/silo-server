@@ -1,11 +1,25 @@
 {
  "go": [
   {
-   "name": "restore-image-move",
-   "ref": "sim/t-fix-restore-after-image-move",
-   "pkgs": "./internal/backup",
-   "tests": "TestSwap",
+   "name": "issue-merge",
+   "ref": "sim/t-fix-issue-reports-after-rematch",
+   "pkgs": "./internal/metadata ./internal/catalog/filesplit ./internal/issues",
+   "tests": "TestCorrectedMatchKeepsIssueReportsDB|TestMergedMoviesKeepTrackedIssuesDB|TestMergeKeepsQueuedReplyNoticeDB",
+   "modes": [
+    "with",
+    "package"
+   ],
    "pins": true
+  },
+  {
+   "name": "issue-merge-old-rank",
+   "ref": "sim/t-fix-issue-reports-after-rematch",
+   "pkgs": "./internal/metadata",
+   "tests": "TestMergedMoviesKeepTrackedIssuesDB|TestMergeKeepsQueuedReplyNoticeDB",
+   "modes": [
+    "without"
+   ],
+   "only": "git checkout -q e8c9913e9 -- internal/issues/content_move.go internal/issues/notify.go"
   }
  ],
  "web": []
