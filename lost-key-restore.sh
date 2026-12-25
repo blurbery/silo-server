@@ -94,11 +94,11 @@ done
 api POST /admin/api-keys "$T" "$P" '{"label":"proof key"}' >/dev/null || echo "note: no API key made"
 api POST /admin/invite-codes "$T" "$P" '{"code":"PROOFCODE1","max_uses":1}' >/dev/null || echo "note: no invite code made"
 api POST /admin/nodes "$T" "$P" '{"name":"gpu-1","type":"transcode","url":"http://192.0.2.10:8082"}' >/dev/null || echo "note: no node made"
-seed() { sql "$2" >/dev/null || echo "note: no $1 row made"; }
-seed "request server" "INSERT INTO request_integrations (id,name,enabled,base_url,api_key_ref,supported_media_types) VALUES (gen_random_uuid()::text,'Radarr',true,'http://192.0.2.11:7878','placeholder','{movie}')"
+seed() { sql "$2" >/dev/null 2>/dev/null || fail "no $1 row made"; }
+seed "request server" "INSERT INTO request_integrations (id,name,enabled,base_url,api_key_ref,capability_id,supported_media_types) VALUES (gen_random_uuid()::text,'Radarr',true,'http://192.0.2.11:7878','placeholder','arr','{movie}')"
 seed "autoscan connection" "INSERT INTO autoscan_connections (name,kind,base_url,api_key_ref) VALUES ('Radarr','radarr','http://192.0.2.11:7878','placeholder')"
 seed "import source" "INSERT INTO history_import_sources (name,source_type,base_url,enabled,admin_token) VALUES ('Old server','emby','http://192.0.2.12:8096',true,'placeholder')"
-api PUT /admin/subtitle-providers/opensubtitles "$T" "$P" '{"enabled":true,"username":"proof","password":"placeholder","api_key":"placeholder"}' >/dev/null || echo "note: no subtitle provider set"
+seed "subtitle provider" "INSERT INTO subtitle_provider_config (provider_name,enabled,api_key,username,password) VALUES ('opensubtitles',true,'placeholder','proof','placeholder') ON CONFLICT (provider_name) DO UPDATE SET enabled=true,api_key='placeholder',username='proof',password='placeholder'"
 api POST "/watched/$item" "$T" "$P" >/dev/null
 
 say "Old server: back up now, on this server's disk"
