@@ -1,7 +1,9 @@
 {"go":[
-{"name":"repeated-filters","ref":"sim/t-fix-jellyfin-repeated-filters","pkgs":"./internal/jellycompat","tests":"TestItemsQueryRepeatedListsMatchJoined"},
-{"name":"genre-studio","ref":"sim/t-fix-jellyfin-genre-studio-pages","pkgs":"./internal/jellycompat","tests":"TestGenreAndStudioIDsOpenAsItems"},
-{"name":"failed-backup","ref":"sim/t-fix-failed-backup-leftovers","pkgs":"./internal/backup ./cmd/silo","tests":"TestFailedDumpIsNotStored|TestBackupWritesManifestLastDB|TestPlanSweep|TestBackupFoldersAreDeleted|TestRotationActs|TestBeforeUpgrade|TestEncryptedS3RoundTripDB|TestBeforeMigrateBackupOnAnOldSchemaDB","pins":true},
-{"name":"issue-reports","ref":"sim/t-fix-issue-reports-after-rematch","pkgs":"./internal/metadata ./internal/catalog/filesplit ./internal/issues","tests":"TestCorrectedMatchKeepsIssueReportsDB|TestMergedMoviesKeepTrackedIssuesDB|TestMoveSpannedEpisodeStateByFileNumbersDB","pins":true},
-{"name":"search-index-backlog","ref":"sim/t-fix-search-index-backlog","pkgs":"./internal/catalog","tests":"TestSearchIndexSync|TestSearchSync|TestSearchRebuild|TestCatalogSearchIndex","pins":true}
-],"web":[]}
+{"name":"restore-preview","ref":"sim/t-fix-restore-preview-remote-images","pkgs":"./internal/backup ./internal/apiv2","tests":"TestPreviewComparesManyImagesDB|TestSelectiveRestoreDB|TestRestoreFromUploadDB","pins":true},
+{"name":"metadata-timeouts","ref":"sim/t-fix-metadata-timeout-failures","pkgs":"./internal/metadata ./internal/taskmanager/...","tests":"TestRefreshRecordsOnlyItsOwnTimeout","pins":true},
+{"name":"book-folder-removed","ref":"sim/t-fix-book-folder-removed","pkgs":"./internal/scanner","tests":"TestRemovedBookFolderDB|TestEbookScanBatchesSkipQueries","pins":true},
+{"name":"download-short-read","ref":"sim/t-fix-download-short-read","pkgs":"./internal/playback","tests":"TestPrepareFile"},
+{"name":"sqlite-message","ref":"sim/t-fix-sqlite-backup-message","pkgs":"./internal/backup","tests":"TestPlanSweep","pins":true}
+],"web":[
+{"name":"other-format","ref":"sim/t-fix-ebook-other-format-place","tests":"src/reader/FoliateBookReader.component.test.tsx src/pages/EbookReader.test.tsx","dirs":"src/reader src/pages/EbookReader.test.tsx"}
+]}
