@@ -702,7 +702,7 @@ func (h *PlaybackHandler) HandleVideoStream(w http.ResponseWriter, r *http.Reque
 				assignment.ExecutionNodeID = proxyNode.ID
 				assignment.ExecutionNodeURL = proxyNode.URL
 			}
-			if err := h.recordNodeRoutingAssignment(r.Context(), playSession.ID, playSession.UpstreamSessionID, assignment); err != nil {
+			if err := h.recordStreamRoute(r.Context(), playSession.ID, playSession.UpstreamSessionID, assignment); err != nil {
 				h.teardownPlaySession(context.WithoutCancel(r.Context()), playSession, nil, nil)
 				writeError(w, http.StatusInternalServerError, "ServerError", "Failed to bind playback route")
 				return
@@ -731,7 +731,7 @@ func (h *PlaybackHandler) HandleVideoStream(w http.ResponseWriter, r *http.Reque
 	if decision.Shape.Workload == noderouting.WorkloadRemux {
 		localExecution = noderouting.ExecutionAPI
 	}
-	if err := h.recordNodeRoutingAssignment(r.Context(), playSession.ID, playSession.UpstreamSessionID, playback.NodeRoutingAssignment{
+	if err := h.recordStreamRoute(r.Context(), playSession.ID, playSession.UpstreamSessionID, playback.NodeRoutingAssignment{
 		Workload: string(decision.Shape.Workload), Execution: string(localExecution), Egress: string(noderouting.EgressAPI),
 	}); err != nil {
 		h.teardownPlaySession(context.WithoutCancel(r.Context()), playSession, nil, nil)
@@ -3191,6 +3191,9 @@ func (h *PlaybackHandler) reconstructUpstream(
 		h.recordCompatProgressPersistence(playSession.ID, reconstructed.DisableProgressPersistence)
 	}
 	_ = h.syncUpstreamAudioSelection(playSession, source)
+	// A direct play's rebuilt session already carries its stored route, so
+	// recordStreamRoute finds nothing new to publish.
+	h.syncSessionsNow(ctx, "compat_reconstruct")
 	h.sendCompatResumeStart(ctx, playSession, reconstructed, &source)
 	return true, nil
 }

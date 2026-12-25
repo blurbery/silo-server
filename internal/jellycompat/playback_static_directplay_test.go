@@ -2,6 +2,7 @@ package jellycompat
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -123,6 +124,91 @@ func requestStaticStream(handler *PlaybackHandler, method, encodedID, rawQuery s
 	rec := httptest.NewRecorder()
 	handler.HandleVideoStream(rec, req)
 	return rec
+}
+
+// updateCountingStore counts writes to a play. While err is set, a write
+// reports it after changing the cached copy, as a database outage does.
+type updateCountingStore struct {
+	CompatPlaybackStore
+	updates int
+	err     error
+}
+
+func (s *updateCountingStore) Update(id string, fn func(*PlaybackSession) error) error {
+	s.updates++
+	if err := s.CompatPlaybackStore.Update(id, fn); err != nil {
+		return err
+	}
+	return s.err
+}
+
+type countingSessionSyncer struct{ syncs int }
+
+func (s *countingSessionSyncer) SyncNow(context.Context) error {
+	s.syncs++
+	return nil
+}
+
+// A player opens a direct play again for every seek and range. Those requests
+// must not each write the play and every live session to the database, but the
+// play's stored activity has to stay fresh, or another API server ends it.
+func TestHandleVideoStreamRepeatedRequestsDoNotRewriteThePlay(t *testing.T) {
+	handler, encodedID, _ := newStaticDirectPlayHandler(t)
+	var age time.Duration
+	store := &updateCountingStore{CompatPlaybackStore: NewPlaybackSessionStore(time.Hour, func() time.Time { return time.Now().Add(-age) })}
+	syncer := &countingSessionSyncer{}
+	handler.playbackStore, handler.sessionMgr, handler.SessionSyncer = store, playback.NewSessionManager(0, 0), syncer
+	sourceID := NewResourceIDCodec().EncodeIntID(EncodedIDMediaSource, 42)
+	store.Put(PlaybackSession{
+		ID: "play-1", CompatToken: "token-1", ItemID: "movie-1", RouteItemID: encodedID, UserID: "user-1",
+		MediaSources: []PlaybackMediaSource{{
+			ID: sourceID, FileID: 42, Version: catalog.FileVersion{FileID: 42, Container: "mkv", Duration: 3600},
+			SupportsDirectPlay: true, SupportsDirectStream: true,
+		}},
+	})
+	// stream sends requests and expects each served, with this many writes and
+	// session syncs between them.
+	stream := func(name string, requests, wantUpdates, wantSyncs int) {
+		t.Helper()
+		store.updates, syncer.syncs = 0, 0
+		for range requests {
+			rec := serveStaticStream(handler, encodedID, "Static=true&PlaySessionId=play-1&MediaSourceId="+url.QueryEscape(sourceID))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d, body = %s", name, rec.Code, rec.Body.String())
+			}
+		}
+		if wantUpdates >= 0 && (store.updates != wantUpdates || syncer.syncs != wantSyncs) {
+			t.Fatalf("%s: %d requests made %d play writes and %d syncs, want %d and %d",
+				name, requests, store.updates, syncer.syncs, wantUpdates, wantSyncs)
+		}
+	}
+	change := func(fn func(*PlaybackSession)) {
+		t.Helper()
+		if err := store.CompatPlaybackStore.Update("play-1", func(play *PlaybackSession) error { fn(play); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stream("first request", 1, -1, -1)
+	stream("same route", 10, 0, 0)
+
+	// Activity 40 seconds old is due: other servers give up at 45. Losing that
+	// write leaves the stored route as it was, so the stream still plays.
+	age = 40 * time.Second
+	change(func(*PlaybackSession) {})
+	age, store.err = 0, errors.New("database unavailable")
+	stream("activity due during an outage", 1, 1, 0)
+	store.err = nil
+	play, ok := store.Get("play-1")
+	if !ok || time.Since(play.UpdatedAt) > 30*time.Second {
+		t.Fatalf("play after the refresh = %+v, %v; want fresh activity", play, ok)
+	}
+
+	change(func(play *PlaybackSession) { play.RoutingAssignment.Egress = "proxy" })
+	stream("route changed", 1, 1, 1)
+	if play, ok = store.Get("play-1"); !ok || play.RoutingAssignment.Egress != "api" {
+		t.Fatalf("stored route = %+v, want the API server's", play.RoutingAssignment)
+	}
 }
 
 // The bytes of a progressive response are the play's progress. Opening one that
