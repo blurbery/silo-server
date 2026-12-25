@@ -23,7 +23,7 @@ export default async function capture(web) {
           await summary.waitFor({ timeout: 15000 });
           if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click();
           for (const name of names) {
-            const box = page.locator(`.MuiPopover-paper input[type="checkbox"][value="${name}"]`);
+            const box = page.locator(`.MuiPopover-paper:visible input[type="checkbox"][value="${name}"]`);
             await box.scrollIntoViewIfNeeded();
             await box.click();
             await quiet();
@@ -31,7 +31,7 @@ export default async function capture(web) {
         }
         return async () => {
           await page.keyboard.press("Escape");
-          await page.locator(".MuiPopover-paper").waitFor({ state: "hidden", timeout: 10000 });
+          await page.locator(".MuiPopover-paper:visible").first().waitFor({ state: "hidden", timeout: 10000 });
           await page.mouse.move(0, 0);
           await page.waitForTimeout(500);
         };
@@ -84,14 +84,14 @@ export default async function capture(web) {
         await page.getByRole("menuitem", { name: label, exact: true }).click();
         await quiet();
         await page.keyboard.press("Escape");
-        await page.locator(".MuiPopover-paper").waitFor({ state: "hidden", timeout: 10000 });
+        await page.locator(".MuiPopover-paper:visible").first().waitFor({ state: "hidden", timeout: 10000 });
         await page.waitForTimeout(300);
       };
       const sorts = async (what) => {
         await page.getByRole("button", { name: "Sort", exact: true }).first().click();
         const labels = (await page.getByRole("menuitem").allInnerTexts()).map((t) => t.trim()).filter((t) => t !== "Random");
         await page.keyboard.press("Escape");
-        await page.locator(".MuiPopover-paper").waitFor({ state: "hidden", timeout: 10000 });
+        await page.locator(".MuiPopover-paper:visible").first().waitFor({ state: "hidden", timeout: 10000 });
         for (const label of labels)
           for (let turn = 0; turn < 2; turn++) {
             await sortBy(label);
