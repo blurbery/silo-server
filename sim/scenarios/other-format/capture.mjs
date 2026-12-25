@@ -12,21 +12,23 @@ export default async (web) => {
     return row ? { format: row[0], percent: Number(row[1]), location: row[2], text: `${row[0].toUpperCase()} at ${row[1]}%` } : { text: "none" };
   }
 
-  /** What the reader shows: format, percent and the chapter in the middle of the page. */
+  /** What the reader shows: format, percent and the chapters on the left and right half of the page. */
   async function shown(page) {
     const area = await page.locator("foliate-view").boundingBox();
-    const middle = { x: area.x + area.width / 4, y: area.y + area.height / 2 };
-    let chapter = "?";
-    for (const frame of page.frames()) {
-      if (frame === page.mainFrame()) continue;
-      const found = await frame.evaluate((at) => {
-        const r = window.frameElement.getBoundingClientRect();
-        return r.left <= at.x && r.right >= at.x && r.top <= at.y && r.bottom >= at.y ? document.documentElement.textContent.match(/Chapter \d+/)?.[0] : null;
-      }, middle).catch(() => null);
-      if (found) chapter = found;
-    }
+    const points = [0.25, 0.75].map((part) => ({ x: area.x + area.width * part, y: area.y + area.height / 2 }));
+    const chapters = new Set();
+    for (const point of points)
+      for (const frame of page.frames()) {
+        if (frame === page.mainFrame()) continue;
+        const found = await frame.evaluate((at) => {
+          const r = window.frameElement.getBoundingClientRect();
+          return r.left <= at.x && r.right >= at.x && r.top <= at.y && r.bottom >= at.y ? document.documentElement.textContent.match(/Chapter \d+/)?.[0] : null;
+        }, point).catch(() => null);
+        if (found) chapters.add(found);
+      }
     const format = (await page.locator("header .text-xs").first().innerText()).trim();
     const percent = Number(await page.getByRole("slider", { name: "Reading progress" }).inputValue());
+    const chapter = [...chapters].join(" and ") || "no chapter found";
     return { format, percent, chapter, text: `${format}, ${percent}%, ${chapter}` };
   }
 
@@ -49,6 +51,7 @@ export default async (web) => {
   const resume = async (page) => {
     await page.getByRole("link", { name: "Back", exact: true }).click();
     await page.waitForURL(/\/item\//);
+    await page.mouse.move(page.viewportSize().width / 2, 5); // off the sidebar, which opens under the pointer
     await web.settle(page);
     await page.getByRole("link", { name: "Continue", exact: true }).click();
     await loaded(page);
@@ -101,7 +104,7 @@ export default async (web) => {
     await web.shot(page, "b3-back-in-pdf");
   };
 
-  // The place is in the PDF; the book is then opened from its card on Home.
+  // The place is in the PDF; the book is then opened from its Continue Reading card in the library.
   const home = async (user, size) => {
     let place;
     await web.session({ name: "home-place", size: "desktop", user }, async (page) => {
@@ -110,21 +113,21 @@ export default async (web) => {
       place = saved(user);
     });
     await web.session({ name: "home", size, user }, async (page) => {
-      await web.open(page, "/");
+      await web.open(page, `/library/${web.library("Ebooks")}`);
       const card = page.getByRole("link", { name: `Read ${TITLE}` }).first();
       await card.scrollIntoViewIfNeeded();
       const href = await card.getAttribute("href");
-      await web.shot(page, "c1-home-card");
+      await web.shot(page, "c1-continue-reading");
       await card.click({ force: true });
       await loaded(page);
       const close = button(page, "Close reader panel");
       if (await close.isVisible()) await close.click();
       await page.waitForTimeout(1500);
       const now = await shown(page);
-      web.expect(`Home card, ${size}: the book opens in the PDF at its place`, now.format === "PDF" && near(now.percent, 40), `${now.text}; the card links to ${href.replace(/\/ebook\/[^?]+/, "/ebook/…")}`);
+      web.expect(`Continue Reading card, ${size}: the book opens in the PDF at its place`, now.format === "PDF" && near(now.percent, 40), `${now.text}; the card links to ${href.replace(/\/ebook\/[^?]+/, "/ebook/…")}`);
       const kept = saved(user);
-      web.expect(`Home card, ${size}: opening it keeps the saved place`, kept.format === "pdf" && kept.location === place.location, kept.text);
-      await web.shot(page, "c2-opened-from-home");
+      web.expect(`Continue Reading card, ${size}: opening it keeps the saved place`, kept.format === "pdf" && kept.location === place.location, kept.text);
+      await web.shot(page, "c2-opened-from-card");
     });
   };
 
