@@ -1,0 +1,21 @@
+{
+ "go": [
+  {
+   "name": "sportarr-match",
+   "ref": "fix/sportarr-series-auto-match",
+   "pkgs": "./internal/metadata/...",
+   "tests": "TestValidateSeriesMatchByEpisodes|TestInitialMatchWaitsForOtherProvidersBeforeProviderOnlySeries",
+   "modes": ["with", "without", "package"],
+   "pins": true
+  },
+  {
+   "name": "sportarr-outage-guard",
+   "ref": "fix/sportarr-series-auto-match",
+   "pkgs": "./internal/metadata",
+   "tests": "TestInitialMatchWaitsForOtherProvidersBeforeProviderOnlySeries",
+   "modes": ["without"],
+   "only": "git checkout -q 893e2b9f9 -- internal/metadata/service.go"
+  }
+ ],
+ "web": []
+}
