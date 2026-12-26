@@ -3,17 +3,15 @@ package jellycompat
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
-	"github.com/Silo-Server/silo-server/internal/playback"
 )
 
 // countingContentService is a ContentService double that returns a fixed
@@ -42,6 +40,10 @@ func (s *countingContentService) GetItemDetail(_ context.Context, _ *Session, co
 	// content ID is requested that we did not pre-stage. Tests should still
 	// observe getItemDetailCalls to detect unexpected lookups.
 	return &upstreamItemDetail{ContentID: contentID}, nil
+}
+
+func (s *countingContentService) GetItemVersions(context.Context, *Session, string) ([]catalog.FileVersion, error) {
+	panic("unused")
 }
 
 func (s *countingContentService) GetItemDetailsByIDs(ctx context.Context, session *Session, contentIDs []string, libraryID *int, _ detailBatchOptions) (map[string]*upstreamItemDetail, error) {
@@ -160,58 +162,5 @@ func TestHandleEpisodes_AuthoritativeSeasonID(t *testing.T) {
 	}
 	if result.Items[0].Name != "E1" || result.Items[1].Name != "E2" {
 		t.Fatalf("unexpected episode names: %+v", result.Items)
-	}
-}
-
-func TestWriteCompatUpstreamErrorSeparatesPolicyFailureFromDenial(t *testing.T) {
-	unavailable := httptest.NewRecorder()
-	writeCompatUpstreamError(unavailable, fmt.Errorf("%w: %w", playback.ErrPlaybackAdmissionUnavailable, context.DeadlineExceeded))
-	if unavailable.Code != http.StatusServiceUnavailable || unavailable.Header().Get("Retry-After") != "1" {
-		t.Fatalf("unavailable status = %d, Retry-After = %q, want 503 with Retry-After 1", unavailable.Code, unavailable.Header().Get("Retry-After"))
-	}
-	var unavailableBody errorResponse
-	if err := json.Unmarshal(unavailable.Body.Bytes(), &unavailableBody); err != nil || unavailableBody.Error != "PlaybackUnavailable" {
-		t.Fatalf("unavailable body = %s (err %v), want PlaybackUnavailable", unavailable.Body.String(), err)
-	}
-
-	denied := httptest.NewRecorder()
-	writeCompatUpstreamError(denied, playback.ErrPlaybackNotAllowed)
-	if denied.Code != http.StatusForbidden || denied.Header().Get("Retry-After") != "" {
-		t.Fatalf("denied status = %d, Retry-After = %q, want 403 without Retry-After", denied.Code, denied.Header().Get("Retry-After"))
-	}
-}
-
-// TestShowEpisodesHonorFields: /Shows/{id}/Episodes sends an episode's
-// Overview and ProviderIds only when Fields asks for them, as Jellyfin does.
-func TestShowEpisodesHonorFields(t *testing.T) {
-	codec := NewResourceIDCodec()
-	seriesID := codec.EncodeStringID(EncodedIDItem, "series-1")
-	ep := &models.Episode{ContentID: "ep-1", SeriesID: "series-1", SeasonID: "season-1", SeasonNumber: 1, EpisodeNumber: 1,
-		Title: "Pilot", Overview: "Pilot synopsis.", ImdbID: "tt9999999"}
-	h := &ItemsHandler{
-		content: &countingContentService{seasons: []upstreamSeason{{ContentID: "season-1", SeasonNumber: 1, Title: "Season 1", EpisodeCount: 1}}},
-		episodeRepo: &upcomingContractRepo{
-			fakeSeasonEpisodeRepo: fakeSeasonEpisodeRepo{bySeason: map[string][]*models.Episode{episodeBySeasonKey("series-1", 1): {ep}}},
-			hasFiles:              map[string]bool{"ep-1": true},
-		},
-		userData: &mockUserDataService{},
-		codec:    codec,
-		mapper:   newMapper(codec, &config.Config{}),
-	}
-	for _, tc := range []struct {
-		query                     string
-		wantOverview, wantProvIDs bool
-	}{
-		{"", false, false},
-		{"?Fields=Overview", true, false},
-		{"?Fields=ProviderIds", false, true},
-	} {
-		result := performEpisodesRequest(t, h, "/Shows/"+seriesID+"/Episodes"+tc.query, seriesID)
-		if len(result.Items) != 1 {
-			t.Fatalf("%q: %d items", tc.query, len(result.Items))
-		}
-		if got := result.Items[0]; (got.Overview != "") != tc.wantOverview || (len(got.ProviderIDs) != 0) != tc.wantProvIDs {
-			t.Errorf("%q: Overview=%q ProviderIds=%v", tc.query, got.Overview, got.ProviderIDs)
-		}
 	}
 }

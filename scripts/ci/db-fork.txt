@@ -1,0 +1,14 @@
+# Fork: database tests of what the fork carries on top of upstream. Upstream's
+# own lists stay untouched, so a sync does not conflict here.
+
+# Two collection edits that swap libraries finish instead of deadlocking.
+./internal/catalog TestLibraryCollectionAggregateTransactionLockOrderDB
+
+# The admin subtitle list shows old provider language codes as standard ones.
+./internal/api/handlers TestAdminSubtitleListPageDB
+
+# Publishing a catalog export twice returns the same link and stored times.
+./internal/api/handlers TestCatalogTransferPersistsJobsAndSignedLink
+
+# Continue Watching drops an episode once a later one is finished.
+./internal/userstore/pgstore TestPostgresSupersededEpisodeProgressIDs
