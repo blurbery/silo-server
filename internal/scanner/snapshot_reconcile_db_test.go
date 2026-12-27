@@ -923,6 +923,32 @@ func TestFullScanStopsCleanupWhenInventoryLockDropsDB(t *testing.T) {
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)
 	}
+	// CI control only. Hold the same key on a second database in this
+	// run's disposable PostgreSQL service, as another scanner worker can.
+	if os.Getenv("DBPINS_TEST_RUN") == "" {
+		t.Fatal("the control requires isolated CI databases")
+	}
+	cfg := pool.Config().ConnConfig.Copy()
+	if cfg.Database == "postgres" {
+		t.Fatal("expected a worker database")
+	}
+	cfg.Database = "postgres"
+	peer, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close(ctx) }()
+	key := fullScanInventoryKey(folder.ID)
+	if _, err := peer.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, key); err != nil {
+		t.Fatal(err)
+	}
+	// Evaluate the old match without disconnecting the peer.
+	var matched bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM pg_locks WHERE pid = $2 AND locktype = 'advisory' AND mode = 'ShareLock' AND granted
+			AND ((classid::bigint << 32) | objid::bigint) = $1)`, key, peer.PgConn().PID()).Scan(&matched); err != nil || !matched {
+		t.Fatalf("old selector matched the other database = %v, want true: %v", matched, err)
+	}
 	var dropped sync.Once
 	walk := WithProgressReporter(ctx, func(p ProgressUpdate) {
 		if p.Phase != "reconciling" || p.CurrentScope != "folder" {
@@ -942,6 +968,10 @@ func TestFullScanStopsCleanupWhenInventoryLockDropsDB(t *testing.T) {
 	})
 	if _, err := NewScanner(scan.fileRepo, "", nil, 1, true, 0).ScanFolder(walk, folder); !errors.Is(err, errFullScanInventoryLost) {
 		t.Fatalf("want the scan to stop for its lost lock, got %v", err)
+	}
+	var held bool
+	if err := peer.QueryRow(ctx, `SELECT pg_advisory_unlock_shared($1)`, key).Scan(&held); err != nil || !held {
+		t.Fatalf("peer still held its lock = %v, want true: %v", held, err)
 	}
 	if _, err := scan.fileRepo.GetByPath(ctx, gone); err != nil {
 		t.Fatalf("trash sweep ran without the inventory lock: %v", err)
