@@ -53,8 +53,8 @@ func (p *sim7191Provider) SubmitMarker(_ context.Context, r markers.SubmissionRe
 
 func TestSim7191(t *testing.T) {
 	phase := os.Getenv("SIM7191_PHASE")
-	if phase != "before" && phase != "after" {
-		t.Fatal("set SIM7191_PHASE to before or after")
+	if phase != "before" && phase != "previous" && phase != "after" {
+		t.Fatal("set SIM7191_PHASE to before, previous or after")
 	}
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -161,9 +161,13 @@ func TestSim7191(t *testing.T) {
 					}
 					if day <= 4 {
 						wantWait = 5 * time.Minute
+					} else if phase == "after" {
+						// Only the refused marker remains. Report the provider's
+						// outstanding delay without waiting for a nonexistent file.
+						wantRetry = 300
 					}
 				}
-				wantErr := phase == "after" && day > 4
+				wantErr := phase != "before" && day > 4
 				if total != wantTotal || p.refusals != 1 || p.accepted != counts["submitted"] || counts["failed"] != wantFailed || counts["retry_after_seconds"] != wantRetry || p.waited != wantWait || (runErr != nil) != wantErr {
 					t.Fatalf("unexpected run %d: total=%d want %d, refusals=%d, accepted=%d, result=%v, error=%v", day, total, wantTotal, p.refusals, p.accepted, counts, runErr)
 				}
