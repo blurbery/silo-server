@@ -47,6 +47,10 @@ func readImageCacheJobState(t *testing.T, pool *pgxpool.Pool, contentID string) 
 func TestImageCacheRefreshAfterCleanupDB(t *testing.T) {
 	pool := imageCacheQueueTestPool(t)
 	ctx := context.Background()
+	// HasDrainWork checks the whole queue, including jobs left by other tests.
+	if _, err := pool.Exec(ctx, `DELETE FROM metadata_image_cache_jobs`); err != nil {
+		t.Fatal(err)
+	}
 	id := fmt.Sprintf("artwork-retention-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM metadata_image_cache_jobs WHERE target_content_id = $1`, id)
@@ -99,10 +103,19 @@ func TestImageCacheRefreshAfterCleanupDB(t *testing.T) {
 	// The movie still shows three stored images. Its banner was removed.
 	exec(`UPDATE media_items SET poster_path = 'cached/poster.webp', backdrop_path = 'cached/backdrop.webp',
 		logo_path = 'cached/logo.webp', banner_source_path = '' WHERE content_id = $1`)
-	exec(`UPDATE metadata_image_cache_jobs SET completed_at = NOW() - interval '31 days',
-		updated_at = NOW() - interval '31 days' WHERE target_content_id = $1`)
-	if _, err := jobs.DeleteSucceededBefore(ctx, time.Now().Add(-30*24*time.Hour), 1000); err != nil {
-		t.Fatal(err)
+	exec(`UPDATE metadata_image_cache_jobs SET completed_at = NOW() -
+		CASE WHEN image_type = 'banner' THEN interval '32 days' ELSE interval '33 days' END
+		WHERE target_content_id = $1`)
+	before := time.Now().Add(-imageCacheSucceededRetention)
+	// A full page of retained jobs must not hide the obsolete banner or
+	// keep the drain running after it has checked the last page.
+	for _, wantWork := range []bool{true, false} {
+		if _, err := jobs.DeleteSucceededBefore(ctx, before, 2); err != nil {
+			t.Fatal(err)
+		}
+		if work, err := jobs.HasDrainWork(ctx, before); err != nil || work != wantWork {
+			t.Fatalf("drain work after page = %v, %v, want %v", work, err, wantWork)
+		}
 	}
 	var obsolete bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM metadata_image_cache_jobs
@@ -115,18 +128,23 @@ func TestImageCacheRefreshAfterCleanupDB(t *testing.T) {
 	if got := refresh(ctx); len(got) != 0 {
 		t.Fatalf("refresh after cleanup queued unchanged artwork: %v", got)
 	}
-	reread := map[string]string{ImageCacheImageLogo: "file:///media/Movie/logo.png?v=10-20"}
-	if got := refresh(WithExplicitReread(ctx)); !maps.Equal(got, reread) {
-		t.Fatalf("explicit reread queued %v, want only the local logo", got)
+	// The next pass must revisit the old poster, even though the first
+	// pass kept its job. The backdrop below goes missing between passes.
+	exec(`UPDATE media_items SET poster_source_path = 'tmdb://poster/new.jpg' WHERE content_id = $1`)
+	if deleted, err := jobs.DeleteSucceededBefore(ctx, before.Add(imageCacheSucceededRetention+time.Minute), 10); err != nil || deleted != 1 {
+		t.Fatalf("next cleanup removed %d jobs, %v, want the old poster", deleted, err)
 	}
-
-	exec(`UPDATE media_items SET poster_source_path = 'tmdb://poster/new.jpg',
-		backdrop_path = backdrop_source_path WHERE content_id = $1`)
+	exec(`UPDATE media_items SET backdrop_path = backdrop_source_path WHERE content_id = $1`)
 	changed := map[string]string{
 		ImageCacheImagePoster:   "tmdb://poster/new.jpg",
 		ImageCacheImageBackdrop: "tmdb://backdrop/a.jpg",
 	}
 	if got := refresh(ctx); !maps.Equal(got, changed) {
 		t.Fatalf("refresh queued %v, want the new poster and missing backdrop", got)
+	}
+	exec(`UPDATE media_items SET backdrop_path = 'cached/backdrop.webp' WHERE content_id = $1`)
+	reread := map[string]string{ImageCacheImageLogo: "file:///media/Movie/logo.png?v=10-20"}
+	if got := refresh(WithExplicitReread(ctx)); !maps.Equal(got, reread) {
+		t.Fatalf("explicit reread queued %v, want only the local logo", got)
 	}
 }

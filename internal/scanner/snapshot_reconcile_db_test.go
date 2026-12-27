@@ -418,6 +418,14 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 			t.Errorf("deleted %d files, want none", result.FilesDeleted)
 		}
 		snapshotReconcileRead(t, pool, child.ID, movieDir, 0)
+		var stale bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_item_libraries
+			WHERE media_folder_id = $1 AND content_id = $2)`, child.ID, item).Scan(&stale); err != nil {
+			t.Fatal(err)
+		}
+		if stale {
+			t.Error("removed root still supplies a movie membership")
+		}
 		file, err := scan.fileRepo.GetByPath(ctx, path)
 		if err != nil {
 			t.Fatalf("shared file after removing child root: %v", err)

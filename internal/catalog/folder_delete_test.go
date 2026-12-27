@@ -150,7 +150,7 @@ func TestFolderDeleteKeepsMultiLibraryCollectionsDB(t *testing.T) {
 }
 
 // The parent scanned last, so it owns the file row even though both libraries
-// list the movie. Only one edition is under the surviving library's root.
+// list the movie. The child's rules exclude one of the editions.
 func TestFolderDeleteKeepsOverlappingLibraryFilesDB(t *testing.T) {
 	ctx := t.Context()
 	pool := newTestPool(t)
@@ -158,8 +158,14 @@ func TestFolderDeleteKeepsOverlappingLibraryFilesDB(t *testing.T) {
 	libraries, items := seedLibrariesWithOneItemEach(t, pool, prefix)
 	parent, child := libraries[0], libraries[1]
 	unique, shared := items[0], items[1]
-	root := "/" + prefix
+	root := t.TempDir()
 	kids := root + "/Kids"
+	if err := os.Mkdir(kids, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kids+"/.ignore", []byte("Ignored.mkv\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	batchEquivExec(t, pool, `INSERT INTO media_folder_paths (media_folder_id, path) VALUES ($1,$2), ($3,$4)`,
 		parent, root, child, kids)
 	batchEquivExec(t, pool, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1,$2)`, shared, parent)
@@ -174,15 +180,21 @@ func TestFolderDeleteKeepsOverlappingLibraryFilesDB(t *testing.T) {
 		VALUES ($1,'test','en','srt',$2)`, fileID, prefix+".srt")
 	neighbor := kids + "-4K/Shared.mkv"
 	onlyParent := root + "/Unique.mkv"
+	ignored := kids + "/Ignored.mkv"
 	batchEquivExec(t, pool, `INSERT INTO media_files (media_folder_id, content_id, file_path, edition_key)
-		VALUES ($1,$2,$3,'extended'), ($1,$4,$5,'')`, parent, shared, neighbor, unique, onlyParent)
+		VALUES ($1,$2,$3,'extended'), ($1,$4,$5,''), ($1,$2,$6,'ignored')`, parent, shared, neighbor, unique, onlyParent, ignored)
+	var missingID int
+	if err := pool.QueryRow(ctx, `INSERT INTO media_files (media_folder_id, content_id, file_path, missing_since)
+		VALUES ($1,$2,$3,NOW()) RETURNING id`, parent, shared, kids+"/Offline.mkv").Scan(&missingID); err != nil {
+		t.Fatal(err)
+	}
 
 	stats, err := NewFolderRepository(pool).DeleteWithStats(ctx, parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.MediaFiles != 2 || stats.MediaItemLinks != 2 || stats.OrphanedItems != 1 {
-		t.Errorf("deleted %d files, %d links and %d items, want 2, 2 and 1", stats.MediaFiles, stats.MediaItemLinks, stats.OrphanedItems)
+	if stats.MediaFiles != 3 || stats.MediaItemLinks != 2 || stats.OrphanedItems != 1 {
+		t.Errorf("deleted %d files, %d links and %d items, want 3, 2 and 1", stats.MediaFiles, stats.MediaItemLinks, stats.OrphanedItems)
 	}
 	var kept bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (
@@ -197,14 +209,21 @@ func TestFolderDeleteKeepsOverlappingLibraryFilesDB(t *testing.T) {
 	if !kept {
 		t.Errorf("library %d lost shared file %d, its movie membership or its downloaded subtitle", child, fileID)
 	}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_files
+		WHERE id = $1 AND media_folder_id = $2 AND missing_since IS NOT NULL)`, missingID, child).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if !kept {
+		t.Error("temporarily missing file lost its row or missing state")
+	}
 	var files, titles int
 	if err := pool.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM media_files WHERE file_path IN ($1,$2)),
-		(SELECT count(*) FROM media_items WHERE content_id = $3)`, neighbor, onlyParent, unique).Scan(&files, &titles); err != nil {
+		(SELECT count(*) FROM media_files WHERE file_path IN ($1,$2,$4)),
+		(SELECT count(*) FROM media_items WHERE content_id = $3)`, neighbor, onlyParent, unique, ignored).Scan(&files, &titles); err != nil {
 		t.Fatal(err)
 	}
 	if files != 0 || titles != 0 {
-		t.Errorf("kept %d files outside the child root and %d parent-only titles, want neither", files, titles)
+		t.Errorf("kept %d excluded files and %d parent-only titles, want neither", files, titles)
 	}
 }
 
