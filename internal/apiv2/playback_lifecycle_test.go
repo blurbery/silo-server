@@ -55,9 +55,17 @@ func TestPlaybackSessionLogCorrelation(t *testing.T) {
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
 			}
+			requestID := requestIDHeader(rec)
+			if requestID == "" {
+				t.Fatal("missing X-Request-ID")
+			}
 			if len(app) != 1 {
-				t.Errorf("application entries = %d, want 1", len(app))
-			} else if got := app[0].PlaybackSessionID; got != tc.want {
+				t.Fatalf("application entries = %d, want 1", len(app))
+			}
+			if got := app[0].RequestID; got != requestID {
+				t.Errorf("application request ID = %q, want %q", got, requestID)
+			}
+			if got := app[0].PlaybackSessionID; got != tc.want {
 				t.Errorf("application playback session = %q, want %q", got, tc.want)
 			}
 			if !tc.audit {
@@ -65,6 +73,9 @@ func TestPlaybackSessionLogCorrelation(t *testing.T) {
 			}
 			if len(audit) != 1 {
 				t.Fatalf("audit entries = %d, want 1", len(audit))
+			}
+			if got := audit[0].RequestID; got != requestID {
+				t.Errorf("audit request ID = %q, want %q", got, requestID)
 			}
 			if got := audit[0]; got.PlaybackSessionID != tc.want || got.SessionID != "s1" {
 				t.Errorf("audit playback/login sessions = %q/%q, want %q/s1", got.PlaybackSessionID, got.SessionID, tc.want)
