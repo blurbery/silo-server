@@ -2222,7 +2222,7 @@ describe("usePlaybackSession subtitle changes on the original file", () => {
 });
 
 describe("a tuned TV channel", () => {
-  it("starts as a tv play at the channel's position, on the tuned file, with client-owned progress", async () => {
+  it("starts as a tv play at the channel's position, with client-owned progress, leaving the version to the server", async () => {
     const fetchMock = sessionFetch(() => jsonResponse(playable("session-1")));
     vi.stubGlobal("fetch", fetchMock);
     // The channel moved on between the tune and the start.
@@ -2243,9 +2243,9 @@ describe("a tuned TV channel", () => {
           null,
           undefined,
           undefined,
-          false,
-          "always",
           true,
+          "always",
+          false,
           undefined,
           { livePosition },
         ),
@@ -2262,9 +2262,9 @@ describe("a tuned TV channel", () => {
       file_id: 4217,
       origin: "tv",
       progress_persistence: "client",
-      allow_alternate_versions: false,
       start_position: 2057.5,
     });
+    expect(startBody).not.toHaveProperty("allow_alternate_versions");
 
     unmount();
   });
@@ -2325,9 +2325,9 @@ describe("a tuned TV channel", () => {
             null,
             undefined,
             undefined,
-            false,
-            "always",
             true,
+            "always",
+            false,
             undefined,
             { livePosition: () => 120 },
           ),
@@ -2381,9 +2381,9 @@ describe("a tuned TV channel", () => {
           null,
           undefined,
           undefined,
-          false,
-          "always",
           true,
+          "always",
+          false,
           undefined,
           { livePosition: () => 2057.5 },
         ),
@@ -2396,12 +2396,8 @@ describe("a tuned TV channel", () => {
 
     await waitFor(() => expect(startBodies).toHaveLength(2), { timeout: 5000 });
     // A renewal that dropped any of these would write a resume point for the
-    // library title, or let the server swap in another version.
-    expect(startBodies[1]).toMatchObject({
-      origin: "tv",
-      progress_persistence: "client",
-      allow_alternate_versions: false,
-    });
+    // library title, or lose the server's preference for a version as long.
+    expect(startBodies[1]).toMatchObject({ origin: "tv", progress_persistence: "client" });
     await waitFor(() => expect(result.current.connectionStatus).toBe("connected"));
 
     unmount();
