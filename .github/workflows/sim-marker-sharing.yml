@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 5
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -67,7 +67,22 @@ jobs:
           grep -q 'FAIL: TestContributeMarkersLastFileBlocked' "$RUNNER_TEMP/previous.log"
           grep -q 'FAIL: TestContributeMarkersResendFailureStreaks' "$RUNNER_TEMP/previous.log"
           go test -trimpath -tags silo_node -count=1 -v -run '^TestSim7191$' ./internal/taskmanager/tasks
-      - name: Exercise the revised scheduler (0ee3a41e9)
+      - name: Reproduce masked failures and lost delays (0ee3a41e9)
+        env:
+          SIM7191_PHASE: review
+        run: |
+          file=internal/taskmanager/tasks/contribute_markers.go
+          git show 2bb4735c66985188c4394e9be8d0754854a23026:"$file" > "$file"
+          if go test -trimpath -tags silo_node -count=1 -v -run '^TestContributeMarkers' ./internal/taskmanager/tasks > "$RUNNER_TEMP/review.log" 2>&1; then
+            cat "$RUNNER_TEMP/review.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/review.log"
+          grep -q 'FAIL: TestContributeMarkersLastFileBlocked/already_shared' "$RUNNER_TEMP/review.log"
+          grep -q 'FAIL: TestContributeMarkersCanceledWait' "$RUNNER_TEMP/review.log"
+          grep -q 'PASS: TestContributeMarkersLastFileBlocked/provider_reported_conflict' "$RUNNER_TEMP/review.log"
+          go test -trimpath -tags silo_node -count=1 -v -run '^TestSim7191$' ./internal/taskmanager/tasks
+      - name: Exercise the revised scheduler (5e88bd5d7)
         if: always() && !cancelled()
         env:
           SIM7191_PHASE: after

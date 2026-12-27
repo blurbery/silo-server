@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/markers"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/scanner"
 )
 
@@ -23,6 +25,7 @@ type sim7191Provider struct {
 	offers             []int
 	refusals, accepted int
 	waited, resume     time.Duration
+	uncapped           bool
 }
 
 func (p *sim7191Provider) ID() string { return p.id }
@@ -43,7 +46,7 @@ func (p *sim7191Provider) SubmitMarker(_ context.Context, r markers.SubmissionRe
 		p.resume = p.waited + 5*time.Minute
 		return markers.SubmissionResult{}, &markers.RetryAfterError{Provider: p.id, RetryAfter: 5 * time.Minute}
 	}
-	if p.accepted == 3 {
+	if p.accepted == 3 && !p.uncapped {
 		p.resume = p.waited + 24*time.Hour
 		return markers.SubmissionResult{}, &markers.RetryAfterError{Provider: p.id, RetryAfter: 24 * time.Hour}
 	}
@@ -51,10 +54,34 @@ func (p *sim7191Provider) SubmitMarker(_ context.Context, r markers.SubmissionRe
 	return markers.SubmissionResult{ID: fmt.Sprintf("fixture-%d", r.EpisodeNumber), Status: markers.SubmissionStatusAccepted}, nil
 }
 
+// Fail a lookup only after the intro has been refused, before any credits go out.
+type sim7191Lookup struct {
+	ContributionCandidateSource
+	ContributionFileLoader
+	provider *sim7191Provider
+	stage    string
+	failure  error
+}
+
+func (s *sim7191Lookup) CandidateLocalMarkerFiles(ctx context.Context, kind markers.MarkerKind, providers []markers.AutoContributor, after *markers.ContributionCandidate, limit int) ([]markers.ContributionCandidate, error) {
+	if s.stage == "candidates" && kind == markers.MarkerKindCredits {
+		return nil, s.failure
+	}
+	return s.ContributionCandidateSource.CandidateLocalMarkerFiles(ctx, kind, providers, after, limit)
+}
+
+func (s *sim7191Lookup) GetByIDs(ctx context.Context, ids []int) ([]*models.MediaFile, error) {
+	if s.stage == "files" && s.provider.refusals > 0 {
+		return nil, s.failure
+	}
+	return s.ContributionFileLoader.GetByIDs(ctx, ids)
+}
+
 func TestSim7191(t *testing.T) {
 	phase := os.Getenv("SIM7191_PHASE")
-	if phase != "before" && phase != "previous" && phase != "after" {
-		t.Fatal("set SIM7191_PHASE to before, previous or after")
+	withReview := phase == "review" || phase == "after"
+	if phase != "before" && phase != "previous" && !withReview {
+		t.Fatal("set SIM7191_PHASE to before, previous, review or after")
 	}
 	dsn := os.Getenv("SILO_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -82,8 +109,8 @@ func TestSim7191(t *testing.T) {
 			}
 			t.Cleanup(func() {
 				for _, q := range []string{
-					"DELETE FROM marker_contributions WHERE provider=$1",
-					"DELETE FROM marker_provider_config WHERE provider=$1",
+					"DELETE FROM marker_contributions WHERE provider=$1 OR provider=$1 || '-other'",
+					"DELETE FROM marker_provider_config WHERE provider=$1 OR provider=$1 || '-other'",
 					"DELETE FROM media_files WHERE media_folder_id IN (SELECT id FROM media_folders WHERE name=$1)",
 					"DELETE FROM episodes WHERE series_id=$1",
 					"DELETE FROM media_items WHERE content_id=$1",
@@ -128,6 +155,38 @@ func TestSim7191(t *testing.T) {
 			service := markers.NewContributionService(reg, markers.NewDBExternalIDResolver(pool), cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			task := NewContributeMarkersTask(service, store, scanner.NewFileRepository(pool))
 			task.wait = func(ctx context.Context, d time.Duration) error { p.waited += d; return ctx.Err() }
+			if withReview && scenario.blocked == markers.MarkerKindIntro {
+				for _, stage := range []string{"candidates", "files", "wait"} {
+					p.offers = nil
+					p.refusals, p.resume = 0, 0
+					lookup := &sim7191Lookup{store, task.files, p, stage, errors.New("fixture lookup failed")}
+					testTask := NewContributeMarkersTask(service, lookup, lookup)
+					testCtx, cancel := context.WithCancel(ctx)
+					testTask.wait = func(ctx context.Context, d time.Duration) error {
+						if stage != "wait" || d != 5*time.Minute {
+							t.Fatalf("unexpected wait %v in %s", d, stage)
+						}
+						cancel()
+						return ctx.Err()
+					}
+					progress := &fakeProgress{}
+					runErr := testTask.Execute(testCtx, progress)
+					cancel()
+					wantErr := lookup.failure
+					if stage == "wait" {
+						wantErr = context.Canceled
+					}
+					if !errors.Is(runErr, wantErr) || p.refusals != 1 || len(p.offers) != 1 {
+						t.Fatalf("interrupted at %s: offers=%v err=%v", stage, p.offers, runErr)
+					}
+					t.Logf("phase=%s interrupted=%s result=%s", phase, stage, progress.resultData)
+					if phase == "after" {
+						checkOutstandingDelay(t, progress, 1)
+					} else if len(progress.resultData) != 0 {
+						t.Fatalf("expected missing delay before fix: %s", progress.resultData)
+					}
+				}
+			}
 			for day := 1; day <= 7; day++ {
 				p.offers = nil
 				p.accepted, p.refusals, p.waited, p.resume = 0, 0, 0, 0
@@ -161,7 +220,7 @@ func TestSim7191(t *testing.T) {
 					}
 					if day <= 4 {
 						wantWait = 5 * time.Minute
-					} else if phase == "after" {
+					} else if withReview {
 						// Only the refused marker remains. Report the provider's
 						// outstanding delay without waiting for a nonexistent file.
 						wantRetry = 300
@@ -170,6 +229,31 @@ func TestSim7191(t *testing.T) {
 				wantErr := phase != "before" && day > 4
 				if total != wantTotal || p.refusals != 1 || p.accepted != counts["submitted"] || counts["failed"] != wantFailed || counts["retry_after_seconds"] != wantRetry || p.waited != wantWait || (runErr != nil) != wantErr {
 					t.Fatalf("unexpected run %d: total=%d want %d, refusals=%d, accepted=%d, result=%v, error=%v", day, total, wantTotal, p.refusals, p.accepted, counts, runErr)
+				}
+			}
+			if withReview && scenario.blocked == markers.MarkerKindCredits {
+				// Seed actual claims for the second provider, then put it first.
+				other := &sim7191Provider{t: t, id: id + "-other", blocked: markers.MarkerKindIntro, uncapped: true}
+				if err := cfg.Ensure(ctx, markers.ProviderConfig{Provider: other.id, ContributeEnabled: true, ContributeAutoLocal: true, ContributeMinConfidence: 0.9}); err != nil {
+					t.Fatal(err)
+				}
+				if err := reg.SetProviders([]markers.Provider{other}); err != nil {
+					t.Fatal(err)
+				}
+				if err := task.Execute(ctx, &fakeProgress{}); err != nil || other.accepted != 12 {
+					t.Fatalf("seeded %d credits: %v", other.accepted, err)
+				}
+				if err := reg.Register(p); err != nil {
+					t.Fatal(err)
+				}
+				p.offers = nil
+				p.refusals, p.resume = 0, 0
+				progress := &fakeProgress{}
+				runErr := task.Execute(ctx, progress)
+				counts := checkOutstandingDelay(t, progress, 1)
+				t.Logf("phase=%s providers=2 offers=%v run_failed=%t result=%s", phase, p.offers, runErr != nil, progress.resultData)
+				if (runErr != nil) != (phase == "after") || p.refusals != 1 || len(p.offers) != 1 || other.accepted != 12 || counts["submitted"] != 0 || counts["skipped"] != 1 {
+					t.Fatalf("unexpected two-provider result: %v, error=%v", counts, runErr)
 				}
 			}
 		})
