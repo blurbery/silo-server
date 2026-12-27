@@ -1,0 +1,62 @@
+name: Marker sharing simulation
+on:
+  push:
+    branches: [sim/7191-marker-evidence]
+permissions:
+  contents: read
+jobs:
+  markers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U silo"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 40
+    env:
+      CGO_ENABLED: '0'
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@localhost:5432/silo?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare disposable database
+        run: |
+          make embed-stub
+          DATABASE_URL="$SILO_TEST_DATABASE_URL" go run -trimpath -tags silo_node ./scripts/ci/migrate/ --migrate-only
+      - name: Exercise the original scheduler
+        env:
+          SIM7191_PHASE: before
+        run: |
+          file=internal/taskmanager/tasks/contribute_markers.go
+          git show f515befee314629ff5737aae5627a611014086c8:"$file" > "$file"
+          if go test -trimpath -tags silo_node -count=1 -v -run '^TestContributeMarkers' ./internal/taskmanager/tasks > "$RUNNER_TEMP/before.log" 2>&1; then
+            cat "$RUNNER_TEMP/before.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/before.log"
+          grep -q 'FAIL: TestContributeMarkersRateLimits/blocked_intro' "$RUNNER_TEMP/before.log"
+          grep -q 'FAIL: TestContributeMarkersRepeatedBlocksStopRun' "$RUNNER_TEMP/before.log"
+          go test -trimpath -tags silo_node -count=1 -v -run '^TestSim7191$' ./internal/taskmanager/tasks
+      - name: Exercise the fixed scheduler
+        if: always() && !cancelled()
+        env:
+          SIM7191_PHASE: after
+        run: |
+          file=internal/taskmanager/tasks/contribute_markers.go
+          git show HEAD:"$file" > "$file"
+          go test -trimpath -tags silo_node -count=1 -v -run '^(TestSim7191|TestContributeMarkers)' ./internal/taskmanager/tasks
