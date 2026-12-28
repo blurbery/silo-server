@@ -30,6 +30,9 @@ has [confirmed the key](#s3-bucket-and-key-confirmation).
 `backup.s3.key_acknowledged` is written only by the acknowledge-key operation;
 the settings API refuses it.
 
+Turning off `backup.include_subtitles` omits tracks from subtitle sites.
+Backups that include files still keep uploads, transcriptions and translations.
+
 ## Operations
 
 | Operation | Purpose |
@@ -615,6 +618,8 @@ attachment (`silo-profile.json`): watch history and progress, ratings,
 favorites and watchlist, personal collections, dismissals, preferences, and
 notification preferences, leaving out titles the profile may not see now.
 It holds no account fields, password or PIN hashes, or access fields.
+If a data type fails its import checks, export returns `409 conflict`
+without an attachment.
 
 `GET /api/v2/profile/export` checks catalog access for the acting account and
 profile before adding item metadata. For a removed movie or episode, a profile
@@ -629,6 +634,9 @@ Interactive `POST /api/v2/profile/import` matches only current library items
 for catalog IDs and provider IDs. Episodes follow their series, library and
 maturity limits still apply, and removed titles appear in `unmatched` alongside
 missing titles. Admin backup restores still match retained titles.
+In both cases, when an episode ID conflicts with a provider ID, only a
+unique match by episode provider ID can receive the record. Otherwise
+the episode appears in `unmatched`.
 
 `POST /profile/import` takes that document (at most 64 MiB) and merges it
 into the acting profile in one transaction: newer progress wins, plays,
