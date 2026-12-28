@@ -658,7 +658,7 @@ func (s *Service) applySubscriptionPatch(ctx context.Context, sub *Subscription,
 	}
 	sub.SeasonNumbers = normalizeSeasons(sub.Mode, sub.SeasonNumbers)
 	switch {
-	case sub.Mode == SubModeLatestSeason && (modeChanged || sub.TargetSeason == nil):
+	case sub.Mode == SubModeLatestSeason && modeChanged:
 		target, err := s.latestSeason(ctx, sub.SeriesID)
 		if err != nil {
 			return false, err
