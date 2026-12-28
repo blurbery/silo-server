@@ -11,3 +11,6 @@
 # A restricted profile's watched list repeats or drops titles between pages, or
 # its total counts titles hidden from the profile.
 ./internal/jellycompat TestPlayedPagesSkipOnlyVisibleTitlesDB
+# A Jellyfin viewer sees no movie to resume after watching an episode, or
+# misses a higher-resolution version shared by two episodes.
+./internal/jellycompat TestResumePagesWithMovieAndEpisodeDB

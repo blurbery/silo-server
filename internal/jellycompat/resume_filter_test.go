@@ -2,13 +2,54 @@ package jellycompat
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/sections"
+	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
+
+func TestResumePagesWithMovieAndEpisodeDB(t *testing.T) {
+	f := newLatestParityFixture(t, 1, 1, 2)
+	f.handler.sectionsFetcher = sections.NewFetcher(f.pool)
+	f.handler.sectionsFetcher.StoreProvider = pgstore.NewPostgresProvider(f.pool)
+
+	// The movie has older progress. The newer episode plays from either
+	// its own 720p file or the 4K file linked to the previous episode.
+	second := f.series[0] + "-e2"
+	f.exec(t, `UPDATE media_files SET multi_episode_start = 1, multi_episode_end = 2, video_tracks = $2::jsonb
+		WHERE episode_id = $1`, f.series[0]+"-e1", latestVideo4K)
+	f.exec(t, `UPDATE media_files SET video_tracks = '[{"codec":"h264","width":1280,"height":720}]'
+		WHERE episode_id = $1`, second)
+	if err := f.store.SetProgressAt(t.Context(), f.session.ProfileID, second, 300, 2700, false, f.seededAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	for kind, id := range map[string]string{"Movie": f.movies[0], "Episode": second} {
+		t.Run(kind, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/UserItems/Resume?Limit=1&Fields=MediaSourceCount,Width,Height&IncludeItemTypes="+kind, nil)
+			rec := httptest.NewRecorder()
+			f.handler.HandleResume(rec, req.WithContext(context.WithValue(req.Context(), compatSessionKey, f.session)))
+			var page queryResultDTO
+			if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Items) != 1 || page.Items[0].ID != f.handler.codec.EncodeStringID(EncodedIDItem, id) {
+				t.Fatalf("expected one resume point for %s, got %s", id, rec.Body)
+			}
+			if item := page.Items[0]; kind == "Episode" && (item.MediaSourceCount != 2 || item.Width != 3840 || item.Height != 2160) {
+				t.Fatalf("got %d sources at %dx%d, want 2 at 3840x2160", item.MediaSourceCount, item.Width, item.Height)
+			}
+		})
+	}
+}
 
 // resumeFilteringUserData serves a fixed in-progress list and hides a chosen
 // set of media item IDs from FilterResumeProgress, recording how often the
