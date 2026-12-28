@@ -10,7 +10,46 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Silo-Server/silo-server/internal/catalog/reattribute"
 )
+
+func TestMergeDuplicateDeviceDownloadsDB(t *testing.T) {
+	f := seedManagedFixture(t)
+	ctx := t.Context()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	dest := f.contentID + "-canonical"
+	var destFile int
+	if err := tx.QueryRow(ctx, `INSERT INTO media_files (content_id, media_folder_id, file_path, file_size)
+		VALUES ($1, $2, $3, 1024) RETURNING id`, dest, f.folderID, dest+".mkv").Scan(&destFile); err != nil {
+		t.Fatal(err)
+	}
+	other := f.fenceDownload(f.contentID+"-other", f.fileID, f.contentID, true)
+	other.ProfileID, other.DeviceID = f.profileB, f.deviceB
+	for _, d := range []*Download{
+		f.fenceDownload(f.contentID, f.fileID, f.contentID, true),
+		f.fenceDownload(dest, destFile, dest, true),
+		f.fenceDownload(f.contentID+"-ephemeral", f.fileID, f.contentID, false),
+		other,
+	} {
+		if tag, err := tx.Exec(ctx, insertDownloadSQL, downloadInsertArgs(d)...); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("insert %s: %s, %v", d.ID, tag, err)
+		}
+	}
+	if _, err := reattribute.Run(ctx, tx, reattribute.Options{FromContentID: f.contentID, ToContentID: dest, WholeItem: true}); err != nil {
+		t.Fatal(err)
+	}
+	var kept, total int
+	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE content_id = $2 AND id <> $3), count(*)
+		FROM downloads WHERE user_id = $1`, f.userID, dest, f.contentID).Scan(&kept, &total)
+	if err != nil || kept != 3 || total != 3 {
+		t.Fatalf("want destination, other device and ephemeral downloads, got %d of %d: %v", kept, total, err)
+	}
+}
 
 // managedFixture is the seeded data a managed-entry authorization test needs:
 // one user, two profiles on that same user_id, and a device per profile.
