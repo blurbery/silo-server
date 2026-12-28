@@ -104,28 +104,34 @@ var (
 
 // RemoveLibraryFiles transfers shared files in place and deletes the rest.
 // guard further limits the source rows, e.g. to paths removed from a library.
-// Its arguments start at $2 after folderID. Only actual deletes count.
-func RemoveLibraryFiles(ctx context.Context, pool *pgxpool.Pool, folderID int, ids []int, guard string, args ...any) (int, error) {
+// Its arguments start at $2 after folderID. Only actual deletes count. Return
+// the titles of deleted missing files for the scan's orphan check, since a
+// previous scan may already have removed their memberships.
+func RemoveLibraryFiles(ctx context.Context, pool *pgxpool.Pool, folderID int, ids []int, guard string, args ...any) (int, []string, error) {
 	filter := "media_folder_id = $1" + guard + fmt.Sprintf(" AND id = ANY($%d)", len(args)+2)
 	var deleted int
+	var missing []string
 	for batch := range slices.Chunk(ids, folderChildDeleteBatch) {
-		n, err := removeLibraryFileBatch(ctx, pool, folderID, batch, filter, args)
+		n, titles, err := removeLibraryFileBatch(ctx, pool, folderID, batch, filter, args)
 		if err != nil {
-			return deleted, err
+			return deleted, missing, err
 		}
 		deleted += n
+		missing = append(missing, titles...)
 	}
-	return deleted, nil
+	return deleted, missing, nil
 }
 
-func removeLibraryFileBatch(ctx context.Context, pool *pgxpool.Pool, folderID int, ids []int, filter string, args []any) (int, error) {
+func removeLibraryFileBatch(ctx context.Context, pool *pgxpool.Pool, folderID int, ids []int, filter string, args []any) (int, []string, error) {
 	lockArgs := append([]any{folderID}, args...)
 	lockArgs = append(lockArgs, ids)
 	sourceRemains := len(args) != 0
 	for changes := 0; changes < 3; {
 		var deleted int
+		var missing []string
 		err := retryOnDeadlock(ctx, func() error {
 			deleted = 0
+			missing = nil
 			choices, err := fileLibraries(ctx, pool, filter, lockArgs, "")
 			if err != nil {
 				return err
@@ -153,9 +159,11 @@ func removeLibraryFileBatch(ctx context.Context, pool *pgxpool.Pool, folderID in
 				}
 				return tx.QueryRow(ctx, `WITH deleted AS (
 					DELETE FROM media_files WHERE media_folder_id = $1 AND id = ANY($2)
-					RETURNING id, extra_id
+					RETURNING id, extra_id, content_id, missing_since
 				)`+ClearEmptiedExtraStillsCTE+`
-				SELECT count(*) FROM deleted`, folderID, locked).Scan(&deleted)
+				SELECT count(*), array_agg(DISTINCT content_id)
+					FILTER (WHERE missing_since IS NOT NULL AND content_id IS NOT NULL)
+				FROM deleted`, folderID, locked).Scan(&deleted, &missing)
 			})
 			if !isLockNotAvailable(err) {
 				return err
@@ -180,11 +188,11 @@ func removeLibraryFileBatch(ctx context.Context, pool *pgxpool.Pool, folderID in
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		return deleted, nil
+		return deleted, missing, nil
 	}
-	return 0, errFileLibrariesChanged
+	return 0, nil, errFileLibrariesChanged
 }
 
 func lockLibraryFiles(ctx context.Context, tx pgx.Tx, folderID int, filter string, args []any, sourceRemains bool, waitClause string) ([]int, []fileLibrary, error) {
@@ -233,8 +241,8 @@ func transferSharedFiles(ctx context.Context, tx pgx.Tx, folderID int, locked []
 	FROM moved`, folderID, moved, owners).Scan(&items, &episodes); err != nil {
 		return err
 	}
-	// A scan has already reconciled the source library. Revisit only links
-	// the transfer can have left stale. Folder deletion removes all its links.
+	// Drop stale source links in the transfer transaction. Folder deletion
+	// removes all its links.
 	var series []string
 	if sourceRemains {
 		if len(items) > 0 {
