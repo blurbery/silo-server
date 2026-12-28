@@ -360,9 +360,21 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 		snapshotReconcileScan(t, scan, folder)
 		aBefore := snapshotReconcileRead(t, pool, folder.ID, a, 3)
 		snapshotReconcileRead(t, pool, folder.ID, b, 3)
+		ctx := t.Context()
+		fileID := snapshotReconcileFileIDs(t, scan, folder.ID, bRoot, 1)[0]
+		item, _ := seedRelinkItem(t, pool, folder.Type, strconv.FormatInt(time.Now().UnixNano(), 10))
+		if err := scan.fileRepo.UpdateContentID(ctx, fileID, filepath.Join(b, "Beta (2021).mkv"), item); err != nil {
+			t.Fatal(err)
+		}
+		if err := scan.libraryRepo.UpsertForMovieFile(ctx, item, folder.ID, fileID); err != nil {
+			t.Fatal(err)
+		}
 		snapshotReconcileSetPaths(t, pool, folder, []string{aRoot, cRoot})
 		snapshotReconcileScan(t, scan, folder)
 		snapshotReconcileRead(t, pool, folder.ID, b, 0)
+		if rows, err := scan.libraryRepo.GetByItem(ctx, item); err != nil || len(rows) != 0 {
+			t.Fatalf("removed movie still listed after the first scan: %v, %v", rows, err)
+		}
 		aAfter := snapshotReconcileRead(t, pool, folder.ID, a, 3)
 		snapshotReconcileCheckFirstSeen(t, aBefore, aAfter)
 		cBefore := snapshotReconcileRead(t, pool, folder.ID, c, 3)

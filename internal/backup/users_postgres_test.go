@@ -1030,6 +1030,41 @@ func TestUserRestoreSameServerDB(t *testing.T) {
 	}
 }
 
+// Both profile transfers and account restores must accept the text the
+// collection editor stored, even when its UTF-8 encoding is much longer.
+func TestProfileExportCollectionRoundTripDB(t *testing.T) {
+	pool, _ := testDB(t)
+	ctx := t.Context()
+	sfx := randomHex(t, 4)
+	user := testAccount(t, pool, "collections-"+sfx, "h", nil, nil)
+	src, dst := "src-"+sfx, "dst-"+sfx
+	testProfile(t, pool, user, src, "Source", true, "")
+	testProfile(t, pool, user, dst, "Destination", false, "")
+	name, description := strings.Repeat("影", 350), strings.Repeat("画", 2800)
+	dbExec(t, pool, `INSERT INTO user_personal_collections (id, user_id, profile_id, creator_profile_id, name, description, native)
+		VALUES ($1, $2, $3, $3, $4, $5, true)`, "pc-"+sfx, user, src, name, description)
+	transfer := NewProfileTransfer(pool, func(context.Context) (string, error) { return "pt-server-" + sfx, nil })
+	scope := ProfileImportScope{UserID: user, ProfileID: src}
+	t.Run("import the original text", func(t *testing.T) {
+		data, err := transfer.Export(ctx, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := transfer.Import(ctx, ProfileImportScope{UserID: user, ProfileID: dst}, data); err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, pool, `SELECT count(*) FROM user_personal_collections
+			WHERE user_id = $1 AND creator_profile_id = $2 AND name = $3 AND description = $4`, user, dst, name, description); n != 1 {
+			t.Fatalf("imported %d collections with the original name and description, want 1", n)
+		}
+	})
+	// A stale sort that the importer refuses must not produce an unusable file.
+	dbExec(t, pool, `UPDATE user_personal_collections SET name = 'Short', description = '', sort_config = '{"field":"title","order":"asc","unknown":true}' WHERE id = $1`, "pc-"+sfx)
+	if data, err := transfer.Export(ctx, scope); err == nil || len(data) != 0 {
+		t.Fatalf("export with an unsupported collection sort returned %d bytes, %v", len(data), err)
+	}
+}
+
 // TestEpisodeRefsUseProviderNumbersDB: a restore set numbers an episode in
 // its provider's default order, and restore matches it by those numbers, so
 // state follows the episode whichever order each server shows the series in.
@@ -1063,6 +1098,28 @@ func TestEpisodeRefsUseProviderNumbersDB(t *testing.T) {
 	}
 	if got, ok, err := r.find(ctx, source); err != nil || !ok || got != second {
 		t.Fatalf("matching 2x2 = %q, %v, %v; want %q", got, ok, err, second)
+	}
+
+	// Different initial orders can mint the same content ID for different
+	// episodes. A number match must not undo a provider ID conflict.
+	library := testLibrary(t, pool, "episodes-"+suffix)
+	dbExec(t, pool, `INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, series, library)
+	dbExec(t, pool, `INSERT INTO episode_libraries (episode_id, media_folder_id) VALUES ($1, $3), ($2, $3)`, second, third, library)
+	dbExec(t, pool, `UPDATE episodes SET tvdb_id = content_id WHERE series_id = $1`, series)
+	for _, scope := range []itemScope{listedItems, includeRetainedItems} {
+		for _, tc := range []struct{ provider, want string }{
+			{second, second}, {"missing-" + suffix, ""}, {"", third},
+		} {
+			ref := ItemRef{ContentID: third, Kind: "episode", TVDBID: tc.provider, Season: 2, Episode: 3,
+				Series: &SeriesRef{ContentID: series, TVDBID: tvdb}}
+			resolver, err := newItemResolver(ctx, pool, []ItemRef{ref}, nil, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok, err := resolver.Resolve(ctx, third); err != nil || ok != (tc.want != "") || got != tc.want {
+				t.Errorf("scope %d TVDB %q resolved to %q, %v, %v, want %q", scope, tc.provider, got, ok, err, tc.want)
+			}
+		}
 	}
 }
 
