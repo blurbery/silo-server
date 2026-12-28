@@ -788,7 +788,7 @@ export function usePlaybackSession(
   const planAttemptIdRef = useRef<string>(randomUUID());
   const attemptedPlanKeysRef = useRef<string[]>([]);
   const attemptCountRef = useRef(1);
-  const replanInFlightRef = useRef(false);
+  const replanInFlightRef = useRef<{ options: ReplanOptions; loadSequence: number } | null>(null);
   // The attempt whose first frame is still to be reported. `intentAt` is the
   // `performance.now()` of the viewer's request that started it, or null when
   // nothing timed it; the event is still sent, just without a duration.
@@ -1307,6 +1307,7 @@ export function usePlaybackSession(
   const loadSession = useCallback(
     async ({
       preferredFileId,
+      audioTrackIndex,
       position,
       forceStartPosition,
       allowPreserveExistingSessionOnError,
@@ -1318,6 +1319,7 @@ export function usePlaybackSession(
       onAdopt,
     }: {
       preferredFileId?: number;
+      audioTrackIndex?: number | null;
       position: number;
       forceStartPosition: boolean;
       allowPreserveExistingSessionOnError: boolean;
@@ -1434,7 +1436,7 @@ export function usePlaybackSession(
           throw new Error(t("web.player.error.noPlayableVersion.title"));
         }
 
-        const startAudioTrackIndex = tracks ? tracks.audioIndex : explicitAudioTrackIndex;
+        const startAudioTrackIndex = tracks ? tracks.audioIndex : audioTrackIndex;
         const decision = await requestStart(
           selectedFileId,
           position,
@@ -1606,7 +1608,6 @@ export function usePlaybackSession(
       capabilityRequestKey,
       endAdoption,
       endReconnect,
-      explicitAudioTrackIndex,
       initialBitmapSubtitleTrackIndexByFileId,
       initialSubtitleTrackIndexByFileId,
       requestStart,
@@ -1898,7 +1899,7 @@ export function usePlaybackSession(
       const playIntent = planTransportShownRef.current
         ? playbackPlayingRef.current
         : planAutoPlayRef.current;
-      replanInFlightRef.current = true;
+      replanInFlightRef.current = { options, loadSequence };
       inFlightQualityRef.current = qualityIntent ?? null;
       beginAdoption(loadSequence);
       setState((current) => ({
@@ -2035,7 +2036,7 @@ export function usePlaybackSession(
         }
         return false;
       } finally {
-        replanInFlightRef.current = false;
+        replanInFlightRef.current = null;
         inFlightQualityRef.current = null;
         if (!adoptedPlan) {
           onFailure?.();
@@ -2321,7 +2322,12 @@ export function usePlaybackSession(
     (index: number, currentPosition: number) => {
       const plan = planRef.current;
       if (!plan) return;
-      if (plan.selected_tracks.audio?.index === index) return;
+      // The plan can still show the old track. Check the latest pick for
+      // this session, ignoring any request left over from a version switch.
+      const pick = [pendingReplanRef.current, replanInFlightRef.current].find(
+        (request) => request?.loadSequence === loadSequenceRef.current && request.options.audio,
+      );
+      if ((pick?.options.audio?.index ?? plan.selected_tracks.audio?.index) === index) return;
       void replan({
         operation: "track_change",
         positionSeconds: currentPosition,
@@ -2893,6 +2899,9 @@ export function usePlaybackSession(
         try {
           await loadSession({
             preferredFileId: newFileId,
+            // The pre-play index belongs to the original file. Let the server
+            // resolve the viewer's audio preferences against this version.
+            audioTrackIndex: null,
             position: currentPosition,
             forceStartPosition: true,
             // The server retires the old session before it attempts a
