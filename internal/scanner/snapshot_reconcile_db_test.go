@@ -360,9 +360,32 @@ func TestLibraryPathReplacementPrunesRemovedPathSnapshotsDB(t *testing.T) {
 		snapshotReconcileScan(t, scan, folder)
 		aBefore := snapshotReconcileRead(t, pool, folder.ID, a, 3)
 		snapshotReconcileRead(t, pool, folder.ID, b, 3)
+		ctx := t.Context()
+		fileID := snapshotReconcileFileIDs(t, scan, folder.ID, bRoot, 1)[0]
+		item, _ := seedRelinkItem(t, pool, folder.Type, strconv.FormatInt(time.Now().UnixNano(), 10))
+		if err := scan.fileRepo.UpdateContentID(ctx, fileID, filepath.Join(b, "Beta (2021).mkv"), item); err != nil {
+			t.Fatal(err)
+		}
+		if err := scan.libraryRepo.UpsertForMovieFile(ctx, item, folder.ID, fileID); err != nil {
+			t.Fatal(err)
+		}
+		// A previous scan hid a missing title and kept it for the grace
+		// period. Its file is the only remaining link to this library.
+		hidden, _ := seedRelinkItem(t, pool, folder.Type, strconv.FormatInt(time.Now().UnixNano(), 10))
+		if _, err := pool.Exec(ctx, `INSERT INTO media_files (media_folder_id, file_path, content_id, missing_since)
+			VALUES ($1, $2, $3, now() - interval '2 days')`, folder.ID, filepath.Join(bRoot, "Hidden.mkv"), hidden); err != nil {
+			t.Fatal(err)
+		}
 		snapshotReconcileSetPaths(t, pool, folder, []string{aRoot, cRoot})
 		snapshotReconcileScan(t, scan, folder)
 		snapshotReconcileRead(t, pool, folder.ID, b, 0)
+		if rows, err := scan.libraryRepo.GetByItem(ctx, item); err != nil || len(rows) != 0 {
+			t.Fatalf("removed movie still listed after the first scan: %v, %v", rows, err)
+		}
+		var retained bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_items WHERE content_id = $1)`, hidden).Scan(&retained); err != nil || retained {
+			t.Fatalf("expired hidden movie retained after its last file row was removed = %t, %v", retained, err)
+		}
 		aAfter := snapshotReconcileRead(t, pool, folder.ID, a, 3)
 		snapshotReconcileCheckFirstSeen(t, aBefore, aAfter)
 		cBefore := snapshotReconcileRead(t, pool, folder.ID, c, 3)
