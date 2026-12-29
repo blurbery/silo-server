@@ -12,10 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - side: before
-            sha: a72c5a625754daff67871791dcb36d83aac38777
           - side: after
-            sha: 9480c2def0ffff21c18c55fb49c820a2f942c9b1
+            sha: 5ade40900b3eb052fab6d99fe946b0fb7ff4c77d
     services:
       postgres:
         image: pgvector/pgvector:pg18
