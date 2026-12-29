@@ -134,7 +134,7 @@ jobs:
           });
           it("keeps commentary and stale titles, avoids duplicate format labels and keeps the selected index", () => {
             const pick = vi.fn();
-            const tracks = [dub,{...source,title:"DTS:X 7.1"},{...source,title:"Commentary"},{...source,profile:"DTS-HD MA",title:"DTS:X 7.1"}];
+            const tracks = [dub,{...source,title:"DTS:X 7.1"},{...source,title:"Commentary"},{...source,profile:"DTS-HD MA",title:"DTS:X 7.1"},{...source,title:"DTS:X 7.1",language:""}];
             render(<AudioTrackMenu tracks={tracks} activeIndex={1} onSelect={pick} open currentPosition={42} />);
             const rows = screen.getAllByRole("menuitemradio");
             console.log(rows.map(r=>r.textContent));
@@ -143,6 +143,7 @@ jobs:
             expect(rows[2]).toHaveTextContent("Commentary");
             expect(rows[2]).toHaveTextContent(label);
             expect(rows[3]).toHaveTextContent("DTS:X 7.1");
+            expect(rows[4].textContent.match(/DTS:X/g)).toHaveLength(1);
             fireEvent.click(rows[0]);
             expect(pick).toHaveBeenCalledWith(0,42);
           });
