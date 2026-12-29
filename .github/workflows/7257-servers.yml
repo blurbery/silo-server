@@ -1,0 +1,100 @@
+name: Reclassify season extras on a disposable server
+on:
+  push:
+    branches: [sim/7257-servers]
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports: ["18432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U silo" --health-interval 3s
+          --health-timeout 3s --health-retries 40
+      redis:
+        image: redis:alpine
+        ports: ["18479:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 3s
+          --health-timeout 3s --health-retries 40
+    env:
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:18432/silo?sslmode=disable
+      GOPRIVATE: github.com/Silo-Server/*
+      GOFLAGS: -trimpath
+      SIM_SIDE: before
+      SIM_SHA: dd6aa1468a72480d643ac28ca89fc20fb3c5655e
+      FIXED_SHA: c2eda50a9430aa10344cfae0247f1cb50edc7982
+      SIM_WORK: ${{ github.workspace }}/work
+      SIM_OUT: ${{ github.workspace }}/out
+      SIM_MEDIA: /mnt/media
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: sim
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2eda50a9430aa10344cfae0247f1cb50edc7982
+          fetch-depth: 6
+          path: src
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a31ac0b39d860ad0b4195ae5f32d315f81442676
+          path: fixtures
+          sparse-checkout: sim
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: src/go.mod
+          cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        with:
+          package_json_file: src/web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
+      - name: Build server and web app
+        run: |
+          mkdir -p "$SIM_WORK" "$SIM_OUT"
+          cp fixtures/sim/{media.py,simkit.py,seed.py,simweb.mjs} sim/
+          sudo mkdir -p "$SIM_MEDIA" /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" "$SIM_MEDIA" /var/lib/silo
+          (cd src/web && pnpm install --frozen-lockfile && pnpm exec vite build) > "$RUNNER_TEMP/web.log" 2>&1 & web=$!
+          (cd src && go mod download) & modules=$!
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends libvips-dev ffmpeg python3-pil
+          (cd sim && npm install --no-audit --no-fund playwright@1.57.0)
+          wait "$modules"
+          (cd src && go build ./internal/... ./migrations/... ./contracts/...)
+          wait "$web" || { tail -40 "$RUNNER_TEMP/web.log"; exit 1; }
+          cd src
+          git switch --detach "$SIM_SHA"
+          go build -o "$SIM_WORK/silo" ./cmd/silo/
+          git switch --detach "$FIXED_SHA"
+          go build -o "$SIM_WORK/silo-fixed" ./cmd/silo/
+      - name: Scan, upgrade in place, rescan and verify the same library
+        run: /usr/bin/python3 sim/compare.py
+      - name: Seal the synthetic screenshots for private transfer
+        if: always()
+        run: |
+          cd out
+          tar -czf - notes.md *.png | openssl cms -encrypt -aes-256-gcm -binary -outform DER -out ../screens.cms ../sim/recipient.pem
+      - name: Transfer only the sealed results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: season-extras
+          path: screens.cms
+          retention-days: 1
+          if-no-files-found: error
