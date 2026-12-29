@@ -25,12 +25,12 @@ jobs:
       GOPRIVATE: github.com/Silo-Server/*
       GOFLAGS: -trimpath
       BASELINE: a72c5a625754daff67871791dcb36d83aac38777
-      FIX: c3c85da1dd20fc962d21355e6566263d7cedcf37
+      FIX: 9480c2def0ffff21c18c55fb49c820a2f942c9b1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.FIX }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install --no-install-recommends libvips-dev
-          test "$(git rev-parse HEAD^)" = "$BASELINE"
+          test "$(git merge-base "$FIX" "$BASELINE")" = "$BASELINE"
           testfile=internal/scanner/multi_episode_file_test.go
           cp "$testfile" "$RUNNER_TEMP/test.go"
           git switch --detach "$BASELINE"
@@ -71,6 +71,6 @@ jobs:
           SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^(TestMultiEpisode.*DB|TestBulkLinkEpisodesByFileNumbersDB|TestContentIDFamily.*Postgres)$' ./internal/scanner ./migrations
       - name: Roll back the new migration and reapply it
         run: |
-          go run ./scripts/ci/migrate/ --migrate-down-to 20261229134829
+          go run ./scripts/ci/migrate/ --migrate-down-to 20261229182459
           go run ./scripts/ci/migrate/ --migrate-only
           SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner
