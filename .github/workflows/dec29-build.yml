@@ -1,0 +1,58 @@
+name: Build isolated Silo fixtures
+on:
+  push:
+    branches: ['sim/dec29-servers-*']
+permissions:
+  contents: read
+jobs:
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rev: before
+            ref: 2e5b6de4b4b7d5babcbd90be7a7e1bf39518a327
+          - rev: after
+            ref: 1d2d45abb84750f43c94b8e19ede54438d4df2ef
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build the embedded web client and Silo binary
+        env:
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libvips-dev > /dev/null &
+          deps=$!
+          go mod download &
+          modules=$!
+          (cd web && pnpm install --frozen-lockfile && pnpm exec vite build > "$RUNNER_TEMP/vite-build.log")
+          wait "$deps"
+          wait "$modules"
+          go build -trimpath -o "$RUNNER_TEMP/silo" ./cmd/silo/
+          git rev-parse HEAD > "$RUNNER_TEMP/version"
+          cd "$RUNNER_TEMP"
+          sha256sum silo > checksum
+          tar cf server.tar silo version checksum
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-${{ matrix.rev }}
+          path: ${{ runner.temp }}/server.tar
+          retention-days: 2
+          compression-level: 1
