@@ -1,0 +1,114 @@
+name: Exercise simulated Silo servers
+on:
+  push:
+    branches: ['sim/dec29-capture-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+        scenario: [storage, compat, audio, group, catalog, download, paths, service]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_DB: silo
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:5432:5432']
+        options: --shm-size 256m --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 4s --health-retries 30
+      redis:
+        image: redis:alpine
+        ports: ['127.0.0.1:6379:6379']
+    env:
+      REV: ${{ matrix.rev }}
+      CASE: ${{ matrix.scenario }}
+      DATABASE_URL: postgres://silo@127.0.0.1:5432/silo?sslmode=disable
+      BASE_URL: http://127.0.0.1:8080
+      SIM_USER: Editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: |
+            sim
+            internal/markers
+            internal/downloads
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.scenario == 'service'
+        with:
+          ref: ${{ matrix.rev == 'before' && '2e5b6de4b4b7d5babcbd90be7a7e1bf39518a327' || '1d2d45abb84750f43c94b8e19ede54438d4df2ef' }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        if: matrix.scenario == 'service'
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: source/go.sum
+      - name: Include the same two service probes in both builds
+        if: matrix.scenario == 'service'
+        run: |
+          cp internal/markers/contribution_repo_test.go source/internal/markers/
+          cp internal/downloads/repo_managed_test.go source/internal/downloads/
+          cd source
+          make embed-stub
+          sed -i '/if offered != tc.want/i\            if tc.start != nil { t.Logf("combined file: %s offered=%t",name,offered) }' internal/markers/contribution_repo_test.go
+          sed -i '/if len(outcomes) != 1 || outcomes\[0\].Status != status/i\        if len(outcomes)==1 { t.Logf("submission status=%s reason=%q",outcomes[0].Status,outcomes[0].Reason) }' internal/markers/contribution_repo_test.go
+          sed -i '/if err != nil || kept != 3 || total/i\    t.Logf("canonical downloads retained=%d total rows=%d pending revocations=%d",kept,total,len(revoked))' internal/downloads/repo_managed_test.go
+      - name: Select the verified server and web build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh run download 52419461629 --repo "$GITHUB_REPOSITORY" -n "server-$REV"
+          tar xf server.tar
+          sha256sum -c checksum
+          if [ "$REV" = before ]; then expected=2e5b6de4b4b7d5babcbd90be7a7e1bf39518a327; else expected=1d2d45abb84750f43c94b8e19ede54438d4df2ef; fi
+          test "$(cat version)" = "$expected"
+      - name: Prepare PostgreSQL, FFmpeg and Chrome
+        working-directory: sim
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg libvips-dev > /dev/null
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          google-chrome --version
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install ffmpeg
+          if [ "$CASE" = storage ]; then
+            pg=$(mktemp -d)
+            cd "$pg"
+            mkdir -p lists/partial cache
+            curl -fsSL --retry 3 -o pgdg.asc https://apt.postgresql.org/pub/repos/apt/ACCC4CF8.asc
+            echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  pgdg.asc' | sha256sum -c -
+            echo "deb [signed-by=$pg/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > pgdg.list
+            options=(-o "Dir::Etc::sourcelist=$pg/pgdg.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$pg/lists" -o "Dir::Cache=$pg/cache" -o Acquire::Retries=3)
+            apt-get "${options[@]}" update
+            apt-get "${options[@]}" download postgresql-client-18 libpq5
+            dpkg-deb -x postgresql-client-18_*.deb "$RUNNER_TEMP/pg"
+            dpkg-deb -x libpq5_*.deb "$RUNNER_TEMP/pg"
+            echo "$RUNNER_TEMP/pg/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/pg/usr/lib/x86_64-linux-gnu" >> "$GITHUB_ENV"
+          fi
+      - name: Run the fixture against a fresh Silo instance
+        working-directory: sim
+        run: bash start.sh
+      - name: Seal synthetic observations for local inspection
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/out" ]; then
+            tar -C "$RUNNER_TEMP/out" -czf - . | openssl cms -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/$CASE-$REV.cms" sim/transport.crt
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ matrix.scenario }}-${{ matrix.rev }}
+          path: ${{ runner.temp }}/*.cms
+          retention-days: 1
+          if-no-files-found: warn
