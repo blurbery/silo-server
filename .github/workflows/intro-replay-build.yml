@@ -1,0 +1,87 @@
+name: Check intro matches and build playback fixtures
+on:
+  push:
+    branches: ['sim/7441-build*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: before
+            rev: a72c5a625754daff67871791dcb36d83aac38777
+          - side: after
+            rev: 7c108a9d0fb2a543649e0014f55a35b4ada12996
+    env:
+      SIDE: ${{ matrix.side }}
+      REV: ${{ matrix.rev }}
+      GOPRIVATE: github.com/Silo-Server/*
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.rev }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7c108a9d0fb2a543649e0014f55a35b4ada12996
+          path: regression
+          sparse-checkout: internal/intromarkers
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install dependencies and build web
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libvips-dev > /dev/null &
+          deps=$!
+          go mod download &
+          modules=$!
+          (cd web && pnpm install --frozen-lockfile && pnpm exec vite build > "$RUNNER_TEMP/vite-build.log")
+          wait "$deps"
+          wait "$modules"
+      - name: Run identical regression cases and verify the expected outcome
+        run: |
+          test "$(git rev-parse HEAD)" = "$REV"
+          cp regression/internal/intromarkers/compare_test.go internal/intromarkers/
+          sha256sum internal/intromarkers/compare_test.go
+          result=0
+          go test -trimpath -count=1 -run '^TestFinalizeSeasonMatchesRecoversRejectedIntro$' -v ./internal/intromarkers > "$RUNNER_TEMP/results" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/results"
+          if [ "$SIDE" = before ]; then
+            test "$result" = 1
+            for name in weak_fragment_inside_the_theme theme_then_extension_then_undersized_tail skip_a_more_popular_unrelated_match; do
+              grep -q -- "--- FAIL: TestFinalizeSeasonMatchesRecoversRejectedIntro/$name " "$RUNNER_TEMP/results"
+            done
+            test "$(grep -c 'present false' "$RUNNER_TEMP/results")" = 3
+          else
+            test "$result" = 0
+            grep -q -- '--- PASS: TestFinalizeSeasonMatchesRecoversRejectedIntro ' "$RUNNER_TEMP/results"
+          fi
+          git restore --source=HEAD -- internal/intromarkers/compare_test.go
+      - name: Build unmodified server for the selected revision
+        run: |
+          git diff --exit-code --stat
+          go build -trimpath -o "$RUNNER_TEMP/silo" ./cmd/silo/
+          cd "$RUNNER_TEMP"
+          echo "$REV" > version
+          sha256sum silo > checksum
+          tar cf server.tar silo version checksum
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: server-${{ matrix.side }}
+          path: ${{ runner.temp }}/server.tar
+          retention-days: 2
+          compression-level: 1
