@@ -15,7 +15,7 @@ import uuid
 WORK = os.environ["SIM_WORK"]
 STATE = os.path.join(WORK, "state.json")
 SERVER_LOG = os.path.join(WORK, "silo.log")
-SILO, JELLYFIN, ABS = "http://127.0.0.1:8080", "http://127.0.0.1:8096", "http://127.0.0.1:13378"
+SILO, JELLYFIN, ABS = "http://127.0.0.1:18500", "http://127.0.0.1:18501", "http://127.0.0.1:18502"
 
 
 class SimError(Exception):
@@ -102,7 +102,7 @@ class Sim:
             os.makedirs(folder, mode=0o700, exist_ok=True)
         with open(key) as f:
             full = {**os.environ, "SECRET_KEY": f.read(), "REDIS_URL": "redis://127.0.0.1:6379", "MODE": "integrated",
-                    "PORT": "8080", "JF_PORT": "8096", "ABS_PORT": "13378", "POSTGRES_TUNE": "off", "SILO_SHUTDOWN_DELAY": "0",
+                    "PORT": "18500", "JF_PORT": "18501", "ABS_PORT": "18502", "POSTGRES_TUNE": "off", "SILO_SHUTDOWN_DELAY": "0",
                     "SILO_BACKUP_ENABLED": "false", "SILO_SCANNER_REALTIME_MONITORING": "false",
                     "SILO_PLUGIN_CACHE_DIR": folders["plugins"], "SILO_ARTWORK_PATH": folders["artwork"],
                     "SILO_TRANSCODE_DIR": folders["transcode"], "SILO_DOWNLOAD_ARTIFACT_DIR": folders["downloads"], **self.state["env"]}

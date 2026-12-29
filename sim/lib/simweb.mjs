@@ -12,8 +12,8 @@ export const SIZES = {
 const visible = (locator) => locator.first().isVisible().catch(() => false);
 
 export class Web {
-  silo = "http://127.0.0.1:8080";
-  jellyfin = "http://127.0.0.1:8096";
+  silo = "http://127.0.0.1:18500";
+  jellyfin = "http://127.0.0.1:18501";
   audiobookshelf = "http://127.0.0.1:13378";
   side = process.env.SIM_SIDE;
   sha = process.env.SIM_SHA;

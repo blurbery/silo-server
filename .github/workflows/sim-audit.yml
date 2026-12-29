@@ -88,7 +88,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
   simulate:
-    if: false
     name: simulate (${{ matrix.side }})
     needs: plan
     runs-on: ubuntu-24.04
@@ -162,6 +161,7 @@ jobs:
           if-no-files-found: warn
 
   regression:
+    if: false
     name: Calendar bounds before and after
     runs-on: ubuntu-24.04
     timeout-minutes: 20

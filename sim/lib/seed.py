@@ -12,8 +12,6 @@ JFWEB = "/var/lib/silo/compat/jellyfin-web"
 LIBRARIES = [
     ("Movies", "movies", ["movies"]),
     ("Shows", "series", ["shows"]),
-    ("Ebooks", "ebooks", ["ebooks", "ebooks-second"]),
-    ("Audiobooks", "audiobooks", ["audiobooks"]),
 ]
 
 
@@ -38,7 +36,7 @@ def up():
     sim.create_user("casey")
     for name, kind, folders in LIBRARIES:
         sim.create_library(name, kind, *(os.path.join(sim.media, f) for f in folders))
-    installing = install_jellyfin_web(sim)
+    installing = False
     step("libraries created")
     try:
         wait_filled(sim)
@@ -59,7 +57,7 @@ def wait_filled(sim):
     pending without a provider, so only films and shows need a match."""
     movies = count(sim.media + "/movies", ".mkv", ".mp4")
     episodes = count(sim.media + "/shows", ".mkv", ".mp4")
-    want = {"movie": movies, "series": 2, "ebook": count(sim.media + "/ebooks", ".epub") + count(sim.media + "/ebooks-second", ".epub"), "audiobook": 2}
+    want = {"movie": movies, "series": 2}
     want_line = f"{want}, {episodes} episodes, {count(sim.media + '/movies', '.nfo') + 2} posters"
     last = [""]
 

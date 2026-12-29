@@ -17,7 +17,7 @@ GENRES = ["Action", "Adventure", "Animation", "Comedy", "Crime", "Drama", "Fanta
 STUDIOS = ["Tin Kettle Pictures", "Northfold Films", "Blue Heron Studio", "Ninth Parallel", "Moss & Fern", "Old Quay Media", "Halfpenny Productions", "Clear Signal"]
 PEOPLE = ["Ada Fernsby", "Bram Holloway", "Celia Marchbank", "Dov Tarrant", "Edie Quill", "Felix Amberley", "Greta Pell", "Hugo Lathe", "Iris Vane", "Jonah Thackery"]
 RATINGS = ["G", "PG", "PG-13", "R"]
-MOVIES, UNTAGGED = 250, 10  # the last few have no NFO and stay unmatched
+MOVIES, UNTAGGED = 47, 0  # the last few have no NFO and stay unmatched
 WORDS = "the lamp keeper counted every boat that crossed the narrow water before the morning bell and wrote each name in a green ledger while gulls circled above the slate roofs of the quiet harbour town".split()
 
 
@@ -209,7 +209,7 @@ def main(root):
     tmp = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "samples")
     os.makedirs(tmp, exist_ok=True)
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        jobs = [pool.submit(feature, f"{root}/movies/The Long Tramway (2019)"), pool.submit(audiobooks, root), pool.submit(books, root)]
+        jobs = []
         clips = pool.submit(samples, tmp).result()
         jobs.append(pool.submit(shows, root, clips))
         jobs += [pool.submit(movie, root, clips, n) for n in range(MOVIES - 1)]

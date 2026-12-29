@@ -41,7 +41,7 @@ jellyfin_web() {
   fi
 }
 
-names=(packages_and_media browser server jellyfin_web)
+names=(packages_and_media browser server)
 pids=()
 for name in "${names[@]}"; do
   ("$name"; echo "$name done after $((SECONDS - since))s") > "$logs/$name.log" 2>&1 < /dev/null &
