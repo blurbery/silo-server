@@ -1,4 +1,4 @@
-name: Episode replacement regression
+name: Guard pending episode dates and retry busy catalog locks
 on:
   push:
     branches: [sim/7439-checks]
@@ -24,8 +24,8 @@ jobs:
       DATABASE_URL: postgres://silo:silo@127.0.0.1:18432/silo?sslmode=disable
       GOPRIVATE: github.com/Silo-Server/*
       GOFLAGS: -trimpath
-      BASELINE: a72c5a625754daff67871791dcb36d83aac38777
-      FIX: 9480c2def0ffff21c18c55fb49c820a2f942c9b1
+      BASELINE: 9480c2def0ffff21c18c55fb49c820a2f942c9b1
+      FIX: 5ade40900b3eb052fab6d99fe946b0fb7ff4c77d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -36,41 +36,75 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Prepare PostgreSQL and the test
+      - name: Prepare the same regression and a busy catalog writer
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install --no-install-recommends libvips-dev
-          test "$(git merge-base "$FIX" "$BASELINE")" = "$BASELINE"
-          testfile=internal/scanner/multi_episode_file_test.go
-          cp "$testfile" "$RUNNER_TEMP/test.go"
+          test "$(git rev-parse HEAD^)" = "$BASELINE"
+          cp internal/database/migrate_startup_test.go "$RUNNER_TEMP/guard.go"
           git switch --detach "$BASELINE"
-          cp "$RUNNER_TEMP/test.go" "$testfile"
+          cp "$RUNNER_TEMP/guard.go" internal/database/migrate_startup_test.go
           make embed-stub
-          go run ./scripts/ci/migrate/ --migrate-only
-      - name: Verify the old server loses the dates of E2 and E3
+          cat > "$RUNNER_TEMP/contention.py" <<'PY'
+          import os, subprocess as sp, sys, time
+          before = sys.argv[1] == "before"
+          migrator = os.path.join(os.environ["RUNNER_TEMP"],"migrate")
+          cmd = ["psql", "-qXAt", "-v", "ON_ERROR_STOP=1", os.environ["DATABASE_URL"]]
+          def sql(query):
+              return sp.check_output(cmd + ["-c", query], text=True, timeout=5).strip()
+          writer = sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+          writer.stdin.write("BEGIN; LOCK TABLE episode_libraries IN ROW EXCLUSIVE MODE; SELECT 'ready';\n")
+          writer.stdin.flush()
+          assert writer.stdout.readline().strip() == "ready"
+          upgrade = sp.Popen([migrator, "--migrate-only"], stdout=sp.DEVNULL, env={**os.environ, "SILO_MIGRATE_TIMEOUT":"20s"})
+          deadline = time.monotonic() + 12
+          while sql("SELECT EXISTS (SELECT FROM pg_locks WHERE relation='episode_libraries'::regclass AND NOT granted)") != "t":
+              assert time.monotonic() < deadline and upgrade.poll() is None, "did not observe waiting migration"
+              time.sleep(0.01)
+          out, err = writer.communicate("SET LOCAL lock_timeout='500ms'; LOCK TABLE media_files IN ROW EXCLUSIVE MODE; COMMIT; SELECT 'committed';\n",timeout=5)
+          if before:
+              assert writer.returncode and "lock timeout" in err, (out,err)
+              print("Before: writer blocked on media_files until its lock timeout")
+          else:
+              assert writer.returncode == 0 and "committed" in out, (out,err)
+              print("After: writer acquired media_files and committed while the upgrade retried")
+          assert upgrade.wait(timeout=20) == 0
+          assert sql("SELECT to_regclass('spanned_episode_holds') IS NOT NULL") == "t"
+          print("Upgrade completed with the new table")
+          PY
+      - name: Verify a rollback loses the pending date on the original PR
         run: |
-          log="$RUNNER_TEMP/baseline"
-          if SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner > "$log" 2>&1; then
+          log="$RUNNER_TEMP/old-test"
+          if SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^TestSpannedEpisodeRollbackDB$' ./internal/database > "$log" 2>&1; then
             cat "$log"
             exit 1
           fi
           cat "$log"
-          for layout in combined split mixed repair_after_interruption; do
-            grep -q -- "--- FAIL: TestMultiEpisodeReplacementKeepsAddedDatesDB/$layout" "$log"
-          done
-          for ep in 2 3; do
-            test "$(grep -c "E$ep: membership 2026-12-18.*want 2026-10-" "$log")" = 4
-          done
-      - name: Upgrade the same database and check the fixed server
+          grep -q 'rollback discarded a pending episode date' "$log"
+      - name: Reproduce blocked writer on the original PR
+        run: |
+          go build -o "$RUNNER_TEMP/migrate" ./scripts/ci/migrate/
+          "$RUNNER_TEMP/migrate" --migrate-only
+          "$RUNNER_TEMP/migrate" --migrate-down-to 20261229182459
+          python3 "$RUNNER_TEMP/contention.py" before
+          "$RUNNER_TEMP/migrate" --migrate-down-to 20261229182459
+      - name: Exercise the same writer on the revised migration
         if: success() || failure()
         run: |
-          git add -- internal/scanner/multi_episode_file_test.go
+          git add -- internal/database/migrate_startup_test.go
           git switch --detach "$FIX"
-          cmp "$RUNNER_TEMP/test.go" internal/scanner/multi_episode_file_test.go
-          go run ./scripts/ci/migrate/ --migrate-only
-          SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^(TestMultiEpisode.*DB|TestBulkLinkEpisodesByFileNumbersDB|TestContentIDFamily.*Postgres)$' ./internal/scanner ./migrations
-      - name: Roll back the new migration and reapply it
+          cmp "$RUNNER_TEMP/guard.go" internal/database/migrate_startup_test.go
+          go build -o "$RUNNER_TEMP/migrate" ./scripts/ci/migrate/
+          if [ "$(psql "$DATABASE_URL" -qXAtc "SELECT to_regclass('spanned_episode_holds') IS NOT NULL")" = t ]; then
+            "$RUNNER_TEMP/migrate" --migrate-down-to 20261229182459
+          fi
+          python3 "$RUNNER_TEMP/contention.py" after
+      - name: Check pending and empty rollback, startup and episode replacement
+        if: success() || failure()
         run: |
-          go run ./scripts/ci/migrate/ --migrate-down-to 20261229182459
-          go run ./scripts/ci/migrate/ --migrate-only
-          SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner
+          export SILO_TEST_DATABASE_URL="$DATABASE_URL"
+          go test -count=1 -v -run '^(TestSpannedEpisodeRollbackDB|TestBusyEpisodeSortStartupDB)$' ./internal/database
+          go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner
+          "$RUNNER_TEMP/migrate" --migrate-down-to 20261229182459
+          "$RUNNER_TEMP/migrate" --migrate-only
+          go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner
