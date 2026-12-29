@@ -114,7 +114,18 @@ def setup(sim):
     admin = sim.api("POST", "/api/v2/admin/collections", {"title": "November 3 movies", "collection_type": "smart",
         "library_ids": [str(movies)], "query_definition": movie_def})
     sim.data["admin"] = admin["id"]
-    listed = get("catalog?" + urlencode({"source":"library_collection", "collection_id":admin["id"], "limit":24}))
+    path = "/api/v2/catalog?" + urlencode({"source":"library_collection", "collection_id":admin["id"], "limit":24})
+
+    def first_page():
+        # The first async smart count refresh can invalidate an in-flight read.
+        response = sim.raw("GET", path, user="casey")
+        if response.status == 400 and response.json()["type"].endswith("/invalid_cursor"):
+            sim.note("Smart collection source changed during the first read. Retrying page one.")
+            return None
+        assert response.status == 200, response.status
+        return response.json()
+
+    listed = sim.wait_for(first_page, timeout=10, what="the saved smart collection to settle")
     check("Library collection", [len(listed["items"]), listed["total"]], [3,3])
     advanced = get("catalog?" + urlencode({"library_id": movies, "type": "movie", "groups": json.dumps(movie_def["groups"]), "sort":"title"}))
     check("Advanced library filter", [len(advanced["items"]), advanced["total"]], [3,3])

@@ -15,6 +15,17 @@ export default async (web) => {
               const target = focus.first();
               await target.waitFor({ state: "visible", timeout: 9000 });
               await target.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+              if (size === "phone" && focus === preview) {
+                // Make room above the count for the two date fields.
+                await target.evaluate((el) => {
+                  for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+                    if (parent.scrollTop > 0) {
+                      parent.scrollBy({ top: -240, behavior: "instant" });
+                      break;
+                    }
+                  }
+                });
+              }
               await web.settle(page, 600);
             }
             await web.shot(page, name);
