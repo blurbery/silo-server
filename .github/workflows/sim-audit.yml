@@ -148,20 +148,23 @@ jobs:
       - name: Stop Silo and collect the results
         if: always()
         run: python3 sim/harness.py finish
-      - name: Upload the results
+      - name: Encrypt the synthetic results for private review
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f out/notes.md ]; then
+            tar -czf - out/notes.md out/*.png | openssl cms -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/dates.cms" sim/transport.crt
+          fi
+      - name: Upload encrypted results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ needs.plan.outputs.scenario }}-${{ matrix.side }}
-          path: |
-            out/*.png
-            out/*.mp4
-            out/notes.md
-          retention-days: 14
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/dates.cms
+          retention-days: 1
+          if-no-files-found: error
 
   regression:
-    if: false
     name: Calendar bounds before and after
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -187,8 +190,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 3a7fce71a8360b8efddb9330b071bb8acdaa7a2d
-          fetch-depth: 2
+          ref: 48986083834b6ebe43f568935c0ce4c555fb0885
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
@@ -199,19 +202,26 @@ jobs:
       - name: Check the regression on the base revision and the fix
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = a72c5a625754daff67871791dcb36d83aac38777
+          test "$(git rev-parse HEAD^^)" = a72c5a625754daff67871791dcb36d83aac38777
           testfile=internal/catalog/rule_fields_db_test.go
           git show "HEAD:$testfile" > "$RUNNER_TEMP/cases.go"
-          git switch --detach HEAD^
+          git switch --detach HEAD^^
           jq -n --arg file "$PWD/$testfile" --arg replacement "$RUNNER_TEMP/cases.go" '{Replace: {($file): $replacement}}' > "$RUNNER_TEMP/overlay.json"
           cases='^TestRuleFieldsFilterCatalogDB$/^calendar_bounds$'
           if go test -overlay "$RUNNER_TEMP/overlay.json" -count=1 -v -run "$cases" ./internal/catalog | tee "$RUNNER_TEMP/before"; then
             echo 'Expected the baseline to fail'; exit 1
           fi
-          for group in added_on added_after watched_on watched_through latest_episode_on; do
+          for group in both_midnights before_first_midnight added_on added_after watched_on watched_through latest_episode_on; do
             grep -F -- "--- FAIL: TestRuleFieldsFilterCatalogDB/calendar_bounds/$group (" "$RUNNER_TEMP/before"
           done
           git switch --detach 3a7fce71a8360b8efddb9330b071bb8acdaa7a2d
+          if go test -overlay "$RUNNER_TEMP/overlay.json" -count=1 -v -run "$cases" ./internal/catalog | tee "$RUNNER_TEMP/first"; then
+            echo 'Expected first fix to miss repeated midnight'; exit 1
+          fi
+          for group in both_midnights after_previous_day before_first_midnight; do
+            grep -F -- "--- FAIL: TestRuleFieldsFilterCatalogDB/calendar_bounds/$group (" "$RUNNER_TEMP/first"
+          done
+          git switch --detach 48986083834b6ebe43f568935c0ce4c555fb0885
           git diff --exit-code
           go test -count=1 -v -run "$cases" ./internal/catalog | tee "$RUNNER_TEMP/after"
           grep -F -- '--- PASS: TestRuleFieldsFilterCatalogDB/calendar_bounds (' "$RUNNER_TEMP/after"
