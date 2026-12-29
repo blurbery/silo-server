@@ -47,7 +47,7 @@ def kept(name):
     found = gh(f"repos/{REPO}/actions/artifacts?per_page=50&name={urllib.parse.quote(name)}")["artifacts"]
     for a in sorted(found, key=lambda a: a["created_at"], reverse=True):
         run = a.get("workflow_run") or {}
-        if not a["expired"] and (run.get("head_branch") or "").startswith("sim/audit-") and run.get("head_repository_id") == run.get("repository_id"):
+        if not a["expired"] and (run.get("head_branch") or "").startswith(("sim/audit-", "sim/7438-server")) and run.get("head_repository_id") == run.get("repository_id"):
             return run["id"]
     return None
 

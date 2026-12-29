@@ -39,7 +39,7 @@ modules() {
     rm -r "$out/gocache-in"
     return
   fi
-  touch "$out/gocache-miss"
+
   (cd src && go mod download)
 }
 

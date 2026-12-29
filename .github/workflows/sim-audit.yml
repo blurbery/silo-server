@@ -1,12 +1,12 @@
 # Runs one scenario from sim/scenarios against two builds of the server, side
 # by side, on free GitHub-hosted runners. sim/run.json on the pushed branch
 # picks the scenario and the two refs. See sim/README.md.
-name: sim-audit
+name: Smart rule date checks
 
 on:
   push:
     branches:
-      - 'sim/audit-*'
+      - 'sim/7438-server'
     paths-ignore:
       - 'sim/README.md'
 
@@ -87,27 +87,8 @@ jobs:
           retention-days: 30
           compression-level: 0
           if-no-files-found: error
-      # Artifacts, unlike caches, can be read from other branches.
-      - name: Keep the web app for later builds
-        if: steps.build.outputs.webdist != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.build.outputs.webdist }}
-          path: ${{ runner.temp }}/webdist.tar.zst
-          retention-days: 30
-          compression-level: 0
-      - name: Keep the Go cache for later builds
-        if: steps.build.outputs.gocache != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.build.outputs.gocache }}
-          path: ${{ runner.temp }}/gocache.tar.zst
-          retention-days: 30
-          compression-level: 0
-
   simulate:
+    if: false
     name: simulate (${{ matrix.side }})
     needs: plan
     runs-on: ubuntu-24.04
@@ -173,15 +154,64 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ needs.plan.outputs.scenario }}-${{ matrix.side }}
-          path: out/
+          path: |
+            out/*.png
+            out/*.mp4
+            out/notes.md
           retention-days: 14
           if-no-files-found: warn
-      - name: Keep Jellyfin Web for later runs
-        if: steps.up.outputs.jfweb == 'installed' && matrix.jfweb_keep
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+
+  regression:
+    name: Calendar bounds before and after
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U silo"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 40
+    env:
+      SILO_TEST_DATABASE_URL: postgres://silo:silo@127.0.0.1:5432/silo?sslmode=disable
+      CGO_ENABLED: 0
+      GOFLAGS: -trimpath -tags=silo_node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          name: ${{ matrix.jfweb }}
-          path: work/jfweb.tar.zst
-          retention-days: 30
-          compression-level: 0
+          ref: 3a7fce71a8360b8efddb9330b071bb8acdaa7a2d
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Migrate the disposable database
+        run: DATABASE_URL="$SILO_TEST_DATABASE_URL" go run ./scripts/ci/migrate/ --migrate-only
+      - name: Check the regression on the base revision and the fix
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = a72c5a625754daff67871791dcb36d83aac38777
+          testfile=internal/catalog/rule_fields_db_test.go
+          git show "HEAD:$testfile" > "$RUNNER_TEMP/cases.go"
+          git switch --detach HEAD^
+          jq -n --arg file "$PWD/$testfile" --arg replacement "$RUNNER_TEMP/cases.go" '{Replace: {($file): $replacement}}' > "$RUNNER_TEMP/overlay.json"
+          cases='^TestRuleFieldsFilterCatalogDB$/^calendar_bounds$'
+          if go test -overlay "$RUNNER_TEMP/overlay.json" -count=1 -v -run "$cases" ./internal/catalog | tee "$RUNNER_TEMP/before"; then
+            echo 'Expected the baseline to fail'; exit 1
+          fi
+          for group in added_on added_after watched_on watched_through latest_episode_on; do
+            grep -F -- "--- FAIL: TestRuleFieldsFilterCatalogDB/calendar_bounds/$group (" "$RUNNER_TEMP/before"
+          done
+          git switch --detach 3a7fce71a8360b8efddb9330b071bb8acdaa7a2d
+          git diff --exit-code
+          go test -count=1 -v -run "$cases" ./internal/catalog | tee "$RUNNER_TEMP/after"
+          grep -F -- '--- PASS: TestRuleFieldsFilterCatalogDB/calendar_bounds (' "$RUNNER_TEMP/after"
