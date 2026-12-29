@@ -1,0 +1,87 @@
+name: Shared TV redials
+on:
+  push:
+    branches: ['sim/7442-server']
+permissions:
+  contents: read
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: before
+            revision: a72c5a625754daff67871791dcb36d83aac38777
+          - side: after
+            revision: d67b9bd4953c43ff02d8c30d9a86d69d4d1b1b57
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: silo_test
+        ports:
+          - '127.0.0.1:18242:5432'
+        options: >-
+          --shm-size 256m
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 40
+    env:
+      SIDE: ${{ matrix.side }}
+      REVISION: ${{ matrix.revision }}
+      SILO_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:18242/silo_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare Silo, FFmpeg and PostgreSQL
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y -qq libvips-dev ffmpeg
+          mkdir server
+          git archive "$REVISION" | tar -xf - -C server
+          cp internal/livetv/livehistory/history_db_test.go server/internal/livetv/livehistory/
+          cp sim/shared_redials_test.go server/internal/api/
+          cd server
+          make embed-stub
+          echo "Testing $SIDE at $REVISION"
+          DATABASE_URL="$SILO_TEST_DATABASE_URL" go run -trimpath ./scripts/ci/migrate/ --migrate-only
+      - name: Check regression against each revision
+        working-directory: server
+        run: |
+          set -euo pipefail
+          result=0
+          go test -trimpath -count=1 -v -run '^TestChannelRedialsCountSharedReconnectsOnceDB$' ./internal/livetv/livehistory > "$RUNNER_TEMP/history.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/history.log"
+          if [[ "$SIDE" == before ]]; then
+            test "$result" = 1
+            grep -F 'got 2 sessions, 2 stalls and 4 redials, want 2, 2 and 2' "$RUNNER_TEMP/history.log"
+          else
+            test "$result" = 0
+            grep -F -- '--- PASS: TestChannelRedialsCountSharedReconnectsOnceDB' "$RUNNER_TEMP/history.log"
+          fi
+      - name: Interrupt one upstream twice and read the live performance endpoint after each stop
+        working-directory: server
+        run: |
+          set -euo pipefail
+          result=0
+          go test -trimpath -count=1 -timeout=3m -v -run '^TestSimulateSharedRedials7442$' ./internal/api > "$RUNNER_TEMP/server.log" 2>&1 || result=$?
+          grep -E 'OBSERVED|--- (PASS|FAIL)|shared_redials_test.go:[0-9]+:|^# github|^FAIL|^panic:' "$RUNNER_TEMP/server.log" || true
+          test "$result" = 0
+          grep -F -- '--- PASS: TestSimulateSharedRedials7442' "$RUNNER_TEMP/server.log"
+          {
+            echo "### $SIDE at $REVISION"
+            echo '~~~'
+            grep -F 'OBSERVED' "$RUNNER_TEMP/server.log"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
