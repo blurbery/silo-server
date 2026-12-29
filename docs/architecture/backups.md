@@ -1492,7 +1492,8 @@ names with its kind, title, year, and IMDb, TMDB, and TVDB ids (an episode
 with its series' ids and numbers). Servers that first numbered a series in
 different orders can assign the same content id to different episodes. If
 both know an episode's id from the same provider and the ids disagree,
-the resolver accepts only a unique alternative by episode provider id. It
+the resolver accepts only a unique match by episode provider id. This
+can be the original episode if another provider still identifies it. It
 skips the season and episode number fallback in that case. Other direct
 matches stand. Every missing item is matched up front, before any
 data type reads it, by the restore provider-ID matcher (`historyimport.MatchAllForRestore`), which

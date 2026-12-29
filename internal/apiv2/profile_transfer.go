@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"mime"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 
 	"github.com/Silo-Server/silo-server/internal/access"
 	"github.com/Silo-Server/silo-server/internal/backup"
+	"github.com/Silo-Server/silo-server/internal/backup/userdata"
 )
 
 // ProfileTransferService exports and imports the signed-in profile's own
@@ -123,10 +126,12 @@ func registerProfileTransfer(reg *Registry) {
 		}
 		data, err := svc.Export(ctx, profileTransferScope(claimsFrom(ctx).UserID, scope))
 		if err != nil {
-			// The stored data prevents export. This GET has no input document
-			// for the caller to correct.
-			if _, invalid := errors.AsType[*backup.InvalidProfileExportError](err); invalid || errors.Is(err, backup.ErrProfileImportAccessFields) {
-				return nil, NewProblem(TypeConflict, "Some saved profile data would fail import. No file was created.")
+			if invalid, ok := errors.AsType[*backup.InvalidProfileExportError](err); ok {
+				return nil, profileExportConflict(ctx, invalid.DataType)
+			}
+			// Only the preferences check can find access fields on export.
+			if errors.Is(err, backup.ErrProfileImportAccessFields) {
+				return nil, profileExportConflict(ctx, userdata.Preferences)
 			}
 			return nil, profileTransferProblem(err)
 		}
@@ -186,6 +191,16 @@ func registerProfileTransfer(reg *Registry) {
 			}
 			return &ProfileImportOutput{Body: out}, nil
 		})
+}
+
+// Name the affected data without exposing the validator's private values
+// in the response or server logs.
+func profileExportConflict(ctx context.Context, dataType string) *Problem {
+	if dataType == "" {
+		dataType = "profile"
+	}
+	slog.WarnContext(ctx, "profile export failed validation", logComponentKey, "backup", "data_type", dataType)
+	return NewProblem(TypeConflict, "Saved "+strings.ReplaceAll(dataType, "_", " ")+" data would fail import. No file was created.")
 }
 
 func profileTransferProblem(err error) error {

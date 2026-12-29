@@ -70,9 +70,13 @@ var (
 	ErrProfileNotFound           = errors.New("profile not found")
 )
 
-// InvalidProfileExportError is a document that is not a valid profile
-// export.
-type InvalidProfileExportError struct{ Err error }
+// InvalidProfileExportError reports a document that cannot be imported.
+// DataType is a registered type ID, or empty for document-wide errors.
+// Err can contain private values from the document.
+type InvalidProfileExportError struct {
+	DataType string
+	Err      error
+}
 
 func (e *InvalidProfileExportError) Error() string {
 	return "not a valid profile export: " + e.Err.Error()
@@ -412,7 +416,7 @@ func (doc *ProfileExport) validate() error {
 		}
 		sum, err := dt.Validate(raw)
 		if err != nil {
-			return &InvalidProfileExportError{Err: fmt.Errorf("%s: %w", id, err)}
+			return &InvalidProfileExportError{DataType: dt.ID(), Err: fmt.Errorf("%s: %w", id, err)}
 		}
 		doc.summaries[id] = sum
 	}

@@ -619,7 +619,8 @@ favorites and watchlist, personal collections, dismissals, preferences, and
 notification preferences, leaving out titles the profile may not see now.
 It holds no account fields, password or PIN hashes, or access fields.
 If a data type fails its import checks, export returns `409 conflict`
-without an attachment.
+without an attachment. The response and server log name the affected
+data type when known and omit private values.
 
 `GET /api/v2/profile/export` checks catalog access for the acting account and
 profile before adding item metadata. For a removed movie or episode, a profile

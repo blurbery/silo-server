@@ -1914,15 +1914,15 @@ func (s *Scanner) scanFolderByRoots(
 	}
 	s.finishDepartures(ctx, folder, departureCleanup{ids: staleOutsideRoots, sweep: s.emptyTrashAfterScan, heldBefore: heldBefore})
 
-	// Transfer shared files and remove the others before deciding which
-	// titles and episodes still belong to this library. Missing files under
-	// configured roots must survive until their orphan check below.
-	deletedOutsideRoots, missingContentIDs, err := s.fileRepo.deleteOutsideRoots(ctx, folder.ID, staleOutsideRoots, roots, folder.Paths)
+	// Reconcile after the old paths stop supplying playable files. The
+	// membership triggers keep the date added on linked rows during grace.
+	retired, err := s.fileRepo.retireOutsideRoots(ctx, folder.ID, staleOutsideRoots, roots, folder.Paths, s.fileRemovalGrace)
 	if err != nil {
-		return nil, fmt.Errorf("deleting stale files outside configured roots for folder %d: %w", folder.ID, err)
+		return nil, fmt.Errorf("retiring files outside configured roots for folder %d: %w", folder.ID, err)
 	}
-	result.FilesDeleted += deletedOutsideRoots
-	deletedContentIDs = append(deletedContentIDs, missingContentIDs...)
+	result.FilesDeleted += retired.Deleted
+	result.Missing += retired.Missing
+	deletedContentIDs = append(deletedContentIDs, retired.DeletedContentIDs...)
 	removedMemberships, deletedItems, orphanedImageDirs, err := s.reconcileLibraryMemberships(ctx, folder.ID, false, protectedRoots, s.libraryRepo.WithScanInventory(inventoryAt, deletedContentIDs))
 	if err != nil {
 		return nil, fmt.Errorf("reconciling library membership for folder %d: %w", folder.ID, err)

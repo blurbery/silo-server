@@ -58,15 +58,14 @@ type Subscription struct {
 // within this subscription's monitored scope. SubModeAll and SubModeFuture cover
 // every season — they differ only in SubModeFuture's air-date cutoff (see
 // coversEpisode). SubModeLatestSeason covers the subscribe-time latest season and
-// every newer one (season_number >= TargetSeason), so a new season is picked up
-// on the next sync. A series with no available episodes at subscription
-// time has no lower bound.
+// every newer one (season_number >= TargetSeason). For an initially empty
+// series, the first sync with available episodes sets the target.
 func (s *Subscription) CoversSeason(seasonNumber int) bool {
 	switch s.Mode {
 	case SubModeAll, SubModeFuture:
 		return true
 	case SubModeLatestSeason:
-		return s.TargetSeason == nil || seasonNumber >= *s.TargetSeason
+		return s.TargetSeason != nil && seasonNumber >= *s.TargetSeason
 	case SubModeSpecificSeasons:
 		for _, n := range s.SeasonNumbers {
 			if n == seasonNumber {

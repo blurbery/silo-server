@@ -165,13 +165,22 @@ func (r *itemResolver) matchAll(ctx context.Context, q queryer) error {
 			continue
 		}
 		id := matches[i].MediaItemID
-		if previous := r.matched[source]; r.conflicts[source] && (id == source || previous != "" && previous != id) {
+		if previous := r.matched[source]; previous != "" && previous != id {
 			ambiguous[source] = true
 		}
 		r.matched[source] = id
 	}
 	for source := range ambiguous {
 		delete(r.matched, source)
+	}
+	// An ID can be corrected in place. If the only provider match is the
+	// original episode, preview and restore can both use its local ID.
+	for source := range r.conflicts {
+		if r.matched[source] == source {
+			r.present[source] = true
+			delete(r.conflicts, source)
+			delete(r.matched, source)
+		}
 	}
 	return nil
 }
