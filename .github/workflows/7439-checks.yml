@@ -1,0 +1,76 @@
+name: Episode replacement regression
+on:
+  push:
+    branches: [sim/7439-checks]
+    paths: [.github/workflows/7439-checks.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_PASSWORD: silo
+          POSTGRES_DB: silo
+        ports: ["18432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U silo" --health-interval 3s
+          --health-timeout 3s --health-retries 40
+    env:
+      DATABASE_URL: postgres://silo:silo@127.0.0.1:18432/silo?sslmode=disable
+      GOPRIVATE: github.com/Silo-Server/*
+      GOFLAGS: -trimpath
+      BASELINE: a72c5a625754daff67871791dcb36d83aac38777
+      FIX: c3c85da1dd20fc962d21355e6566263d7cedcf37
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.FIX }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare PostgreSQL and the test
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends libvips-dev
+          test "$(git rev-parse HEAD^)" = "$BASELINE"
+          testfile=internal/scanner/multi_episode_file_test.go
+          cp "$testfile" "$RUNNER_TEMP/test.go"
+          git switch --detach "$BASELINE"
+          cp "$RUNNER_TEMP/test.go" "$testfile"
+          make embed-stub
+          go run ./scripts/ci/migrate/ --migrate-only
+      - name: Verify the old server loses the dates of E2 and E3
+        run: |
+          log="$RUNNER_TEMP/baseline"
+          if SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          for layout in combined split mixed repair_after_interruption; do
+            grep -q -- "--- FAIL: TestMultiEpisodeReplacementKeepsAddedDatesDB/$layout" "$log"
+          done
+          for ep in 2 3; do
+            test "$(grep -c "E$ep: membership 2026-12-18.*want 2026-10-" "$log")" = 4
+          done
+      - name: Upgrade the same database and check the fixed server
+        if: success() || failure()
+        run: |
+          git add -- internal/scanner/multi_episode_file_test.go
+          git switch --detach "$FIX"
+          cmp "$RUNNER_TEMP/test.go" internal/scanner/multi_episode_file_test.go
+          go run ./scripts/ci/migrate/ --migrate-only
+          SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^(TestMultiEpisode.*DB|TestBulkLinkEpisodesByFileNumbersDB|TestContentIDFamily.*Postgres)$' ./internal/scanner ./migrations
+      - name: Roll back the new migration and reapply it
+        run: |
+          go run ./scripts/ci/migrate/ --migrate-down-to 20261229134829
+          go run ./scripts/ci/migrate/ --migrate-only
+          SILO_TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 -v -run '^TestMultiEpisodeReplacementKeepsAddedDatesDB$' ./internal/scanner
