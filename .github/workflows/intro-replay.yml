@@ -1,0 +1,75 @@
+name: Replay cached intro fingerprints on an upgraded server
+on:
+  push:
+    branches: ['sim/7441-playback*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_DB: silo
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:18321:5432']
+        options: --shm-size 256m --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 4s --health-retries 30
+      redis:
+        image: redis:alpine
+        ports: ['127.0.0.1:18322:6379']
+    env:
+      DATABASE_URL: postgres://silo@127.0.0.1:18321/silo?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:18322
+      PORT: '18323'
+      JF_PORT: '18324'
+      ABS_PORT: '18325'
+      BASE_URL: http://127.0.0.1:18323
+    defaults:
+      run:
+        working-directory: sim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: sim
+          persist-credentials: false
+      - name: Verify both builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for side in before after; do
+            dir="$RUNNER_TEMP/$side"
+            mkdir "$dir"
+            gh run download 52618841587 --repo "$GITHUB_REPOSITORY" -n "server-$side" -D "$dir"
+            (cd "$dir" && tar xf server.tar && sha256sum -c checksum)
+          done
+          test "$(cat "$RUNNER_TEMP/before/version")" = "a72c5a625754daff67871791dcb36d83aac38777"
+          test "$(cat "$RUNNER_TEMP/after/version")" = "7c108a9d0fb2a543649e0014f55a35b4ada12996"
+      - name: Prepare FFmpeg and Chrome
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg libvips-dev fonts-dejavu-core > /dev/null
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          google-chrome --version
+          ffmpeg -hide_banner -muxers | grep chromaprint
+          npm install --no-audit --no-fund playwright@1.57.0
+          npx playwright install ffmpeg
+      - name: Run detection and play the two episodes before and after upgrading
+        run: bash run.sh
+      - name: Seal observations for private review
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/out" ]; then
+            tar -C "$RUNNER_TEMP/out" -czf - . | openssl cms -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/replay.cms" transport.crt
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: observations
+          path: ${{ runner.temp }}/replay.cms
+          retention-days: 1
+          if-no-files-found: warn
