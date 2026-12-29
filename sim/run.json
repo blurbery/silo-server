@@ -1,5 +1,5 @@
 {
-  "scenario": "search_dates",
+  "scenario": "search-dates",
   "before": "a72c5a625754daff67871791dcb36d83aac38777",
   "after": "48986083834b6ebe43f568935c0ce4c555fb0885"
 }
