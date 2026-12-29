@@ -61,7 +61,7 @@ jobs:
               live := overlays.BuildSummary([]*models.MediaFile{{Resolution:"2160p",HDR:true,AudioTracks:tracks,CodecAudio:"ac3"}})
               if err != nil || s.Audio != want || live.Audio != want {panic(fmt.Sprintf("%s: live=%+v stored=%+v err=%v",p, live,s,err))}
               fmt.Fprintln(os.Stderr,p,"=>",s.Audio)
-              cases = append(cases, map[string]any{"audio_tracks":tracks,"codec_audio":"ac3","summary":s})
+              cases = append(cases, map[string]any{"resolution":"2160p","hdr":true,"audio_tracks":tracks,"codec_audio":"ac3","summary":s})
             }
             if err:=json.NewEncoder(os.Stdout).Encode(cases);err!=nil{panic(err)}
           }
@@ -93,10 +93,10 @@ jobs:
               const first = file.audio_tracks[1];
               expect(audioTrackLabel(first)).toBe(label);
               expect(pickBestAttributes([file])?.audioLabel).toBe(label);
-              expect(buildQualitySummary(file)).toBe("AC3");
-              expect(buildQualitySummary({...file,codec_audio:"dts",audio_tracks:[first,dub]})).toBe(label);
-              expect(buildQualitySummary({...file,codec_audio:"dts",audio_tracks:[{codec:"dts"},first]})).toBe("DTS");
-              expect(buildQualitySummary({...file,codec_audio:"ac3",audio_tracks:[first,dub]})).toBe("AC3");
+              expect(buildQualitySummary(file)).toBe("2160p · HDR · AC3");
+              expect(buildQualitySummary({...file,codec_audio:"dts",audio_tracks:[first,dub]})).toBe("2160p · HDR · " + label);
+              expect(buildQualitySummary({...file,codec_audio:"dts",audio_tracks:[{codec:"dts"},first]})).toBe("2160p · HDR · DTS");
+              expect(buildQualitySummary({...file,codec_audio:"ac3",audio_tracks:[first,dub]})).toBe("2160p · HDR · AC3");
               expect(formatOriginalAudioCodec(undefined, first)).toBe(after ? label : first.title);
             }
             const titled = {...source,title:"DTS:X 7.1"};
@@ -123,9 +123,10 @@ jobs:
           });
           it("opens the track popover and selects the matching row", () => {
             const pick = vi.fn();
-            render(<AudioTracksPopover version={v} onSelectTrack={pick} />);
+            render(<AudioTracksPopover version={v} onSelectTrack={pick} onResetSelection={vi.fn()} />);
             fireEvent.click(screen.getByRole("button"));
             const entries = within(screen.getByRole("dialog")).getAllByRole("button");
+            expect(entries).toHaveLength(3);
             expect(entries[1]).toHaveTextContent("AC3");
             expect(entries[2]).toHaveTextContent(label);
             fireEvent.click(entries[2]);
