@@ -1,0 +1,82 @@
+name: Exercise simulated Silo servers
+on:
+  push:
+    branches: ['sim/dec29-capture-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  simulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [before, after]
+        scenario: [identity]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: silo
+          POSTGRES_DB: silo
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:5432:5432']
+        options: --shm-size 256m --health-cmd "pg_isready -U silo" --health-interval 5s --health-timeout 4s --health-retries 30
+      redis:
+        image: redis:alpine
+        ports: ['127.0.0.1:6379:6379']
+    env:
+      REV: ${{ matrix.rev }}
+      CASE: ${{ matrix.scenario }}
+      DATABASE_URL: postgres://silo@127.0.0.1:5432/silo?sslmode=disable
+      BASE_URL: http://127.0.0.1:8080
+      SIM_USER: Editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: sim
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.rev == 'before' && '67adc3fe87e8070527ff6a8bf154d8d3c960934e' || '7a8a671732e3dde5a642fa6a8dd3bafc3492ff2e' }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: source/go.sum
+      - name: Prepare PostgreSQL and FFmpeg
+        working-directory: sim
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg libvips-dev > /dev/null
+          sudo mkdir -p /var/lib/silo
+          sudo chown "$(id -u):$(id -g)" /var/lib/silo
+          if [ "$CASE" = identity ]; then
+            pg=$(mktemp -d)
+            cd "$pg"
+            mkdir -p lists/partial cache
+            curl -fsSL --retry 3 -o pgdg.asc https://apt.postgresql.org/pub/repos/apt/ACCC4CF8.asc
+            echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  pgdg.asc' | sha256sum -c -
+            echo "deb [signed-by=$pg/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > pgdg.list
+            options=(-o "Dir::Etc::sourcelist=$pg/pgdg.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$pg/lists" -o "Dir::Cache=$pg/cache" -o Acquire::Retries=3)
+            apt-get "${options[@]}" update
+            apt-get "${options[@]}" download postgresql-client-18 libpq5
+            dpkg-deb -x postgresql-client-18_*.deb "$RUNNER_TEMP/pg"
+            dpkg-deb -x libpq5_*.deb "$RUNNER_TEMP/pg"
+            echo "$RUNNER_TEMP/pg/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/pg/usr/lib/x86_64-linux-gnu" >> "$GITHUB_ENV"
+          fi
+      - name: Build the server at the selected revision
+        working-directory: source
+        env:
+          GOPRIVATE: github.com/Silo-Server/*
+          GONOSUMDB: github.com/Silo-Server/*
+        run: |
+          make embed-stub
+          go build -trimpath -o "$RUNNER_TEMP/silo" ./cmd/silo/
+          git rev-parse HEAD | tee "$RUNNER_TEMP/version"
+      - name: Run the fixture against a fresh Silo instance
+        working-directory: sim
+        run: bash start.sh
