@@ -15,7 +15,7 @@ jobs:
           - phase: before
             revision: dd6aa1468a72480d643ac28ca89fc20fb3c5655e
           - phase: after
-            revision: e64ea3905dbcae033c01d5edced885f49ccf4a67
+            revision: 5fbc1cf11bb2f8fffaeebcb06e97d715829d2673
     env:
       CGO_ENABLED: "0"
       PHASE: ${{ matrix.phase }}
