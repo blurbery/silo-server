@@ -10,6 +10,7 @@ const browser=await chromium.launch({channel:"chrome",args:["--autoplay-policy=n
 try {
   for (const [size,width,height] of [["desktop",1440,900],["phone",390,844]]) {
     const viewport={width,height};
+    const exports=[];
     const context=await browser.newContext({viewport,hasTouch:size==="phone",isMobile:size==="phone",locale:"en-US",
       colorScheme:"dark",recordVideo:{dir:join(RUNNER_TEMP,"recordings",SIDE,size),size:viewport}});
     // Only export captures of the player, on pages opened after sign-in.
@@ -69,15 +70,18 @@ try {
         }
       } finally {
         await page.close();
-        if (entry.ok) {
-          execFileSync("ffmpeg",["-nostdin","-loglevel","error","-i",await recording.path(),"-c:v","libx264","-crf","19",
-            "-pix_fmt","yuv420p","-movflags","+faststart",join(OUT,label+".mp4")]);
-        }
+        if (entry.ok) exports.push({label,recording});
         console.log(label,entry.ok?"OK":"incomplete",entry.seconds,entry.visibleInside,entry.afterClick,entry.phase||"");
         writeFileSync(join(OUT,SIDE+"-playback.json"),JSON.stringify(log,null,2));
       }
     }
     await context.close();
+    for (const {label,recording} of exports) {
+      const path=join(RUNNER_TEMP,label+".webm");
+      await recording.saveAs(path);
+      execFileSync("ffmpeg",["-nostdin","-loglevel","error","-i",path,"-c:v","libx264","-crf","19",
+        "-pix_fmt","yuv420p","-movflags","+faststart",join(OUT,label+".mp4")],{stdio:"inherit"});
+    }
   }
 } finally {
   await browser.close();
