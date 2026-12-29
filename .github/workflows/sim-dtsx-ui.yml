@@ -1,0 +1,149 @@
+name: DTS audio badge simulation
+on:
+  push:
+    branches: [sim/dtsx-badges-ui]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: before
+            revision: dd6aa1468a72480d643ac28ca89fc20fb3c5655e
+          - phase: after
+            revision: e64ea3905dbcae033c01d5edced885f49ccf4a67
+    env:
+      CGO_ENABLED: "0"
+      PHASE: ${{ matrix.phase }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Compare stored and in-memory summaries on synthetic tracks
+        run: |
+          cat > dtsxfixture.go <<'GO'
+          package main
+          import (
+            "encoding/json"
+            "fmt"
+            "os"
+            "github.com/Silo-Server/silo-server/internal/models"
+            "github.com/Silo-Server/silo-server/internal/overlays"
+          )
+          func main() {
+            profiles := []string{"DTS-HD MA + DTS:X", "DTS-HD HRA + DTS:X", "DTS-HD MA + DTS:X IMAX", "DTS-HD HRA + DTS:X IMAX"}
+            want := "DTS"
+            if os.Getenv("PHASE") == "after" { want = "DTS:X" }
+            dub := models.AudioTrack{Codec:"ac3", Language:"es", Channels:6}
+            var cases []any
+            for _, p := range profiles {
+              track := models.AudioTrack{Codec:"dts", Profile:p, Title:"DCA (DTS Coherent Acoustics)", Channels:8, Language:"en", Default:true}
+              tracks := []models.AudioTrack{dub,track}
+              data,err := json.Marshal(tracks)
+              if err != nil {panic(err)}
+              s,err := overlays.BuildStoredSummary(&overlays.StoredFile{Resolution:"2160p",HDR:true,AudioTracks:data,CodecAudio:"ac3"})
+              live := overlays.BuildSummary([]*models.MediaFile{{Resolution:"2160p",HDR:true,AudioTracks:tracks,CodecAudio:"ac3"}})
+              if err != nil || s.Audio != want || live.Audio != want {panic(fmt.Sprintf("%s: live=%+v stored=%+v err=%v",p, live,s,err))}
+              fmt.Fprintln(os.Stderr,p,"=>",s.Audio)
+              cases = append(cases, map[string]any{"audio_tracks":tracks,"codec_audio":"ac3","summary":s})
+            }
+            if err:=json.NewEncoder(os.Stdout).Encode(cases);err!=nil{panic(err)}
+          }
+          GO
+          go run -trimpath -tags silo_node dtsxfixture.go > web/src/dtsx-fixtures.json
+      - name: Exercise cards, detail, player and track switching in the DOM
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          cat > src/dtsx-smoke.test.tsx <<'TSX'
+          import { expect, it, vi } from "vitest";
+          import { render, screen, fireEvent, within } from "@testing-library/react";
+          import cases from "./dtsx-fixtures.json";
+          import CardOverlays from "@/components/overlays/CardOverlays";
+          import { resolveBadge } from "@/components/overlays/overlayBadgeGeometry";
+          import { buildDefaultPrefs, getOverlayDef, getPreset } from "@/lib/overlays";
+          import { audioTrackLabel } from "@/lib/mediaFormat";
+          import { buildQualitySummary } from "@/pages/ItemDetail/components/VersionFlyout";
+          import { pickBestAttributes } from "@/pages/ItemDetail/components/versionRankingUtils";
+          import AudioTracksPopover from "@/pages/ItemDetail/components/AudioTracksPopover";
+          import { AudioTrackMenu } from "@/player/components/AudioTrackMenu";
+          import { formatOriginalAudioCodec } from "@/player/playback-info";
+          const after = process.env.PHASE === "after";
+          const label = after ? "DTS:X" : "DTS";
+          const v = cases[0];
+          const [dub, source] = v.audio_tracks;
+          it("uses the selected file and the right stream on each surface", () => {
+            for (const file of cases) {
+              const first = file.audio_tracks[1];
+              expect(audioTrackLabel(first)).toBe(label);
+              expect(pickBestAttributes([file])?.audioLabel).toBe(label);
+              expect(buildQualitySummary(file)).toBe("AC3");
+              expect(buildQualitySummary({...file,codec_audio:"dts",audio_tracks:[first,dub]})).toBe(label);
+              expect(buildQualitySummary({...file,codec_audio:"dts",audio_tracks:[{codec:"dts"},first]})).toBe("DTS");
+              expect(buildQualitySummary({...file,codec_audio:"ac3",audio_tracks:[first,dub]})).toBe("AC3");
+              expect(formatOriginalAudioCodec(undefined, first)).toBe(after ? label : first.title);
+            }
+            const titled = {...source,title:"DTS:X 7.1"};
+            expect(formatOriginalAudioCodec(undefined,titled)).toBe("DTS:X 7.1");
+            expect(formatOriginalAudioCodec(undefined,{...source,title:"Commentary"})).toBe(after?"Commentary · DTS:X":"Commentary");
+            expect(audioTrackLabel({...titled,profile:"DTS-HD MA"})).toBe("DTS");
+            expect(audioTrackLabel({...titled,codec:"ac3"})).toBe("AC3");
+            expect(audioTrackLabel({codec:"truehd",profile:"Dolby TrueHD + Dolby Atmos"})).toBe("TrueHD Atmos");
+          });
+          it("renders plain and combined badges with exact image keys", () => {
+            for (const id of ["audio","resolution_hdr_audio"]) {
+              const prefs = buildDefaultPrefs();
+              prefs.items[id].enabled = true;
+              const {container,unmount} = render(<CardOverlays data={v.summary} prefs={prefs} />);
+              console.log(id,container.textContent);
+              expect(container.textContent).toContain(label);
+              const key = id === "audio" ? label : "2160p HDR " + label;
+              const def = getOverlayDef(id);
+              const badge = resolveBadge(def, v.summary, getPreset("classic"), {valueImages:{[key]:"chosen.webp"}});
+              expect(badge?.valueImage).toBe("chosen.webp");
+              if(after) expect(resolveBadge(def,v.summary,getPreset("classic"),{valueImages:{DTS:"other.webp"}})?.valueImage).toBeNull();
+              unmount();
+            }
+          });
+          it("opens the track popover and selects the matching row", () => {
+            const pick = vi.fn();
+            render(<AudioTracksPopover version={v} onSelectTrack={pick} />);
+            fireEvent.click(screen.getByRole("button"));
+            const entries = within(screen.getByRole("dialog")).getAllByRole("button");
+            expect(entries[1]).toHaveTextContent("AC3");
+            expect(entries[2]).toHaveTextContent(label);
+            fireEvent.click(entries[2]);
+            expect(pick).toHaveBeenCalledWith(1);
+          });
+          it("keeps commentary and stale titles, avoids duplicate format labels and keeps the selected index", () => {
+            const pick = vi.fn();
+            const tracks = [dub,{...source,title:"DTS:X 7.1"},{...source,title:"Commentary"},{...source,profile:"DTS-HD MA",title:"DTS:X 7.1"}];
+            render(<AudioTrackMenu tracks={tracks} activeIndex={1} onSelect={pick} open currentPosition={42} />);
+            const rows = screen.getAllByRole("menuitemradio");
+            console.log(rows.map(r=>r.textContent));
+            expect(rows[1]).toHaveAttribute("aria-checked","true");
+            expect(rows[1].textContent.match(/DTS:X/g)).toHaveLength(1);
+            expect(rows[2]).toHaveTextContent("Commentary");
+            expect(rows[2]).toHaveTextContent(label);
+            expect(rows[3]).toHaveTextContent("DTS:X 7.1");
+            fireEvent.click(rows[0]);
+            expect(pick).toHaveBeenCalledWith(0,42);
+          });
+          TSX
+          pnpm exec vitest run src/dtsx-smoke.test.tsx --reporter=verbose
