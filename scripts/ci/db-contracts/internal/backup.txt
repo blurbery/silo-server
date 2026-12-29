@@ -4,6 +4,9 @@
 # server's off, and a restore with no live server turns it off.
 ./internal/backup TestBackupRestoreRoundTripDB
 
+# A reused episode ID must not receive another episode's progress on restore.
+./internal/backup TestEpisodeRefsUseProviderNumbersDB
+
 # Live TV in a restore: tuner devices move between sources, removal counts start
 # again, a restored guide is read again soon, and a selective restore leaves the
 # access mode as this server has it.
