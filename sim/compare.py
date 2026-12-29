@@ -98,6 +98,9 @@ def run():
         cards = sim.api("GET", query)["items"]
         titles = [c["title"] if kind=="series" else f"{c.get('series_title', c['title'])} E{c.get('episode_number')}" for c in cards]
         sim.note(f"{query} order: {titles}")
+        sim.note(f"{kind} added_at in that order: {[c.get('added_at') for c in cards]}")
+        if sim.side == "after" and not titles[0].startswith(control):
+            raise RuntimeError("The most recent title is out of order")
     sim.save()
     subprocess.run(["node", "sim/capture.mjs"], check=True)
     expected = [] if sim.side == "after" else [f"{show} E{n}" for show in layouts for n in (2,3)]

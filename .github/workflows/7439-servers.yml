@@ -15,7 +15,7 @@ jobs:
           - side: before
             sha: a72c5a625754daff67871791dcb36d83aac38777
           - side: after
-            sha: c3c85da1dd20fc962d21355e6566263d7cedcf37
+            sha: 9480c2def0ffff21c18c55fb49c820a2f942c9b1
     services:
       postgres:
         image: pgvector/pgvector:pg18
