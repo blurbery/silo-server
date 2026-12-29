@@ -11,6 +11,7 @@ layouts = {"Blue Orchard": ["01-E03"], "Copper Shore": ["01", "02", "03"], "Gold
 control = "Silver Kite"
 sim = Sim()
 root = Path(sim.media) / "shows"
+gap = os.environ["SCHEDULE"] == "gap"
 
 
 def episode(show, number, release):
@@ -42,7 +43,7 @@ def rows():
 
 def run():
     old = []
-    sim.note(f"{sim.side} build {sim.sha}")
+    sim.note(f"{sim.side} build {sim.sha}, separate removal scan: {gap}")
     for i, show in enumerate([*layouts, control]):
         base = root / f"{show} (2020)"
         art(str(base), show, 800 + i)
@@ -79,15 +80,23 @@ def run():
     sim.note(f"Original dates (show, episode, added, latest): {initial}")
     for path in old:
         path.rename(Path(sim.work) / path.name)
-    scan()
-    sim.note(f"While absent: {rows()}")
-    if len(rows()) != 4:
-        raise RuntimeError("old memberships were not removed")
+    if gap:
+        scan()
+        sim.note(f"While absent: {rows()}")
+        if len(rows()) != 4:
+            raise RuntimeError("old memberships were not removed")
     for show, files in layouts.items():
         for number in files:
             episode(show, number, "Upgrade")
     scan()
+    # Check that Silo actually created new rows instead of reusing the original ones.
+    sim.wait_for(lambda: count("media_files WHERE file_path LIKE '%Upgrade.mkv' AND episode_id IS NOT NULL AND missing_since IS NULL") == 6,
+                 90, "six linked replacements")
+    if count("media_files WHERE file_path LIKE '%Original.mkv' AND missing_since IS NOT NULL") != 3:
+        raise RuntimeError("expected three missing original files")
     sim.wait_for(lambda: count("episode_libraries") == 13, 90, "replacement memberships")
+    first_scan = rows()
+    sim.note(f"After one scan (three missing originals and six linked new files): {first_scan}")
     scan()
     final = rows()
     sim.note(f"After replacement and another scan: {final}")
@@ -103,8 +112,9 @@ def run():
             raise RuntimeError("The most recent title is out of order")
     sim.save()
     subprocess.run(["node", "sim/capture.mjs"], check=True)
-    expected = [] if sim.side == "after" else [f"{show} E{n}" for show in layouts for n in (2,3)]
-    if changes != expected or (sim.side == "after" and final != initial):
+    if gap and sim.side == "before" and changes != [f"{show} E{n}" for show in layouts for n in (2,3)]:
+        raise RuntimeError("Did not reproduce the known resets")
+    if sim.side == "after" and (first_scan != initial or final != initial):
         raise RuntimeError("Unexpected change in episode or series dates")
 
 

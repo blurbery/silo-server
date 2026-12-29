@@ -1,7 +1,7 @@
-name: Multi-episode replacement on disposable Silo servers
+name: Multi-episode replacement within one scan and across two scans
 on:
   push:
-    branches: [sim/7439-servers]
+    branches: [sim/7439-one-pass]
 permissions:
   contents: read
 jobs:
@@ -78,15 +78,26 @@ jobs:
           (cd src && go build ./internal/... ./migrations/... ./contracts/...)
           wait "$web" || { tail -40 "$RUNNER_TEMP/web.log"; exit 1; }
           (cd src && go build -o "$SIM_WORK/silo" ./cmd/silo/)
-      - name: Replace the files, rescan and capture both web sizes
-        run: /usr/bin/python3 sim/compare.py
-      - name: Keep only synthetic results
-        if: always()
+      - name: Compare both schedules in fresh libraries and databases
+        shell: bash
+        run: |
+          for schedule in single gap; do
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE dates_$schedule"
+            mkdir -p "$SIM_WORK/$schedule" "$SIM_MEDIA/$schedule" "$SIM_OUT/$schedule"
+            ln -s "$SIM_WORK/silo" "$SIM_WORK/$schedule/silo"
+            SCHEDULE="$schedule" SIM_WORK="$SIM_WORK/$schedule" SIM_MEDIA="$SIM_MEDIA/$schedule" \
+              SIM_OUT="$SIM_OUT/$schedule" DATABASE_URL="${DATABASE_URL%/*}/dates_${schedule}?sslmode=disable" \
+              /usr/bin/python3 sim/compare.py
+          done
+      - name: Encrypt only the synthetic captures and notes for transfer
+        shell: bash
+        run: |
+          cd "$SIM_OUT"
+          tar -czf - */notes.md */catalog-*.png | openssl cms -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/dates.cms" "$GITHUB_WORKSPACE/sim/transport.crt"
+      - name: Transfer the encrypted results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: dates-${{ matrix.side }}
-          path: |
-            out/notes.md
-            out/catalog-*.png
-          retention-days: 7
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/dates.cms
+          retention-days: 1
+          if-no-files-found: error
