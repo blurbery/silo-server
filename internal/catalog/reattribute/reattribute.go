@@ -321,17 +321,11 @@ func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (
 	}
 	report.Downloads += int(tag.RowsAffected())
 
-	// Managed offline downloads (downloads-v2): soft content_id + episode_id.
-	// PK is the download id, so plain remaps — both columns swept because
-	// episode pairs land in episode_id while item pairs land in content_id.
-	tag, err = tx.Exec(ctx, `
-		UPDATE downloads t SET content_id = p.to_id, updated_at = NOW()
-		FROM `+pairsCTE+` WHERE t.content_id = p.from_id
-	`, fromIDs, toIDs)
+	downloads, err := MoveDownloadTitles(ctx, tx, fromIDs, toIDs)
 	if err != nil {
-		return fmt.Errorf("reattribute: downloads content pairs: %w", err)
+		return err
 	}
-	report.Downloads += int(tag.RowsAffected())
+	report.Downloads += downloads
 	if _, err := tx.Exec(ctx, `
 		UPDATE downloads t SET episode_id = p.to_id, updated_at = NOW()
 		FROM `+pairsCTE+` WHERE t.episode_id = p.from_id
@@ -380,6 +374,30 @@ func movePairs(ctx context.Context, tx pgx.Tx, pairs []IDPair, report *Report) (
 		return err
 	}
 	return moveDroppedSyncPairs(ctx, tx, fromIDs, toIDs)
+}
+
+// MoveDownloadTitles keeps the destination entry when a profile downloaded
+// both titles to the same device. Deleting the redundant row queues the usual
+// removal event. Ephemeral downloads have no device and never collide.
+func MoveDownloadTitles(ctx context.Context, tx pgx.Tx, fromIDs, toIDs []string) (int, error) {
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM downloads src
+		USING `+pairsCTE+`, downloads dest
+		WHERE src.content_id = p.from_id AND dest.content_id = p.to_id
+		  AND src.device_id IS NOT NULL AND dest.device_id = src.device_id
+		  AND dest.user_id = src.user_id AND dest.profile_id = src.profile_id
+		  AND COALESCE(dest.episode_id, '') = COALESCE(src.episode_id, '')
+	`, fromIDs, toIDs); err != nil {
+		return 0, fmt.Errorf("reattribute: deduplicate managed downloads: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE downloads t SET content_id = p.to_id, updated_at = NOW()
+		FROM `+pairsCTE+` WHERE t.content_id = p.from_id
+	`, fromIDs, toIDs)
+	if err != nil {
+		return 0, fmt.Errorf("reattribute: downloads content pairs: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // moveDroppedSeriesPairs moves profile drops to the destination series. When

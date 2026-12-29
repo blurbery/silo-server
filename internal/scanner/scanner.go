@@ -1900,12 +1900,6 @@ func (s *Scanner) scanFolderByRoots(
 	if err := s.checkFullScanInventory(ctx, inventory); err != nil {
 		return result, err
 	}
-	removedMemberships, deletedItems, orphanedImageDirs, err := s.reconcileLibraryMemberships(ctx, folder.ID, false, protectedRoots, s.libraryRepo.WithScanInventory(inventoryAt, deletedContentIDs))
-	if err != nil {
-		return nil, fmt.Errorf("reconciling library membership for folder %d: %w", folder.ID, err)
-	}
-	result.MembershipsRemoved = removedMemberships
-	result.ItemsDeleted = deletedItems
 	// Files outside every configured root belong to a path removed from the
 	// library, but only while the library's paths are the ones this scan loaded.
 	staleOutsideRoots, err := s.fileRepo.listIDsOutsideRoots(ctx, folder.ID, roots, folder.Paths)
@@ -1919,6 +1913,22 @@ func (s *Scanner) scanFolderByRoots(
 		heldBefore = time.Time{}
 	}
 	s.finishDepartures(ctx, folder, departureCleanup{ids: staleOutsideRoots, sweep: s.emptyTrashAfterScan, heldBefore: heldBefore})
+
+	// Transfer shared files and remove the others before deciding which
+	// titles and episodes still belong to this library. Missing files under
+	// configured roots must survive until their orphan check below.
+	deletedOutsideRoots, missingContentIDs, err := s.fileRepo.deleteOutsideRoots(ctx, folder.ID, staleOutsideRoots, roots, folder.Paths)
+	if err != nil {
+		return nil, fmt.Errorf("deleting stale files outside configured roots for folder %d: %w", folder.ID, err)
+	}
+	result.FilesDeleted += deletedOutsideRoots
+	deletedContentIDs = append(deletedContentIDs, missingContentIDs...)
+	removedMemberships, deletedItems, orphanedImageDirs, err := s.reconcileLibraryMemberships(ctx, folder.ID, false, protectedRoots, s.libraryRepo.WithScanInventory(inventoryAt, deletedContentIDs))
+	if err != nil {
+		return nil, fmt.Errorf("reconciling library membership for folder %d: %w", folder.ID, err)
+	}
+	result.MembershipsRemoved = removedMemberships
+	result.ItemsDeleted = deletedItems
 	if s.emptyTrashAfterScan {
 		trashed, err := s.fileRepo.deleteMissingByFolder(ctx, folder.ID, s.fileRemovalGrace, protectedRoots, inventoryAt)
 		if err != nil {
@@ -1929,12 +1939,6 @@ func (s *Scanner) scanFolderByRoots(
 		}
 		result.FilesDeleted += trashed
 	}
-
-	deletedOutsideRoots, err := s.fileRepo.deleteOutsideRoots(ctx, folder.ID, staleOutsideRoots, roots, folder.Paths)
-	if err != nil {
-		return nil, fmt.Errorf("deleting stale files outside configured roots for folder %d: %w", folder.ID, err)
-	}
-	result.FilesDeleted += deletedOutsideRoots
 
 	// Configured roots include offline and protected paths. Only snapshots
 	// outside that full set belong to paths removed from the library. Each sweep

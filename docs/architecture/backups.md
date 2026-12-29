@@ -256,15 +256,16 @@ Blob keys come from the snapshot's references, never from listing the store:
 | Branding assets (`branding.*_ref` settings, `branding.AssetObjectKey`) | assets |
 | Card overlay images (`overlay_images.ref` under `overlays.ImageKeyPrefix`) | assets |
 | Uploaded profile avatars (`user_profiles.avatar` starting `upload:`) | operational |
-| Uploaded subtitles (`downloaded_subtitles.s3_key` with provider `upload`), always: they cannot be fetched again | assets |
-| Downloaded subtitles (`downloaded_subtitles.s3_key` from a provider), unless `backup.include_subtitles` is off | assets |
+| Uploaded and generated subtitles (`downloaded_subtitles.s3_key` with provider `upload`, `transcribed` or `translated`), always | assets |
+| Tracks from subtitle sites, unless `backup.include_subtitles` is off | assets |
 
 A backup taken with `backup.include_subtitles` off still dumps every
-`downloaded_subtitles` row. A full restore deletes the provider rows whose
-object is not in the storage the restored server uses (in separate mode,
-all of them), so players do not list tracks with no content; Silo downloads
-them again when they are chosen. Storing a subtitle whose row exists but
-whose object is gone writes the object back under the row.
+`downloaded_subtitles` row. Before writing the files, a full restore checks
+the subtitle keys in `blobs.tar` and, in swap mode, in the live store.
+It removes non-upload tracks missing from both so players can only select
+tracks with files. Older backups could omit generated tracks along with
+downloads. Restoring those tracks requires a new transcription or translation
+job if the files are gone.
 
 For an artwork original (`.../original[.<revision>].<ext>`) the copy also
 takes the stored variants of the same revision in its directory. Only the
@@ -1488,8 +1489,12 @@ nothing else can hold the locks of an id its transaction has not committed.
 
 **Items** are named by content id; each document lists every item its data
 names with its kind, title, year, and IMDb, TMDB, and TVDB ids (an episode
-with its series' ids and numbers). A content id this catalog holds is the same
-item. Every other one the document lists is matched up front, before any
+with its series' ids and numbers). Servers that first numbered a series in
+different orders can assign the same content id to different episodes. If
+both know an episode's id from the same provider and the ids disagree,
+the resolver accepts only a unique alternative by episode provider id. It
+skips the season and episode number fallback in that case. Other direct
+matches stand. Every missing item is matched up front, before any
 data type reads it, by the restore provider-ID matcher (`historyimport.MatchAllForRestore`), which
 follows the history import matching rules and still matches retained items
 without library membership. Its provider-id lookups are collected for all
@@ -1613,7 +1618,9 @@ entries that would change are resolved through the profile's visibility
 (`userdata.SettleChanged`), so a comparison that finds nothing to change
 asks the catalog about nothing. Items resolve by content id and visibility
 only, without the provider-id fallback an import has, so on another server
-an item only that fallback finds counts as not here. A setting here is
+an item only that fallback finds counts as not here. When a conflicting
+episode id maps to another episode, the profile stays selectable even if
+the episode at the original id already has newer progress. A setting here is
 compared as the settings contract normalizes it, as the backup's value is
 (a stored `"eng"` and a normalized `"en"` are the same value, and the import
 does not rewrite it either), and a page layout here is compared without the
@@ -1701,13 +1708,15 @@ taken before either opens a transaction. An import's slot is taken before
 its body is read (an operation middleware on `importProfile`), so a busy
 server buffers nothing; the import parses the document once into its
 top-level members, once strictly, and runs each data type's checks once.
+Export runs the same data checks before returning a file so a profile can
+import what it downloads.
 
 Every imported document, and every account document of a restore set,
 passes one bounds check after it decodes (`userdata.CheckBounds`): a
 string is at most 1 KiB, a map 64 entries, a list `userdata.MaxEntries`,
 and raw JSON 64 KiB and valid, unless a field's `bound` tag sets its
-editor's limit (a collection's description 8 KiB, source URL 2 KiB, and
-rules 1 MiB; a subtitle path 4 KiB; a section override's configuration
+editor's limit (a collection's name, description and rules each 1 MiB,
+source URL 2 KiB, a subtitle path 4 KiB, a section override's configuration
 64 KiB). Track signatures are decoded into their types and stored as the
 playback writer encodes them. A new field in an importer's document or an
 account document needs a bound too. A carried

@@ -2,10 +2,23 @@ package downloads
 
 import (
 	"context"
+	"testing"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
+
+func TestLatestSeasonMonitorBeforeFirstEpisode(t *testing.T) {
+	sub := Subscription{Mode: SubModeLatestSeason}
+	if !sub.coversEpisode(&models.Episode{SeasonNumber: 1}) {
+		t.Fatal("a monitor created before any files arrived skipped the first episode")
+	}
+	anchor := 2
+	sub.TargetSeason = &anchor
+	if sub.CoversSeason(1) || !sub.CoversSeason(2) || !sub.CoversSeason(3) {
+		t.Fatal("an existing season anchor must still exclude earlier seasons")
+	}
+}
 
 type syncEpisodePager struct {
 	EpisodeResolver

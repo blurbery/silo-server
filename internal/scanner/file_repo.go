@@ -3416,20 +3416,20 @@ func (r *FileRepository) listIDsOutsideRoots(ctx context.Context, folderID int, 
 // It repeats the listing's conditions, because by now an edit may
 // have added the path that holds a row, or a scan may have moved the row to a
 // file inside roots.
-func (r *FileRepository) deleteOutsideRoots(ctx context.Context, folderID int, ids []int, roots, loadedPaths []string) (int, error) {
+func (r *FileRepository) deleteOutsideRoots(ctx context.Context, folderID int, ids []int, roots, loadedPaths []string) (int, []string, error) {
 	if len(ids) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	filter, args, err := outsideRootsFilter(roots, loadedPaths)
 	if err != nil {
-		return 0, fmt.Errorf("deleting files outside roots: %w", err)
+		return 0, nil, fmt.Errorf("deleting files outside roots: %w", err)
 	}
 	filter += ` AND NOT (identity_json ? 'pending_departure')`
-	deleted, err := catalog.RemoveLibraryFiles(ctx, r.pool, folderID, ids, filter, args...)
+	deleted, missing, err := catalog.RemoveLibraryFiles(ctx, r.pool, folderID, ids, filter, args...)
 	if err != nil {
-		return 0, fmt.Errorf("deleting files outside roots: %w", err)
+		return 0, nil, fmt.Errorf("deleting files outside roots: %w", err)
 	}
-	return deleted, nil
+	return deleted, missing, nil
 }
 
 // GetByFolderAndPathPrefix returns all files for a folder that live under a

@@ -123,6 +123,11 @@ func registerProfileTransfer(reg *Registry) {
 		}
 		data, err := svc.Export(ctx, profileTransferScope(claimsFrom(ctx).UserID, scope))
 		if err != nil {
+			// The stored data prevents export. This GET has no input document
+			// for the caller to correct.
+			if _, invalid := errors.AsType[*backup.InvalidProfileExportError](err); invalid || errors.Is(err, backup.ErrProfileImportAccessFields) {
+				return nil, NewProblem(TypeConflict, "Some saved profile data would fail import. No file was created.")
+			}
 			return nil, profileTransferProblem(err)
 		}
 		return &ProfileExportOutput{Body: ProfileExportDocument(data), ContentDisposition: mime.FormatMediaType("attachment", map[string]string{dispositionFilenameParam: "silo-profile.json"})}, nil
