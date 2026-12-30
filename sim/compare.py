@@ -72,6 +72,27 @@ def capture(side):
     subprocess.run(["node", "sim/capture.mjs"], env={**os.environ, "SIM_SIDE": side}, check=True)
 
 
+def check_tagged_series():
+    collection = Path(sim.media) / "tagged"
+    kids = collection / "Kids"
+    shorts = kids / "Shorts"
+    movie(kids / "Other Show S01E01.mkv")
+    movie(shorts / "Season 21" / "Shorts (2020) - 01 - Pilot.mkv")
+    movie(shorts / "Season 21" / "Shorts [tvdb-12345] - 02 - Return.mkv")
+    write(str(kids / "tvshow.nfo"), nfo("tvshow", "Other Show", 2020, 804))
+    write(str(shorts / "tvshow.nfo"), nfo("tvshow", "Shorts", 2020, 805, '<uniqueid type="tvdb">12345</uniqueid>'))
+    sim.create_library("Tagged", "series", str(collection))
+    sim.wait_for(lambda: sim.psql("SELECT count(*) FROM media_files WHERE file_path LIKE '%/tagged/%'")[0][0] == "3", 120, "tagged library files")
+    sim.wait_scans()
+    for scope in (None, str(shorts)):
+        state, _ = sim.scan("Tagged", path=scope, timeout=180)
+        assert state == "completed", state
+        rows = sim.psql("""SELECT season_number, episode_number, extra_id IS NULL, episode_id IS NOT NULL
+                             FROM media_files WHERE file_path LIKE '%/Kids/Shorts/Season 21/%' ORDER BY episode_number""")
+        sim.note(f"Tagged series, {'subtree' if scope else 'full'} scan: season, episode, no extra, linked episode = {rows}")
+        assert rows == [["21", "1", "t", "t"], ["21", "2", "t", "t"]], rows
+
+
 def run():
     library()
     seed.up(sim)
@@ -94,6 +115,7 @@ def run():
     assert before[1] == 0 and before[2][:3] == ["72", "0", "72"], before
     assert after == ([parent, control], 72, ["72", "72", "0", "72"], "11"), after
     assert repeat == after, repeat
+    check_tagged_series()
 
 
 try:

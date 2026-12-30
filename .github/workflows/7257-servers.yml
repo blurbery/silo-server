@@ -31,7 +31,7 @@ jobs:
       GOFLAGS: -trimpath
       SIM_SIDE: before
       SIM_SHA: dd6aa1468a72480d643ac28ca89fc20fb3c5655e
-      FIXED_SHA: c2eda50a9430aa10344cfae0247f1cb50edc7982
+      FIXED_SHA: fea9306c3331ec8ead81bb6586595a5adb686638
       SIM_WORK: ${{ github.workspace }}/work
       SIM_OUT: ${{ github.workspace }}/out
       SIM_MEDIA: /mnt/media
@@ -42,8 +42,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c2eda50a9430aa10344cfae0247f1cb50edc7982
-          fetch-depth: 6
+          ref: fea9306c3331ec8ead81bb6586595a5adb686638
+          fetch-depth: 8
           path: src
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
