@@ -416,12 +416,6 @@ func queuedMatchIdentityAlternates(file *models.MediaFile, skeleton *skeletonRes
 		add(parsed.Title, parsed.Year, "current_path")
 	}
 	if itemType == matchContentTypeSeries {
-		if title, year, ok := naming.ParseShowFolderReleaseYear(file.FilePath, libraryRoots...); ok {
-			add(title, year, "show_folder")
-			// The year may be when these seasons aired, not when the show began
-			// (WWE Raw 2012/WWE.Raw.S20).
-			add(title, 0, "show_folder")
-		}
 		if title, year, ok := naming.ParseSeriesReleaseYear(file.FilePath, libraryRoots...); ok {
 			add(title, year, seriesReleaseYearHintSource)
 		}

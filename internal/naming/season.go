@@ -29,7 +29,6 @@ var (
 	reversedSeasonDirectoryRe  = regexp.MustCompile(`(?i)^(\d{1,4})(st|nd|rd|th)?[ ._-]+(` + seasonDirectoryLabels + `)(?:$|[ ._\-\[\]])`)
 	wordSeasonDirectoryLabelRe = regexp.MustCompile(`(?i)^(?:` + wordSeasonDirectoryLabels + `)$`)
 	seasonYearPrefixRe         = regexp.MustCompile(`^(?:19|20)\d{2}(?:$|[^0-9])`)
-	seasonRangeRe              = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\]])(?:s|(?:season|staffel)[ ._]?)\d{1,2}(?:[ ._]*-[ ._]*(?:s|(?:season|staffel)[ ._]?)?|[ ._]+s)\d{1,2}(?:$|[ ._\-\[\]])`)
 	bareSeasonDirectoryRe      = regexp.MustCompile(`(?i)^(?:` + bareSeasonDirectoryLabels + `)$`)
 )
 
@@ -143,7 +142,7 @@ func seasonDirectoryNumberUnder(segment, parent string, allowNumeric, topLevel, 
 		return 0, false
 	}
 	parent = filepath.Base(strings.ReplaceAll(parent, `\`, "/"))
-	parentName, parentYear := parseTitleYearCandidate(parent)
+	parentName, _ := parseTitleYearCandidate(parent)
 	parentTitle := normalizeInferComparable(parentName)
 	// A provider-tagged parent names one show, so its season folders may
 	// carry another title for it (an original-title show folder holding
@@ -161,11 +160,9 @@ func seasonDirectoryNumberUnder(segment, parent string, allowNumeric, topLevel, 
 		label := segment[match[2]:match[3]]
 		number, _ := strconv.Atoi(segment[match[4]:match[5]])
 		prefix := normalizeInferComparable(segment[:match[0]])
-		if prefix != "" && prefix != parentTitle &&
-			!(parentMayBeShow && titlesDifferByReleaseYear(prefix, parentTitle, parentYear) && ParseFolderIDs(segment) == nil) {
+		if prefix != "" && (parentTitle == "" || prefix != parentTitle) {
 			if parentTagged && !hasFallback && strings.EqualFold(label, "s") && match[3] == match[4] &&
-				(onlyReleaseDetailsFollow(segment[match[5]:]) || namesSeasonPack(segment, match[4], match[5])) &&
-				!matchTechnicalSuffix(segment[:match[0]]) {
+				onlyReleaseDetailsFollow(segment[match[5]:]) && !matchTechnicalSuffix(segment[:match[0]]) {
 				fallback, hasFallback = number, true
 			}
 			continue
@@ -176,35 +173,6 @@ func seasonDirectoryNumberUnder(segment, parent string, allowNumeric, topLevel, 
 		return number, true
 	}
 	return fallback, hasFallback
-}
-
-// titlesDifferByReleaseYear reports whether prefix, the title before a season
-// label, is the show folder's title apart from the show's release year. The
-// season folder may repeat a bracketed year without brackets (Castle (2009)/
-// Castle.2009.S01) or leave out a bare one (Undercover 2011/Undercover.S01). A
-// year only on the season folder doesn't count: it may be a remake of the show
-// the folder is named after. Both titles are normalized for comparison.
-func titlesDifferByReleaseYear(prefix, showTitle string, showYear int) bool {
-	if showTitle == "" {
-		return false
-	}
-	if showYear != 0 {
-		return prefix == showTitle+" "+strconv.Itoa(showYear)
-	}
-	title, _, ok := splitBareReleaseYear(showTitle)
-	return ok && prefix == title
-}
-
-// namesSeasonPack reports whether segment, whose season number is
-// segment[start:end], is named like a season release
-// (Haus.des.Geldes.S01.German.1080p.WEB-GRP). Any word may follow the season
-// there: releases name languages, COMPLETE and PROPER before the format. A name
-// with spaces also needs a format. A second season token means this one belongs
-// to the title, unless the two form a range.
-func namesSeasonPack(segment string, start, end int) bool {
-	rest := segment[end:]
-	return end-start >= 2 && (!seasonDirectoryTokenRe.MatchString(rest) || seasonRangeRe.MatchString(segment)) &&
-		(!strings.Contains(segment, " ") || matchTechnicalSuffix(rest))
 }
 
 // mayHaveSeasonLabel is a necessary condition for seasonDirectoryTokenRe on
