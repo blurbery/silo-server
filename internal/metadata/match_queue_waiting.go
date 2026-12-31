@@ -14,7 +14,6 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/pathscope"
-	"github.com/Silo-Server/silo-server/internal/scanner"
 )
 
 // A title that was searched without a match waits in its queue: an hour, then a
@@ -90,7 +89,7 @@ func (q matchQueue) waiting(ctx context.Context, folderID int, scope, pathPrefix
 		       COALESCE(mf.group_key_version, 0), COALESCE(mf.content_group_key, ''),
 		       COALESCE(l.content_group_count, 0), COALESCE(l.primary_group_key_version, 0), COALESCE(l.primary_content_group_key, ''),
 		       CASE WHEN row_number() OVER (PARTITION BY q.`+q.key+`, l.observed_root_path ORDER BY mf.file_path) = 1
-		            THEN `+scanner.SplitByYearOnlySQL+` ELSE false END
+		            THEN false ELSE false END
 		FROM `+q.table+` q
 		JOIN media_files mf ON `+q.filesSQL+` AND mf.missing_since IS NULL
 		LEFT JOIN observed_media_locations l ON l.media_folder_id = mf.media_folder_id AND l.observed_root_path = mf.observed_root_path
