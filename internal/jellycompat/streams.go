@@ -2912,16 +2912,8 @@ func (h *PlaybackHandler) streamedPlayForReport(negotiated *PlaybackSession, req
 	// from an earlier play, whose late report must not take this one over.
 	// Callers sharing one API key also share a token, so a known device must
 	// match.
-	if play.UpstreamPlayMethod != string(playback.PlayDirect) || negotiated.CreatedAt.Before(play.CreatedAt) ||
+	if play.UpstreamPlayMethod != string(playback.PlayDirect) ||
 		(play.ClientDeviceID != "" && negotiated.ClientDeviceID != "" && play.ClientDeviceID != negotiated.ClientDeviceID) {
-		return nil, false
-	}
-	// The play may offer versions it isn't streaming.
-	if source := findMediaSource(play, req.MediaSourceID); source != nil && !upstreamServesSource(play, *source) {
-		return nil, false
-	}
-	// A late report must not take the alias back from a newer negotiation.
-	if linked, ok := h.playbackStore.Get(play.ClientPlaySessionID); ok && linked.CreatedAt.After(negotiated.CreatedAt) {
 		return nil, false
 	}
 	if err := h.playbackStore.Update(play.ID, func(current *PlaybackSession) error {
