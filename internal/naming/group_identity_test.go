@@ -49,6 +49,18 @@ func TestInferGroupIdentity_ProviderIDsResolveTitleConflicts(t *testing.T) {
 			libraryType: "movies",
 			root:        RootAssignment{RootPath: "/movies/On Fire (2024)", InferredType: "movie"},
 			wantState:   "resolved", wantImdb: "tt28078628"},
+		// Scene files start with their group's tag. The folder's title and year
+		// show where the file's title begins.
+		{name: "release group tag before the folder's title",
+			path:        "/movies/Air.2023.German.DL.1080p.BluRay.x264-CLASSiCALHD/classicalhd-air.2023.1080p.mkv",
+			libraryType: "movies",
+			root:        RootAssignment{RootPath: "/movies/Air.2023.German.DL.1080p.BluRay.x264-CLASSiCALHD", InferredType: "movie"},
+			wantState:   "resolved", wantTitle: "Air"},
+		{name: "another movie of the folder's year stays ambiguous",
+			path:        "/movies/Logan (2017)/Logan.Lucky.2017.2160p.BluRay-GRP.mkv",
+			libraryType: "movies",
+			root:        RootAssignment{RootPath: "/movies/Logan (2017)", InferredType: "movie"},
+			wantState:   "ambiguous", wantTitle: "Logan"},
 		{name: "structured IDs resolve a series title conflict",
 			path:        "/tv/Border Control - Sweden (2023) {tvdb-442777}/Season 01/Gränsbevakarna Sverige S01E01.mkv",
 			libraryType: "series",

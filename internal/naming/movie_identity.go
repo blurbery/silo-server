@@ -168,12 +168,27 @@ func parseCleanMovieStem(surface, bracketMetadata, folderTitle string, folderYea
 	}
 
 	year, _ := parseInferYearToken(tokens[bestIdx])
+	if folderYear == year {
+		bestTitle = trimReleaseGroupPrefix(bestTitle, folderTitle)
+	}
 	return inferMovieStem{
 		Title:      bestTitle,
 		Year:       year,
 		Remainder:  bestRemainder,
 		Confidence: confidence,
 	}
+}
+
+// trimReleaseGroupPrefix drops the group tag that scene file names start with
+// (classicalhd-air.2023.1080p) when the rest is the folder's title. Without that
+// proof the word before the dash can belong to the title (Spider-Man).
+func trimReleaseGroupPrefix(title, folderTitle string) string {
+	prefix, rest, found := strings.Cut(title, "-")
+	if !found || prefix == "" || strings.Contains(prefix, " ") ||
+		normalizeInferComparable(rest) != normalizeInferComparable(folderTitle) {
+		return title
+	}
+	return rest
 }
 
 func movieRemainder(suffix, metadata string) string {
