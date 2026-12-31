@@ -621,8 +621,6 @@ def setup(sim):
         sim.create_user(user)
         return Case(sim, key, user)
 
-    # ONLY=1f: this push repeats one case, whose binding is random. Drop this line for all of them.
-    CASES[:] = [pair for pair in CASES if pair[0].startswith("1f")]
     began = time.monotonic()
     cases = {key: make(key) for key, _ in CASES}
     done = []
