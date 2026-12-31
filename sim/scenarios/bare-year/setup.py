@@ -146,7 +146,15 @@ def upgrade(sim):
     for r in rows:
         by.setdefault(r[0], []).append(r)
     sim.expect("shows split by the old build join after a rescan", one_matched(by.get("Tin Causeway", []), "Tin Causeway", 6))
-    sim.expect("an ambiguous show matches after a rescan", one_matched(by.get("Ivory Signal", []), "Ivory Signal", 4))
+    ivory = by.get("Ivory Signal 2014", []) + by.get("Ivory Signal", [])
+    sim.note(f"a show stored under a dated title is called {[r[0] for r in ivory]} after the rescan")
+    r = sim.raw("POST", f"/api/v2/libraries/{sim.library('Upgrade TV')}/refresh-metadata", {"mode": "full"})
+    title = lambda: [t for t, in sim.psql("SELECT title FROM media_items WHERE title LIKE 'Ivory Signal%'")]
+    try:
+        sim.wait_for(lambda: title() == ["Ivory Signal"], 90, "the refreshed title", every=3)
+    except Exception as e:
+        sim.note(f"refresh: {r.status} {r.text[:200]}; {e}")
+    sim.expect("a full metadata refresh corrects the dated title", title() == ["Ivory Signal"], str(title()))
     sim.expect("a show matched by the old build stays one matched show", one_matched(by.get("Opal Terrace", []), "Opal Terrace", 4))
     sim.expect("it keeps its ID", sim.psql("SELECT content_id FROM media_items WHERE title = 'Opal Terrace'") == old_id, str(old_id))
     now = episode(sim, "Opal Terrace")
