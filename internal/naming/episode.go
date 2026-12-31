@@ -14,7 +14,6 @@ import (
 
 var (
 	labeledEpisodeRe         = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])s(?:eason)?[ ._-]*(\d{1,4})[ ._-]*(?:e(?:p(?:isode)?)?[ ._-]*|x[ ._-]*e?[ ._-]*)(\d+)`)
-	attachedEpisodeRe        = regexp.MustCompile(`(?i)(?:\p{L}s(\d{2})e(\d{2,3})(?:$|\D)|(?:^|[^\p{L}\p{N}])s(\d{2})e(\d{2,3})\p{L})`)
 	xEpisodeRe               = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(\d{1,4})x(?:e)?(\d+)`)
 	episodeOnlyRe            = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])e(?:p(?:isode)?)?[ ._-]*(\d+)`)
 	leadingEpisodeRe         = regexp.MustCompile(`^\s*(\d+)(?:[ ._-]+|$)`)
@@ -166,53 +165,6 @@ type episodeToken struct {
 // rootRelative reports that directories start directly in a configured library
 // folder, so the first one may be the show itself.
 func parseEpisodeToken(name string, directories []string, rootRelative, allowNumericSeason bool, allowUnseasoned ...bool) (episodeToken, bool) {
-	token, ok := parseSeparatedEpisodeToken(name, directories, rootRelative, allowNumericSeason, allowUnseasoned...)
-	if ok {
-		return token, true
-	}
-	return attachedEpisodeToken(name, directories, rootRelative, allowNumericSeason, allowUnseasoned...)
-}
-
-// attachedEpisodeToken reads a code written against a word, as in
-// nflx-gormitis01e01-1080p and Show.S01E11German. It is weaker than every other
-// form: it needs a series library or a season folder, and can't contradict the
-// season folder the file is in. It isn't read from an extra's name or from the
-// episode title of a dated name.
-func attachedEpisodeToken(name string, directories []string, rootRelative, allowNumericSeason bool, allowUnseasoned ...bool) (episodeToken, bool) {
-	if !mayHaveAttachedEpisode(name) {
-		return episodeToken{}, false
-	}
-	match := attachedEpisodeRe.FindStringSubmatchIndex(name)
-	if match == nil || !hasSeriesContext(name, directories, rootRelative, allowNumericSeason, allowUnseasoned...) {
-		return episodeToken{}, false
-	}
-	if match[2] < 0 {
-		match = []int{match[0], match[1], match[6], match[7], match[8], match[9]}
-	}
-	if _, extra := ParseExtraSuffix(name + ".mkv"); extra || inDatedEpisodeTitle(name, match[2]) {
-		return episodeToken{}, false
-	}
-	season, _ := strconv.Atoi(name[match[2]:match[3]])
-	if _, folder, numbered := scanSeasonStructure(directories, name, "", allowNumericSeason, rootRelative); numbered && folder != season {
-		return episodeToken{}, false
-	}
-	return finishEpisodeToken(name, episodeToken{season: season, seasonKnown: true, episode: parseEpisodeNumber(name[match[4]:match[5]]), start: match[2] - 1, end: match[5]}), true
-}
-
-// mayHaveAttachedEpisode reports s, two digits, e and two digits, which every
-// attachedEpisodeRe match contains.
-func mayHaveAttachedEpisode(name string) bool {
-	for i := 0; i+6 <= len(name); i++ {
-		if lowerASCII(name[i]) == 's' && isShortDigits(name[i+1:i+3]) && lowerASCII(name[i+3]) == 'e' && isShortDigits(name[i+4:i+6]) {
-			return true
-		}
-	}
-	return false
-}
-
-// parseSeparatedEpisodeToken is parseEpisodeToken for numbers that stand apart
-// from the words around them.
-func parseSeparatedEpisodeToken(name string, directories []string, rootRelative, allowNumericSeason bool, allowUnseasoned ...bool) (episodeToken, bool) {
 	bracketWeighed := false
 	// Every episode form below reads digits.
 	if !hasASCIIDigit(name) {
