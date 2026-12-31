@@ -1,0 +1,111 @@
+"""A show folder ending in a bare year, holding scene-named season folders, with
+its tvshow.nfo and poster in the show folder. No metadata provider is asked."""
+import json
+import os
+import shutil
+import subprocess
+import time
+
+from media import art, ffmpeg, nfo, write
+
+BASE = json.load(open(os.path.join(os.path.dirname(__file__), "..", "..", "run.json")))["before"]
+
+
+def show(sim, root, title, year, seed, seasons, folder=None):
+    base = f"{root}/{folder or f'{title} {year}'}"
+    art(base, title, seed)
+    write(f"{base}/tvshow.nfo", nfo("tvshow", title, year, seed))
+    dots = title.replace(" ", ".")
+    clip = next(os.path.join(d, n) for d, _, names in os.walk(f"{sim.media}/shows") for n in sorted(names) if n.endswith(".mkv"))
+    for season, name in seasons.items():
+        for e in (1, 2):
+            path = f"{base}/{name}/{dots}.S{season:02d}E{e:02d}.German.720p.BluRay.x264-SIM.mkv"
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            ffmpeg("-i", clip, "-map", "0", "-c", "copy", "-metadata", f"title={title} {season}x{e}", path)
+
+
+def scene(title, *seasons):
+    return {s: f"{title.replace(' ', '.')}.S{s:02d}.German.720p.BluRay.x264-SIM" for s in seasons}
+
+
+def settle(sim, library):
+    """Waits for the scans, then until the library's titles stop changing."""
+    sim.wait_scans()
+    last, since, end = None, time.monotonic(), time.monotonic() + 150
+    while time.monotonic() < end:
+        rows = shows(sim, library)
+        if rows != last:
+            last, since = rows, time.monotonic()
+        pending = any(r[1] == "pending" for r in rows)
+        if rows and time.monotonic() - since > (45 if pending else 12):
+            break
+        time.sleep(2)
+    return last
+
+
+def shows(sim, library):
+    return sim.psql(f"""SELECT i.title, i.status, coalesce(i.year, 0), count(DISTINCT f.id), string_agg(DISTINCT f.season_number::text, ','),
+        coalesce(i.poster_path, '') <> '' FROM media_files f JOIN media_items i ON i.content_id = f.content_id
+        WHERE f.media_folder_id = {sim.library(library)} AND f.missing_since IS NULL GROUP BY i.content_id, i.title, i.status, i.year, i.poster_path ORDER BY 1, 5""")
+
+
+def report(sim, label, rows):
+    sim.note(f"{label}: {len(rows)} title(s)")
+    for title, status, year, files, seasons, poster in rows:
+        sim.note(f"  {title} | {status} | year {year} | {files} files | seasons {seasons} | poster {poster}")
+
+
+def one_matched(rows, title, files):
+    return len(rows) == 1 and rows[0][0] == title and rows[0][1] == "matched" and rows[0][3] == str(files)
+
+
+def setup(sim):
+    root = f"{sim.media}/scene"
+    show(sim, root, "Harbour Ledger", 2011, 951, scene("Harbour Ledger", 1, 2, 3))
+    sim.create_library("Scene TV", "series", root)
+    rows = settle(sim, "Scene TV")
+    report(sim, "Harbour Ledger 2011, scene season folders", rows)
+    sim.expect("three season folders make one matched show", one_matched(rows, "Harbour Ledger", 6))
+
+    root = f"{sim.media}/scene-mixed"
+    show(sim, root, "Slate Regatta", 2012, 952, {1: "S01", **scene("Slate Regatta", 2)})
+    show(sim, root, "Signal 1999", 1975, 953, {1: "Signal.1999.S01.720p.BluRay.x264-SIM"}, folder="Signal 1999")
+    show(sim, root, "Copper Meridian", 2014, 954, scene("Copper Meridian", 1, 2), folder="Copper Meridian (2014)")
+    sim.create_library("Mixed TV", "series", root)
+    rows = settle(sim, "Mixed TV")
+    report(sim, "controls", rows)
+    by = {}
+    for r in rows:
+        by.setdefault(r[0], []).append(r)
+    sim.expect("S01 beside a scene season folder is one matched show", one_matched(by.get("Slate Regatta", []), "Slate Regatta", 4))
+    sim.expect("a number in the title stays in the title", one_matched(by.get("Signal 1999", []), "Signal 1999", 2))
+    sim.expect("a bracketed year still works", one_matched(by.get("Copper Meridian", []), "Copper Meridian", 4))
+
+    if sim.side == "after":
+        upgrade(sim)
+
+
+def upgrade(sim):
+    """Scans with the old build, then with the new one on the same database."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    old = f"{sim.work}/old"
+    subprocess.run(["python3", os.path.join(here, "..", "..", "harness.py"), "fetch", f"silo-v1-{BASE}", old, "--wait"], check=True)
+    subprocess.run(["tar", "-C", old, "--zstd", "-xf", f"{old}/silo.tar.zst"], check=True)
+    binary = f"{sim.work}/silo"
+    root = f"{sim.media}/scene-upgrade"
+    show(sim, root, "Tin Causeway", 2013, 955, scene("Tin Causeway", 1, 2, 3))
+    sim.stop()
+    shutil.move(binary, f"{binary}.new")
+    shutil.copy(f"{old}/silo", binary)
+    sim.start()
+    sim.create_library("Upgrade TV", "series", root)
+    report(sim, "upgrade, old build", settle(sim, "Upgrade TV"))
+    sim.stop()
+    shutil.move(f"{binary}.new", binary)
+    sim.start()
+    sim.scan("Upgrade TV")
+    rows = settle(sim, "Upgrade TV")
+    report(sim, "upgrade, new build after one rescan", rows)
+    sim.expect("shows split by the old build join after a rescan", one_matched(rows, "Tin Causeway", 6))
+    left = sim.psql("SELECT title, status FROM media_items WHERE title LIKE 'Tin Causeway%'")
+    sim.expect("no empty title is left behind", len(left) == 1, str(left))
