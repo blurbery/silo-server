@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
-  "before": "238544dc3",
-  "after": "238544dc3"
+  "scenario": "infuse-reports",
+  "before": "6df18e8a3",
+  "after": "c92e8cf369fd3754efc201922c310be1533b9857"
 }
