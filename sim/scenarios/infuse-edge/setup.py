@@ -255,6 +255,89 @@ def other_audio_replay(late):
     return run
 
 
+def other_audio_late_stop(c):
+    """Play 1's Stopped alone arrives late."""
+    d = Device(c)
+    _, b1 = double(d, "A1", "B1")
+    d.report("start", b1, 60)
+    d.report("stop", b1, 120)
+    _, b2 = double(d, "A2", "B2", audio=2)
+    d.report("start", b2, 200)
+    d.report("stop", b1, 120)
+    time.sleep(1)
+    c.expect("play 1's late Stopped leaves play 2 live", len(c.live()) == 1 and 200.0 in d.sessions(), c.state())
+
+
+def other_audio_stop_next(c):
+    """Play 1's late Progress arrives just before play 2's own Stopped."""
+    d = Device(c)
+    _, b1 = double(d, "A1", "B1")
+    d.report("start", b1, 60)
+    d.report("stop", b1, 120)
+    _, b2 = double(d, "A2", "B2", audio=2)
+    d.report("start", b2, 200)
+    d.report("progress", b2, 240)
+    d.report("progress", b1, 130)
+    c.note(f"after the late Progress: {c.state()}")
+    d.report("stop", b2, 250)
+    c.expect("play 2's Stopped still ends it", c.soon(lambda: not c.live()), c.state())
+    c.expect("play 2 saves 250", c.progress() == 250, str(c.progress()))
+
+
+# Controls: one PlaybackInfo per play, an ID-less stream, reports under its id. The change does not touch these.
+
+
+def control_late_progress(c):
+    d = Device(c)
+    a1 = d.info("A1")
+    d.stream()
+    d.report("start", a1, 60)
+    d.report("stop", a1, 120)
+    a2 = d.info("A2")
+    d.stream()
+    d.report("start", a2, 200)
+    d.report("progress", a1, 130)
+    c.expect("CONTROL a late Progress from play 1 leaves play 2's position", d.sessions() == [200.0] and c.progress() == 200, f"/Sessions={d.sessions()} {c.state()}")
+
+
+def control_quick_replay(c):
+    d = Device(c)
+    a1 = d.info("A1")
+    d.stream()
+    d.report("start", a1, 100)
+    a2 = d.info("A2")
+    d.stream()
+    d.report("stop", a1, 110)
+    c.soon(lambda: not c.live(), 2)
+    c.expect("CONTROL the delayed Stopped leaves the running stream's session live", len(c.live()) == 1, c.state())
+    d.report("progress", a2, 160)
+    c.expect("CONTROL play 2's report applies before its next range request", c.progress() == 160, c.state())
+
+
+def control_after_stop(c):
+    d = Device(c)
+    a = d.info("A")
+    d.stream()
+    d.report("start", a, 200)
+    d.report("stop", a, 220)
+    c.expect("CONTROL the stop ends the play", c.soon(lambda: not c.live()), c.state())
+    d.stream(start=1 << 20)
+    d.report("progress", a, 210)
+    c.expect("CONTROL a trailing range and a late Progress start nothing", c.soon(lambda: not c.live(), 3), c.state())
+    c.expect("CONTROL the resume point is still 220", c.progress() == 220, str(c.progress()))
+
+
+def shared_token_both_started(c):
+    """The tablet's play has started before the phone's first report."""
+    one = Device(c, "phone")
+    two = Device(c, "tablet", one.token)
+    _, b1 = double(one, "A1", "B1")
+    a2 = two.info("A2")
+    two.stream(a2)
+    one.report("start", b1, 100)
+    c.expect("the phone's report reaches the phone's play", 100.0 in one.sessions(), f"/Sessions={one.sessions()} {c.state()}")
+
+
 def two_logins(c):
     one, two = Device(c, "phone"), Device(c, "tablet")
     _, b1 = double(one, "A1", "B1")
@@ -375,23 +458,24 @@ def encoders():
 
 
 def hls_play(d):
-    """Master, variant playlist and the first segment; returns the statuses."""
+    """Follows the playlists to the first segment; true when that is served."""
     base = JELLYFIN + d.answer["MediaSources"][0]["TranscodingUrl"]
-    seen, url = [], base
+    served, url = False, base
     for _ in range(3):
         r = d.sim.http("GET", url, headers=d.headers(), timeout=60)
-        seen.append(r.status)
         if r.status != 200 or not r.body.startswith(b"#EXTM3U"):
+            served = r.status == 200 and len(r.body) > 10_000
+            d.case.note(f"segment answered {r.status}, {len(r.body)} bytes")
             break
         url = urllib.parse.urljoin(url, next(line for line in r.text.splitlines() if line and not line.startswith("#")))
     d.case.plays()
-    return seen
+    return served
 
 
 def hls_renegotiation(c):
     d = Device(c, "web")
     a = d.info("A", body={**HLS, "AudioStreamIndex": 1})
-    c.expect("play A transcodes", hls_play(d) == [200, 200, 200], c.state())
+    c.expect("play A transcodes", hls_play(d), c.state())
     d.report("start", a, 0, AudioStreamIndex=1, PlayMethod="Transcode")
     d.report("progress", a, 100, AudioStreamIndex=1, PlayMethod="Transcode")
     before, running, since = c.plays().get("A"), encoders(), c.sim.log_offset()
@@ -403,7 +487,7 @@ def hls_renegotiation(c):
     c.expect("and does not restart its encoder", all(running[p] == now.get(p, running[p]) for p in running) and not set(now) - set(running), f"{running} then {now}")
     c.expect("and changes no audio track", not c.sim.log_lines("audio selection", since), str(len(c.sim.log_lines("audio selection", since))))
     c.expect("A is still live at 100", "A" in c.live() and 100.0 in d.sessions(), f"/Sessions={d.sessions()} {c.state()}")
-    c.expect("play B transcodes", hls_play(d) == [200, 200, 200], c.state())
+    c.expect("play B transcodes", hls_play(d), c.state())
     d.report("start", b, 105, AudioStreamIndex=2, PlayMethod="Transcode")
     d.report("progress", b, 110, AudioStreamIndex=2, PlayMethod="Transcode")
     c.expect("reports under B reach B", 110.0 in d.sessions() and "B" in c.live(), f"/Sessions={d.sessions()} {c.state()}")
@@ -498,7 +582,7 @@ def restart_cases(sim, make):
         d, b = ids[c.key]
         d.report("progress", b, 150)
         c.expect("Progress under B after a restart is saved", c.progress() == 150, c.state())
-        c.expect("and brings the session back", d.sessions() == [150.0] and c.soon(lambda: "A" in c.live()), f"/Sessions={d.sessions()} {c.state()}")
+        c.expect("and brings the session back", d.sessions() == [150.0] and c.synced("A", 150), f"/Sessions={d.sessions()} {c.state()}")
         c.expect("the stream goes on", d.stream(start=1 << 20) == 206 and len(c.live()) == 1, c.state())
         d.report("stop", b, 170)
         c.expect("Stopped under B ends the play", c.soon(lambda: not c.live()), c.state())
@@ -515,7 +599,9 @@ def restart_cases(sim, make):
 CASES = [
     ("1a", late_stop), ("1b", quick_replay),
     *((f"1c{n}", other_audio_replay(False)) for n in (1, 2, 3)), *((f"1d{n}", other_audio_replay(True)) for n in (1, 2, 3)),
-    ("2a", two_logins), ("2b", shared_token), ("2c", shared_token_ids),
+    ("1e", other_audio_late_stop), ("1f", other_audio_stop_next),
+    ("1x", control_late_progress), ("1y", control_quick_replay), ("6x", control_after_stop),
+    ("2a", two_logins), ("2d", shared_token_both_started), ("2b", shared_token), ("2c", shared_token_ids),
     ("3a", normal_client), ("3b", own_id), ("3c", normal_renegotiates),
     ("4", hls_renegotiation),
     ("6a", after_stop("stop")), ("6b", after_stop("progress")), ("6c", after_stop("range")),
