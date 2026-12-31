@@ -3,6 +3,7 @@ opens an ID-less static stream, asks for PlaybackInfo again and then reports
 under the second PlaySessionId."""
 import json
 import time
+import urllib.parse
 
 INFUSE = {"User-Agent": "Infuse-Direct/8.4.5"}
 AUTH = 'MediaBrowser Client="Infuse-Direct", Device="Mac", DeviceId="infuse-mac", Version="8.4.5"'
@@ -18,8 +19,8 @@ def setup(sim):
         return sim.http(method, sim.jellyfin_url + path, body, {**signed, **(headers or {})})
 
     def find(kind, term):
-        found = call("GET", f"/Items?userId={user}&recursive=true&includeItemTypes={kind}&searchTerm={term}").json()["Items"]
-        return found[0]
+        found = call("GET", f"/Items?userId={user}&recursive=true&includeItemTypes={kind}&searchTerm={urllib.parse.quote(term)}").json()["Items"]
+        return next(i for i in found if term in i["Name"])
 
     def info(item):
         body = call("GET", f"/Items/{item}/PlaybackInfo?userId={user}").json()
@@ -83,7 +84,7 @@ def setup(sim):
             report("/Stopped", a, item, source, last)
             poll(lambda: not live())
 
-    film = find("Movie", "Tramway")["Id"]
+    film = find("Movie", "The Long Tramway")["Id"]
     content = sim.item("The Long Tramway")
     play("first play", film, content, 60, 100)
     play("playing it again", film, content, 200, 240)
