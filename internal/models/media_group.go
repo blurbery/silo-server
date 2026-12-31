@@ -90,9 +90,6 @@ type ObservedMediaLocation struct {
 	EvidenceJSON           []byte
 	FirstSeenAt            time.Time
 	LastSeenAt             time.Time
-	// SplitByYearOnly is read, not stored: the location's two groups are one
-	// show, and only some of its file names carry the year.
-	SplitByYearOnly bool
 }
 
 // MediaGroupLocation links a logical content group to a physical location.
