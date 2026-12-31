@@ -90,6 +90,22 @@ def setup(sim):
     play("playing it again", film, content, 200, 240)
     play("server restart in the middle", film, content, 300, 340, restart=True)
 
+    # Infuse 8.5.13 opens the stream without PlaybackInfo to make artwork, then plays.
+    page = next(i for i in call("GET", f"/Items?userId={user}&recursive=true&includeItemTypes=Movie&limit=5&sortBy=SortName").json()["Items"] if i["Id"] != film)
+    kept = lambda: sim.psql(f"SELECT position_seconds FROM user_watch_progress p JOIN media_items m ON m.content_id = p.media_item_id WHERE m.title = $t${page['Name']}$t$")
+    source, had = page["Id"], history()
+    source = call("GET", f"/Items/{page['Id']}?userId={user}").json()["MediaSources"][0]["Id"]
+    stream(page["Id"], source)
+    b, _ = info(page["Id"])
+    stream(page["Id"], source)
+    report("", b, page["Id"], source, 0)
+    report("/Progress", b, page["Id"], source, 20)
+    sim.expect("artwork stream first: the live position moves", poll(lambda: [p for _, p in live() if p == 20]), str(live()))
+    report("/Stopped", b, page["Id"], source, 25)
+    sim.expect("artwork stream first: the stop ends the live session", poll(lambda: not live()), f"{len(live())} live")
+    sim.expect("artwork stream first: the resume point is kept", [float(r[0]) for r in kept()] == [25], str(kept()))
+    sim.expect("artwork stream first: Playback History gets one entry", poll(lambda: history() == had + 1), str(history() - had))
+
     episode = call("GET", f"/Items?userId={user}&recursive=true&includeItemTypes=Episode&limit=1&sortBy=SortName").json()["Items"][0]["Id"]
     episode_content = lambda: sim.psql("SELECT media_item_id FROM user_watch_progress ORDER BY updated_at DESC LIMIT 1")[0][0]
     a, source = info(episode)
