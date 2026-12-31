@@ -599,7 +599,7 @@ def restart_cases(sim, make):
 CASES = [
     ("1a", late_stop), ("1b", quick_replay),
     *((f"1c{n}", other_audio_replay(False)) for n in (1, 2, 3)), *((f"1d{n}", other_audio_replay(True)) for n in (1, 2, 3)),
-    ("1e", other_audio_late_stop), ("1f", other_audio_stop_next),
+    ("1e", other_audio_late_stop), *((f"1f{n}", other_audio_stop_next) for n in range(1, 9)),
     ("1x", control_late_progress), ("1y", control_quick_replay), ("6x", control_after_stop),
     ("2a", two_logins), ("2d", shared_token_both_started), ("2b", shared_token), ("2c", shared_token_ids),
     ("3a", normal_client), ("3b", own_id), ("3c", normal_renegotiates),
@@ -621,11 +621,14 @@ def setup(sim):
         sim.create_user(user)
         return Case(sim, key, user)
 
+    # ONLY=1f: this push repeats one case, whose binding is random. Drop this line for all of them.
+    CASES[:] = [pair for pair in CASES if pair[0].startswith("1f")]
     began = time.monotonic()
     cases = {key: make(key) for key, _ in CASES}
     done = []
     try:
-        done += restart_cases(sim, make)
+        if len(CASES) > 8:
+            done += restart_cases(sim, make)
     except Exception:
         sim.expect("5: the restart cases ran", False, traceback.format_exc()[-900:])
 
