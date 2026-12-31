@@ -44,7 +44,6 @@ func inferFileRootAssignment(
 		assignment.Title,
 		assignment.Year,
 		assignment.LibraryRootPath,
-		assignment.HasSeasonStructure,
 	)
 
 	if (assignment.Title == "" || assignment.Year == 0) && assignment.RootPath != filepath.Clean(filePath) && assignment.RootPath != assignment.LibraryRootPath {
@@ -267,7 +266,7 @@ func deriveInferMovieRootPath(filePath string, hasMovieEvidence bool) string {
 	return filepath.Join(parentDir, nameNoExt)
 }
 
-func promoteCandidateRoot(filePath, currentRoot, title string, year int, libraryRoot string, hasSeasonStructure bool) string {
+func promoteCandidateRoot(filePath, currentRoot, title string, year int, libraryRoot string) string {
 	cleanRoot := filepath.Clean(currentRoot)
 
 	for {
@@ -278,13 +277,6 @@ func promoteCandidateRoot(filePath, currentRoot, title string, year int, library
 
 		parentBase := filepath.Base(parent)
 		currentBase := filepath.Base(cleanRoot)
-		// A franchise folder can hold remakes told apart by a bare year
-		// (Doctor Who/Doctor Who 1963, Doctor Who/Doctor Who 2005).
-		if hasSeasonStructure {
-			if title, _, ok := splitBareReleaseYear(normalizeInferComparable(currentBase)); ok && title == normalizeInferComparable(parentBase) {
-				return cleanRoot
-			}
-		}
 		parentIDs := ParseFolderIDs(parentBase) != nil
 		childTitle, childYear := parseInferTitleYear(currentBase)
 		parentTitle, parentYear := parseInferTitleYear(parentBase)
