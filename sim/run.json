@@ -1,5 +1,5 @@
 {
-  "scenario": "smoke",
-  "before": "238544dc3",
-  "after": "238544dc3"
+  "scenario": "multi-scrobble",
+  "before": "d875cae7d631f32685bc21f40a49b5aa3313de6e",
+  "after": "c1327a98c8"
 }
