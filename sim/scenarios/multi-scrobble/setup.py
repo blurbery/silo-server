@@ -46,11 +46,15 @@ def library(sim):
     sim.wait_for(linked, 150, "the multi-episode files")
     sim.wait_scans()
     # A metadata provider lists every episode; local files name the first only.
-    sim.psql(f"""INSERT INTO episodes(content_id, series_id, season_number, episode_number, title)
-        SELECT mi.content_id || '-part-' || n, mi.content_id, 1, n, 'Part ' || n FROM media_items mi CROSS JOIN generate_series(1, 14) n
-        WHERE mi.title = '{SHOW}' AND NOT EXISTS (SELECT FROM episodes e WHERE e.series_id = mi.content_id AND e.season_number = 1 AND e.episode_number = n)""")
+    # Copy the row the server made for E01, with the ID it would compose.
+    sim.psql(f"""INSERT INTO episodes SELECT (jsonb_populate_record(e, jsonb_build_object(
+            'content_id', regexp_replace(e.content_id, '[0-9]+$', n::text), 'episode_number', n, 'title', 'Part ' || n))).*
+        FROM episodes e JOIN media_items mi ON mi.content_id = e.series_id CROSS JOIN generate_series(1, 14) n
+        WHERE mi.title = '{SHOW}' AND e.episode_number = 1
+        AND NOT EXISTS (SELECT FROM episodes o WHERE o.series_id = e.series_id AND o.season_number = 1 AND o.episode_number = n)""")
     sim.scan("Multi")
     sim.data["episodes"] = {int(n): c for n, c in sim.psql(f"SELECT episode_number, content_id FROM episodes WHERE series_id = '{sim.item(SHOW)}'")}
+    sim.note(f"episode IDs: {[sim.data['episodes'][n] for n in (1, 2, 14)]}")
     sim.data["files"] = {int(n): f for n, f in sim.psql(f"SELECT e.episode_number, f.id FROM media_files f JOIN episodes e ON e.content_id = f.episode_id WHERE f.file_path LIKE '%{SHOW}%'")}
 
 
@@ -110,7 +114,10 @@ class Play:
 
 def jellyfin_play(sim, number, position=LENGTH - 2):
     shows = sim.jf("GET", f"/Items?userId={{user}}&recursive=true&includeItemTypes=Series&searchTerm={SHOW.replace(' ', '%20')}").json()["Items"]
-    episodes = sim.jf("GET", f"/Shows/{shows[0]['Id']}/Episodes?userId={{user}}").json()["Items"]
+    r = sim.jf("GET", f"/Shows/{shows[0]['Id']}/Episodes?userId={{user}}")
+    if r.status != 200:
+        raise RuntimeError(f"Jellyfin episode list: {r.status} {r.text[:300]}")
+    episodes = r.json()["Items"]
     item = next(i["Id"] for i in episodes if i["IndexNumber"] == number)
     info = sim.jf("GET", f"/Items/{item}/PlaybackInfo?userId={{user}}").json()
     play, source = info["PlaySessionId"], info["MediaSources"][0]["Id"]
