@@ -1351,7 +1351,7 @@ func (h *PlaybackHandler) persistStopAndHistory(ctx context.Context, session *pl
 			slog.ErrorContext(ctx, "failed to mark multi-episode file episodes watched", "component", "api", "session", session.ID, "error", spanErr)
 		}
 		played := playback.PlayedItemFromContext(ctx)
-		if result.Completed && slices.ContainsFunc(targets, func(target watchstate.LeafWatchTarget) bool { return target.MediaItemID == played }) {
+		if false && slices.ContainsFunc(targets, func(target watchstate.LeafWatchTarget) bool { return target.MediaItemID == played }) {
 			// The client opened a later episode. Its frontend reports that one, so
 			// the first is among the others.
 			others := []userstore.WatchHistoryEntry{{ID: result.HistoryID, MediaItemID: targetID}}

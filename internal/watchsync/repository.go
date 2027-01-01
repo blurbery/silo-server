@@ -1871,7 +1871,7 @@ func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, event 
 			-- play goes to the account of that play.
 			AND NOT EXISTS (
 				SELECT 1 FROM watch_provider_scrobble_sessions p
-				WHERE p.playback_session_id IN ($3, $5) AND p.connection_id=c.id AND (
+				WHERE p.playback_session_id IN ($3) AND $5::text IS NOT NULL AND p.connection_id=c.id AND (
 					p.party_provider_account_id<>c.provider_account_id OR p.last_action='party_stop_abandoned'
 					OR (NOT $4 AND p.playback_session_id=$3 AND p.last_action IN (`+reservedScrobbleActions+`))
 				)
@@ -1951,7 +1951,7 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 			updated_at = now()
 		WHERE watch_provider_scrobble_sessions.last_action NOT IN (`+reservedScrobbleActions+`)
 			-- A repeated stop of the play must not send a delivered episode again.
-			AND ($20 = '' OR watch_provider_scrobble_sessions.stop_sent_at IS NULL)
+			
 	`, event.PlaybackSessionID, connectionID, event.MediaItemID, event.ProviderItemKey, event.Kind,
 		event.IMDbID, event.TMDBID, event.TVDBID, event.SeriesIMDbID, event.SeriesTMDBID,
 		event.SeriesTVDBID, event.SeasonNumber, event.EpisodeNumber, event.HistoryID,
