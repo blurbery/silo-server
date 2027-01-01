@@ -1,6 +1,7 @@
 """Issue 7570: finishing a multi-episode file tells Simkl about its first
 episode only. Plays such files through the native and the Jellyfin API, with the
 published Simkl plugin talking to simkl_stub.py instead of Simkl."""
+import json
 import os
 import subprocess
 import time
@@ -50,7 +51,7 @@ def library(sim):
         WHERE mi.title = '{SHOW}' AND NOT EXISTS (SELECT FROM episodes e WHERE e.series_id = mi.content_id AND e.season_number = 1 AND e.episode_number = n)""")
     sim.scan("Multi")
     sim.data["episodes"] = {int(n): c for n, c in sim.psql(f"SELECT episode_number, content_id FROM episodes WHERE series_id = '{sim.item(SHOW)}'")}
-    sim.data["files"] = {int(n): int(f) for n, f in sim.psql(f"SELECT e.episode_number, f.id FROM media_files f JOIN episodes e ON e.content_id = f.episode_id WHERE f.file_path LIKE '%{SHOW}%'")}
+    sim.data["files"] = {int(n): f for n, f in sim.psql(f"SELECT e.episode_number, f.id FROM media_files f JOIN episodes e ON e.content_id = f.episode_id WHERE f.file_path LIKE '%{SHOW}%'")}
 
 
 def patch(sim, **values):
@@ -148,55 +149,60 @@ def setup(sim):
     def show(new):
         return ", ".join(f"{c['call'].rsplit('/', 1)[1]} {c['episode']} at {c['progress']}%" + (f" -> {c['answer']}" if c["answer"] != 200 else "") for c in new) or "nothing"
 
-    def stops(new, answer=None):
-        return sorted(int(c["episode"][4:]) for c in new if c["call"] == "/scrobble/stop" and c["progress"] >= 80 and answer in (None, c["answer"]))
-
-    def step(title, want, silo, new=None):
-        new = calls() if new is None else new
-        sim.expect(title, stops(new) == want, f"Simkl got: {show(new)}; Silo shows watched: {silo_watched(*silo)}")
-        return new
+    def step(title, want, silo=None):
+        """want: the finished stops as (episode, Simkl's answer). silo: every episode Silo must show watched by now."""
+        new = calls()
+        stops = sorted((int(c["episode"][4:]), c["answer"]) for c in new if c["call"] == "/scrobble/stop" and c["progress"] >= 80)
+        shows = {json.dumps(c["show"], sort_keys=True) for c in new}
+        watched = silo_watched(*range(1, 15))
+        ok = stops == want and shows <= {json.dumps({"tmdb": 99900810})} and (silo is None or watched == silo)
+        sim.expect(title, ok, f"Simkl got: {show(new)}; shows named: {sorted(shows)}; Silo shows watched: {watched}")
 
     Play(sim, 1).finish()
-    step("finishing E01E02E03 tells Simkl about all three episodes", [1, 2, 3], (1, 2, 3))
+    step("finishing E01E02E03 tells Simkl about all three episodes", [(1, 200), (2, 200), (3, 200)], [1, 2, 3])
     Play(sim, 14).finish()
-    step("finishing an ordinary file tells Simkl about that episode once", [14], (14,))
+    step("finishing an ordinary file tells Simkl about that episode once", [(14, 200)], [1, 2, 3, 14])
 
     sim.api("POST", f"/api/v2/watched/{sim.data['episodes'][5]}", {})
     Play(sim, 4).finish()
-    step("finishing E04E05 when E05 was already watched in Silo reports E04 only", [4], (4, 5))
+    step("finishing E04E05 when E05 was already watched in Silo reports E04 only", [(4, 200)], [1, 2, 3, 4, 5, 14])
 
     half = Play(sim, 6)
     half.finish(LENGTH / 2)
-    step("stopping E06E07 halfway marks nothing watched", [], (6, 7))
+    step("stopping E06E07 halfway marks nothing watched", [], [1, 2, 3, 4, 5, 14])
 
     jellyfin_play(sim, 8)
-    step("finishing E08E09 from a Jellyfin client tells Simkl about both, once each", [8, 9], (8, 9))
+    step("finishing E08E09 from a Jellyfin client tells Simkl about both, once each", [(8, 200), (9, 200)], [1, 2, 3, 4, 5, 8, 9, 14])
     jellyfin_play(sim, 11)
-    sim.note(f"opening E11 itself from a Jellyfin client: Simkl got {show(calls())}; Silo shows watched: {silo_watched(10, 11)}")
+    step("opening E11 of E10E11 from a Jellyfin client tells Simkl about both, once each", [(10, 200), (11, 200)])
 
     sim.http("POST", STUB + "/__fail", {"episode": "S01E13"})
     Play(sim, 12).finish()
     ended = time.monotonic()
-    step("Simkl is down for E13 when E12E13 finishes: Silo tries both", [12, 13], (12, 13))
+    step("Simkl is down for E13 when E12E13 finishes: Silo tries both", [(12, 200), (13, 503)])
     sim.http("POST", STUB + "/__fail", {})
     time.sleep(max(0, 170 - (time.monotonic() - ended)))  # the sweep leaves a play alone for two and a half minutes
     sim.restart()
     time.sleep(20)
-    step("after a server restart the missed E13 is sent again, once", [13], (12, 13))
+    step("after a server restart the missed E13 is sent again, once", [(13, 200)])
     sim.restart()
     time.sleep(15)
-    step("another restart sends nothing more", [], (12, 13))
+    step("another restart sends nothing more", [])
 
     sim.note(f"watched on Simkl before any sync: {sorted(stub()['watched'])}")
     history = lambda: sim.psql(f"SELECT e.episode_number, count(*) FROM user_watch_history h JOIN episodes e ON e.content_id = h.media_item_id WHERE h.completed AND e.series_id = '{sim.item(SHOW)}' GROUP BY 1 ORDER BY 1")
     before = history()
+    sim.http("POST", STUB + "/__watch", {"episode": "S01E07"})  # only Simkl knows of this one
     patch(sim, import_watched_enabled=True, export_watched_enabled=True)
     sim.api("POST", "/api/v2/watch-providers/simkl/sync")
     run = sim.wait_for(lambda: next((r for r in sim.api("GET", "/api/v2/watch-providers/simkl/sync-runs?limit=1")["items"] if r["status"] not in ("running", "queued", "pending")), None), 120, "the sync run")
     sim.note(f"sync run: {run}")
-    sent = sorted(int(c["episode"][4:]) for c in calls() if c["call"] == "/sync/history")
+    synced = calls()
+    sent = sorted(int(c["episode"][4:]) for c in synced if c["call"] == "/sync/history")
     sim.note(f"turning 'Send watched changes' on and syncing wrote episodes {sent} to Simkl")
-    sim.expect("the sync has only E05 (marked by hand) and E10 (opened as E11) left to send", sent == [5, 10], str(sent))
-    sim.expect("importing from Simkl adds no second play to Silo's history", history() == before, f"{before} then {history()}")
+    sim.expect("the sync has only E05, marked by hand, left to send", sent == [5], str(sent))
+    added = [row for row in history() if row not in before]
+    sim.expect("the import ran: Silo read Simkl's list and now has E07, watched only there", any(c["call"].startswith("read") for c in synced) and ["7", "1"] in added, f"run {run['status']}")
+    sim.expect("the import adds no second play of anything else", added == [["7", "1"]], f"{before} then {history()}")
     sim.note(f"watched on Simkl at the end: {sorted(stub()['watched'])}")
     sim.expect("the server logged no errors", not sim.log_lines("level=ERROR"), " / ".join(l[:300] for l in sim.log_lines("level=ERROR")[:3]))

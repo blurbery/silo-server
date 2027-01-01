@@ -2,7 +2,8 @@
 sends. No real account is involved. As Simkl documents it, a stop at 80% or more
 marks the episode watched at the time it arrives, and a repeat answers 409.
 
-Control (plain HTTP, 127.0.0.1:9911): GET /__state, POST /__fail {"episode": "S01E13"} or {}.
+Control (plain HTTP, 127.0.0.1:9911): GET /__state, POST /__fail {"episode": "S01E13"} or {},
+POST /__watch {"episode": "S01E07"}: watched on Simkl only.
 """
 import json
 import ssl
@@ -23,7 +24,8 @@ def scrobble(action, body):
     episode = body.get("episode") or {}
     name = f"S{episode.get('season', 0):02d}E{episode.get('number', 0):02d}"
     progress = round(float(body.get("progress") or 0), 1)
-    SHOW.update((body.get("show") or {}).get("ids") or {})
+    ids = (body.get("show") or {}).get("ids") or {}
+    SHOW.update(ids)
     status = 200
     if FAIL.get("episode") == name:
         status = 503
@@ -32,7 +34,7 @@ def scrobble(action, body):
             status = 409
         else:
             WATCHED[name] = now()
-    CALLS.append({"at": now(), "call": f"/scrobble/{action}", "episode": name, "progress": progress, "answer": status})
+    CALLS.append({"at": now(), "call": f"/scrobble/{action}", "episode": name, "progress": progress, "answer": status, "show": ids})
     return status, {"error": "already_watched"} if status == 409 else {"id": 1, "action": action}
 
 
@@ -43,11 +45,12 @@ def history(body):
             for episode in season.get("episodes") or []:
                 name = f"S{season['number']:02d}E{episode['number']:02d}"
                 WATCHED.setdefault(name, episode.get("watched_at") or now())
-                CALLS.append({"at": now(), "call": "/sync/history", "episode": name, "progress": 100, "answer": 200})
+                CALLS.append({"at": now(), "call": "/sync/history", "episode": name, "progress": 100, "answer": 200, "show": show.get("ids")})
     return 200, {"added": {}, "not_found": {"movies": [], "shows": [], "episodes": []}}
 
 
 def all_items():
+    CALLS.append({"at": now(), "call": "read watched shows", "episode": "", "progress": 0, "answer": 200, "show": SHOW})
     if not WATCHED:
         return {}
     episodes = [{"number": int(n[4:]), "watched_at": at} for n, at in sorted(WATCHED.items())]
@@ -91,6 +94,9 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             if path == "/__state":
                 status, out = 200, {"calls": CALLS, "watched": WATCHED, "show": SHOW}
+            elif path == "/__watch":
+                WATCHED[body["episode"]] = now()
+                status, out = 200, {}
             elif path == "/__fail":
                 FAIL.clear()
                 FAIL.update(body)
