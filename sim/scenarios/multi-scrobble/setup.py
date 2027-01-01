@@ -12,7 +12,7 @@ from media import art, ffmpeg, nfo, write
 HERE = os.path.dirname(os.path.abspath(__file__))
 STUB = "http://127.0.0.1:9911"
 SHOW, LENGTH = "Tin Signal", 120
-FILES = {"E01E02E03": (1, 3), "E04E05": (4, 5), "E06E07": (6, 7), "E08E09": (8, 9), "E10E11": (10, 11), "E12E13": (12, 13), "E14": (14, 14)}
+FILES = {"E01E02E03": (1, 3), "E04E05": (4, 5), "E06E07": (6, 7), "E08E09": (8, 9), "E10E11": (10, 11), "E12E13": (12, 13), "E14": (14, 14), "E15E16": (15, 16), "E17E18": (17, 18)}
 OFF = ("import_watched_enabled", "import_progress_enabled", "export_watched_enabled", "import_favorites_enabled", "export_favorites_enabled",
        "import_watchlist_enabled", "export_watchlist_enabled", "import_ratings_enabled", "export_ratings_enabled", "sync_dropped_enabled")
 
@@ -49,7 +49,7 @@ def library(sim):
     # Copy the row the server made for E01, with the ID it would compose.
     sim.psql(f"""INSERT INTO episodes SELECT (jsonb_populate_record(e, jsonb_build_object(
             'content_id', regexp_replace(e.content_id, '[0-9]+$', n::text), 'episode_number', n, 'title', 'Part ' || n))).*
-        FROM episodes e JOIN media_items mi ON mi.content_id = e.series_id CROSS JOIN generate_series(1, 14) n
+        FROM episodes e JOIN media_items mi ON mi.content_id = e.series_id CROSS JOIN generate_series(1, 18) n
         WHERE mi.title = '{SHOW}' AND e.episode_number = 1
         AND NOT EXISTS (SELECT FROM episodes o WHERE o.series_id = e.series_id AND o.season_number = 1 AND o.episode_number = n)""")
     sim.scan("Multi")
@@ -112,7 +112,7 @@ class Play:
         self.send("DELETE", "", position, stop_id=str(uuid.uuid4()))
 
 
-def jellyfin_play(sim, number, position=LENGTH - 2):
+def jellyfin_play(sim, number, position=LENGTH - 2, encodings_first=False):
     shows = sim.jf("GET", f"/Items?userId={{user}}&recursive=true&includeItemTypes=Series&searchTerm={SHOW.replace(' ', '%20')}").json()["Items"]
     r = sim.jf("GET", f"/Shows/{shows[0]['Id']}/Episodes?userId={{user}}")
     if r.status != 200:
@@ -123,6 +123,8 @@ def jellyfin_play(sim, number, position=LENGTH - 2):
     play, source = info["PlaySessionId"], info["MediaSources"][0]["Id"]
     sim.jf("GET", f"/Videos/{item}/stream?MediaSourceId={source}&Static=true&PlaySessionId={play}", headers={"Range": "bytes=0-65535"})
     for event, at in (("", 0), ("/Progress", position / 2), ("/Progress", position), ("/Stopped", position)):
+        if event == "/Stopped" and encodings_first and sim.jf("DELETE", f"/Videos/ActiveEncodings?PlaySessionId={play}").status != 204:
+            raise RuntimeError("Jellyfin ActiveEncodings was refused")
         r = sim.jf("POST", "/Sessions/Playing" + event, {"PlaySessionId": play, "ItemId": item, "MediaSourceId": source, "PositionTicks": int(at * 1e7), "IsPaused": False,
                                                          "CanSeek": True, "PlayMethod": "DirectPlay"})
         if r.status != 204:
@@ -157,11 +159,11 @@ def setup(sim):
         return ", ".join(f"{c['call'].rsplit('/', 1)[1]} {c['episode']} at {c['progress']}%" + (f" -> {c['answer']}" if c["answer"] != 200 else "") for c in new) or "nothing"
 
     def step(title, want, silo=None):
-        """want: the finished stops as (episode, Simkl's answer). silo: every episode Silo must show watched by now."""
+        """want: the finished stops in order, as (episode, Simkl's answer). silo: every episode Silo must show watched by now."""
         new = calls()
-        stops = sorted((int(c["episode"][4:]), c["answer"]) for c in new if c["call"] == "/scrobble/stop" and c["progress"] >= 80)
+        stops = [(int(c["episode"][4:]), c["answer"]) for c in new if c["call"] == "/scrobble/stop" and c["progress"] >= 80]
         shows = {json.dumps(c["show"], sort_keys=True) for c in new}
-        watched = silo_watched(*range(1, 15))
+        watched = silo_watched(*range(1, 19))
         ok = stops == want and shows <= {json.dumps({"tmdb": 99900810})} and (silo is None or watched == silo)
         sim.expect(title, ok, f"Simkl got: {show(new)}; shows named: {sorted(shows)}; Silo shows watched: {watched}")
 
@@ -181,17 +183,24 @@ def setup(sim):
     jellyfin_play(sim, 8)
     step("finishing E08E09 from a Jellyfin client tells Simkl about both, once each", [(8, 200), (9, 200)], [1, 2, 3, 4, 5, 8, 9, 14])
     jellyfin_play(sim, 11)
-    step("opening E11 of E10E11 from a Jellyfin client tells Simkl about both, once each", [(10, 200), (11, 200)])
+    step("opening E11 of E10E11 from a Jellyfin client tells Simkl about both, once each", [(11, 200), (10, 200)])
+
+    jellyfin_play(sim, 17, encodings_first=True)
+    step("a Jellyfin client that ends its encoding before it reports the stop: E17 first, then E18", [(17, 200), (18, 200)])
 
     sim.http("POST", STUB + "/__fail", {"episode": "S01E13"})
     Play(sim, 12).finish()
     ended = time.monotonic()
     step("Simkl is down for E13 when E12E13 finishes: Silo tries both", [(12, 200), (13, 503)])
+    sim.http("POST", STUB + "/__fail", {"episode": "S01E15", "status": 429})
+    jellyfin_play(sim, 15)
+    step("Simkl rate limits the stop of E15 from a Jellyfin client: E16 waits", [(15, 429)])
+    ended = time.monotonic()
     sim.http("POST", STUB + "/__fail", {})
     time.sleep(max(0, 170 - (time.monotonic() - ended)))  # the sweep leaves a play alone for two and a half minutes
     sim.restart()
     time.sleep(20)
-    step("after a server restart the missed E13 is sent again, once", [(13, 200)])
+    step("after a server restart the missed E13 and the held E16 are sent, once", [(13, 200), (16, 200)])
     sim.restart()
     time.sleep(15)
     step("another restart sends nothing more", [])
@@ -207,7 +216,8 @@ def setup(sim):
     synced = calls()
     sent = sorted(int(c["episode"][4:]) for c in synced if c["call"] == "/sync/history")
     sim.note(f"turning 'Send watched changes' on and syncing wrote episodes {sent} to Simkl")
-    sim.expect("the sync has only E05, marked by hand, left to send", sent == [5], str(sent))
+    # E15's own stop is not retried after a rate limit, with or without the change.
+    sim.expect("the sync has only E05, marked by hand, and E15 left to send", sent == [5, 15], str(sent))
     added = [row for row in history() if row not in before]
     sim.expect("the import ran: Silo read Simkl's list and now has E07, watched only there", any(c["call"].startswith("read") for c in synced) and ["7", "1"] in added, f"run {run['status']}")
     # Silo keeps no history row for E11, which a Jellyfin client opened as the later episode of its file.

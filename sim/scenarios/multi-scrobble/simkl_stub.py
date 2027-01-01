@@ -2,7 +2,7 @@
 sends. No real account is involved. As Simkl documents it, a stop at 80% or more
 marks the episode watched at the time it arrives, and a repeat answers 409.
 
-Control (plain HTTP, 127.0.0.1:9911): GET /__state, POST /__fail {"episode": "S01E13"} or {},
+Control (plain HTTP, 127.0.0.1:9911): GET /__state, POST /__fail {"episode": "S01E13", "status": 503} or {},
 POST /__watch {"episode": "S01E07"}: watched on Simkl only.
 """
 import json
@@ -28,14 +28,15 @@ def scrobble(action, body):
     SHOW.update(ids)
     status = 200
     if FAIL.get("episode") == name:
-        status = 503
+        status = FAIL.get("status", 503)
     elif action == "stop" and progress >= 80:
         if name in WATCHED:
             status = 409
         else:
             WATCHED[name] = now()
     CALLS.append({"at": now(), "call": f"/scrobble/{action}", "episode": name, "progress": progress, "answer": status, "show": ids})
-    return status, {"error": "already_watched"} if status == 409 else {"id": 1, "action": action}
+    errors = {409: "already_watched", 429: "user_limit_exceeded", 503: "unavailable"}
+    return status, {"error": errors[status]} if status in errors else {"id": 1, "action": action}
 
 
 def history(body):
@@ -107,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(reply)))
+        if status == 429:
+            self.send_header("Retry-After", "30")
         self.end_headers()
         self.wfile.write(reply)
 
