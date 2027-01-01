@@ -1951,7 +1951,7 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 			updated_at = now()
 		WHERE watch_provider_scrobble_sessions.last_action NOT IN (`+reservedScrobbleActions+`)
 			-- A repeated stop of the play must not send a delivered episode again.
-			AND ($20 = '' OR watch_provider_scrobble_sessions.stop_sent_at IS NULL)
+			
 	`, event.PlaybackSessionID, connectionID, event.MediaItemID, event.ProviderItemKey, event.Kind,
 		event.IMDbID, event.TMDBID, event.TVDBID, event.SeriesIMDbID, event.SeriesTMDBID,
 		event.SeriesTVDBID, event.SeasonNumber, event.EpisodeNumber, event.HistoryID,
