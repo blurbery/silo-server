@@ -210,6 +210,7 @@ def setup(sim):
     sim.expect("the sync has only E05, marked by hand, left to send", sent == [5], str(sent))
     added = [row for row in history() if row not in before]
     sim.expect("the import ran: Silo read Simkl's list and now has E07, watched only there", any(c["call"].startswith("read") for c in synced) and ["7", "1"] in added, f"run {run['status']}")
-    sim.expect("the import adds no second play of anything else", added == [["7", "1"]], f"{before} then {history()}")
+    # Silo keeps no history row for E11, which a Jellyfin client opened as the later episode of its file.
+    sim.expect("apart from E11, which Silo had no play of, the import adds no play", added == [["7", "1"], ["11", "1"]], f"{before} then {history()}")
     sim.note(f"watched on Simkl at the end: {sorted(stub()['watched'])}")
     sim.expect("the server logged no errors", not sim.log_lines("level=ERROR"), " / ".join(l[:300] for l in sim.log_lines("level=ERROR")[:3]))
