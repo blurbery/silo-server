@@ -2413,6 +2413,7 @@ func (h *PlaybackHandler) finishCompatTerminalStage(
 	}
 	// The play's own stop goes out after the delay, or sooner if the client's
 	// Stopped report arrives meanwhile.
+	reportOthers()
 	time.AfterFunc(h.compatTerminalFallbackDelay(), func() {
 		h.deliverCompatTerminal(context.Background(), staged.ID, staged.CompatToken, false, staged.ExpiresAt, 0, true)
 		reportOthers()

@@ -2455,6 +2455,9 @@ func (s *Service) ScrobbleStop(ctx context.Context, event ScrobbleEvent) error {
 // that ScrobbleStop sends later. If the server dies in between, the sweep sends
 // it.
 func (s *Service) SaveSpannedStop(ctx context.Context, event ScrobbleEvent) error {
+	if event.SpannedBy != "" {
+		return nil
+	}
 	conns, err := s.repo.ListScrobbleConnections(ctx, event, false)
 	if err != nil {
 		return err

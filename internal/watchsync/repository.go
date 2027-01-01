@@ -1866,7 +1866,7 @@ func (r *PostgresRepository) ListScrobbleConnections(ctx context.Context, event 
 		WHERE user_id = $1 AND profile_id = $2 AND scrobble_enabled = true
 			-- The stop of a spanned episode is stored for a throttled connection
 			-- too. Nothing else would leave the sweep a trace of it.
-			AND ($5 <> '' OR rate_limited_until IS NULL OR rate_limited_until <= now())
+			AND ($5::text IS NOT NULL AND (rate_limited_until IS NULL OR rate_limited_until <= now()))
 			-- A reconnect may reuse the connection ID. Never route later
 			-- playback to a different account, or overwrite an active lease
 			-- with an asynchronous pause or resume.
