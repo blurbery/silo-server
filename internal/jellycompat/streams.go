@@ -2915,7 +2915,7 @@ func (h *PlaybackHandler) streamedPlayForReport(negotiated *PlaybackSession, req
 	// from an earlier play, whose late report must not take this one over.
 	// Callers sharing one API key also share a token, so a known device must
 	// match.
-	if play.UpstreamPlayMethod != string(playback.PlayDirect) || negotiated.CreatedAt.Before(play.CreatedAt) ||
+	if negotiated.CreatedAt.Before(play.CreatedAt) ||
 		(play.ClientDeviceID != "" && negotiated.ClientDeviceID != "" && play.ClientDeviceID != negotiated.ClientDeviceID) {
 		return nil, false
 	}
@@ -2923,11 +2923,13 @@ func (h *PlaybackHandler) streamedPlayForReport(negotiated *PlaybackSession, req
 	if source := findMediaSource(play, req.MediaSourceID); source != nil && !upstreamServesSource(play, *source) {
 		return nil, false
 	}
+	if linked, ok := h.playbackStore.Get(play.ClientPlaySessionID); ok && linked.CreatedAt.After(negotiated.CreatedAt) {
+		return nil, false
+	}
 	err = h.playbackStore.Update(play.ID, func(current *PlaybackSession) error {
 		// The client's own id stays, and a late report must not take the alias
 		// back from a newer negotiation, which may itself be gone by now.
-		if current.ClientPlaySessionID != "" && current.ClientPlaySessionID != negotiated.ID &&
-			(current.ClientNegotiatedAt.IsZero() || current.ClientNegotiatedAt.After(negotiated.CreatedAt)) {
+		if current.ClientPlaySessionID != play.ClientPlaySessionID && current.ClientPlaySessionID != negotiated.ID {
 			return errPlayAliasKept
 		}
 		current.ClientPlaySessionID = negotiated.ID
@@ -4402,7 +4404,6 @@ func (h *PlaybackHandler) createStaticPlaySession(ctx context.Context, session *
 	ps := &PlaybackSession{
 		ID:                  playSessionID,
 		CompatToken:         session.Token,
-		ClientDeviceID:      clientDeviceID,
 		ItemID:              detail.ContentID,
 		RouteItemID:         routeID,
 		ClientPlaySessionID: clientPlaySessionID,
