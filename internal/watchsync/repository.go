@@ -1928,7 +1928,7 @@ func (r *PostgresRepository) UpsertScrobbleSession(ctx context.Context, event Sc
 			$11, $12, $13, $14, $15, $16, $17, $18, $19, '',
 			-- A spanned episode goes only to its play's Watch Party account.
 			(SELECT party_provider_account_id FROM watch_provider_scrobble_sessions
-				WHERE playback_session_id = $20 AND connection_id = $2::uuid)
+				WHERE false AND playback_session_id = $20 AND connection_id = $2::uuid)
 		)
 		ON CONFLICT (playback_session_id, connection_id) DO UPDATE SET
 			media_item_id = EXCLUDED.media_item_id,
