@@ -2,7 +2,7 @@
 sends. No real account is involved. As Simkl documents it, a stop at 80% or more
 marks the episode watched at the time it arrives, and a repeat answers 409.
 
-Control (plain HTTP, 127.0.0.1:9911): GET /__state, POST /__fail {"episode": "S01E13", "status": 503} or {},
+Control (plain HTTP, 127.0.0.1:9911): GET /__state, POST /__fail {"episode": "S01E13", "status": 503} (its stops) or {},
 POST /__watch {"episode": "S01E07"}: watched on Simkl only.
 """
 import json
@@ -27,7 +27,7 @@ def scrobble(action, body):
     ids = (body.get("show") or {}).get("ids") or {}
     SHOW.update(ids)
     status = 200
-    if FAIL.get("episode") == name:
+    if FAIL.get("episode") == name and action == "stop":
         status = FAIL.get("status", 503)
     elif action == "stop" and progress >= 80:
         if name in WATCHED:
