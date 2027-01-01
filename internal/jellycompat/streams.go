@@ -2916,7 +2916,7 @@ func (h *PlaybackHandler) streamedPlayForReport(negotiated *PlaybackSession, req
 	// Callers sharing one API key also share a token, so a play whose device is
 	// known takes reports from that device only.
 	if play.UpstreamPlayMethod != string(playback.PlayDirect) || negotiated.CreatedAt.Before(play.CreatedAt) ||
-		(play.ClientDeviceID != "" && play.ClientDeviceID != negotiated.ClientDeviceID) {
+		(play.ClientDeviceID != "" && negotiated.ClientDeviceID != "" && play.ClientDeviceID != negotiated.ClientDeviceID) {
 		return nil, false
 	}
 	// The play may offer versions it isn't streaming.
@@ -2935,7 +2935,7 @@ func (h *PlaybackHandler) streamedPlayForReport(negotiated *PlaybackSession, req
 		return nil
 	})
 	// The play may also have ended since it was found.
-	if errors.Is(err, errPlayAliasKept) || errors.Is(err, ErrSessionNotFound) {
+	if errors.Is(err, errPlayAliasKept) {
 		return nil, false
 	}
 	if err == nil {
@@ -4562,7 +4562,6 @@ func (h *PlaybackHandler) resolvePlaybackRoute(r *http.Request, compatSession *S
 		// Remember the client's ID only after item and source validation.
 		if h.playbackStore.Update(playSession.ID, func(current *PlaybackSession) error {
 			current.ClientPlaySessionID = clientPlaySessionID
-			current.ClientNegotiatedAt = time.Time{}
 			return nil
 		}) == nil {
 			playSession.ClientPlaySessionID = clientPlaySessionID
