@@ -2404,7 +2404,7 @@ func (h *PlaybackHandler) finishCompatTerminalStage(
 	}
 	if !cleanupDone {
 		reportOthers := h.finishPlaySession(ctx, staged, upstreamSession, transcodeNodeURL)
-		defer reportOthers()
+		reportOthers()
 	}
 	if authoritative {
 		h.deliverCompatTerminalDetached(ctx, staged.ID, staged.CompatToken, true, staged.ExpiresAt, true)
