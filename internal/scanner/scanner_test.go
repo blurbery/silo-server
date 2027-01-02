@@ -35,9 +35,9 @@ func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 		"Kids/Shorts/Season 01/Shorts S01E01.mkv":    "",
 		"Kids/Shorts/Season 01/02 - Second.mkv":      "",
 
-		"Web/Season 01/Web S01E01.mkv":                           "",
-		"Web/Extras/Webisodes/Season 01/Webisodes S01E01.mkv":    "",
-		"Web/Extras/Season 01/Season 01 - Behind the Scenes.mkv": "",
+		"Web/Season 01/Web S01E01.mkv":                               "",
+		"Web/Extras/Webisodes/Season 01/Disc 1/Webisodes S01E01.mkv": "",
+		"Web/Extras/Season 01/Season 01 - Behind the Scenes.mkv":     "",
 
 		"Toons/Other Show S01E01.mkv":              "",
 		"Toons/Shorts/Season 01/Shorts S01E01.mkv": "",

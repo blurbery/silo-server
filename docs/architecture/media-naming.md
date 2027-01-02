@@ -66,9 +66,9 @@ holding a loose file (`Kids/Other Show S01E01.mkv`) still keeps
 (ignoring loose files in it), the scanner checks the owner belongs to one show and holds no
 other. This includes a series inside the extras folder
 (`Show/Extras/Webisodes/Season 01/Webisodes S01E01.mkv`); then season folders in `Show/Extras/`
-stay a series because the extras would have no single owner. In a flat show (episodes directly in
-its folder), only numbered or coded clips in those season folders become a series; unnumbered
-clips stay extras.
+stay a series because the extras would have no single owner. Inside extras folders the scanner
+looks up to six levels down. In a flat show (episodes directly in its folder), only numbered or
+coded clips in those season folders become a series; unnumbered clips stay extras.
 
 A full scan, a subtree scan of the extras folder, and a single-file event apply the same test;
 the last two read the filesystem. A show folder with no episodes yet owns nothing, so its

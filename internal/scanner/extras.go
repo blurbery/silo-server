@@ -50,6 +50,11 @@ const showEvidenceDepth = 3
 // kept in a subfolder (Trek/Spin-offs/Next/Season 01/episode.mkv).
 const singleShowDepth = showEvidenceDepth + 1
 
+// nestedSeriesDepth is the same bound for a series inside a show's extras
+// folder (Show/Extras/Webisodes/Season 01/Disc 1/episode.mkv). Every scan uses
+// it, so a file event and a full scan agree.
+const nestedSeriesDepth = singleShowDepth + 2
+
 // extrasClassifier classifies walked paths as local extras using the
 // library's structure. A convention-named directory ("Other", "Trailers",
 // "Extras", ...) only counts as an extras dir when it is owned by a title
@@ -277,7 +282,7 @@ func (c *extrasClassifier) belongsToShow(dir string) bool {
 		earlier := c.probeErr
 		rules, ignored, err := scanRootIgnoreRules(dir, c.libraryRoots)
 		if c.probeErr = err; err == nil && !ignored {
-			c.walkMedia(dir, singleShowDepth, rules, visit)
+			c.walkMedia(dir, nestedSeriesDepth, rules, visit)
 		}
 		if belongs {
 			c.probeErr = nil
@@ -302,6 +307,9 @@ func (c *extrasClassifier) belongsToShow(dir string) bool {
 // dir's extras folders for classify to make it an extra
 // (Show/Extras/Webisodes/Season 01/Webisodes S01E01.mkv), or "".
 func (c *extrasClassifier) seriesInsideExtras(file, dir string) string {
+	if rel, err := filepath.Rel(dir, file); err != nil || strings.Count(rel, string(filepath.Separator)) >= nestedSeriesDepth {
+		return ""
+	}
 	inExtras := false
 	for folder, depth := filepath.Dir(file), 0; len(folder) > len(dir); folder, depth = filepath.Dir(folder), depth+1 {
 		if extrasDirKinds[normalizeScannerDirLabel(filepath.Base(folder))] != "" {
