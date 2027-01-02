@@ -197,10 +197,22 @@
       "value": "Tentar novamente"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Exibido em"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Não foi possível carregar os episódios."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Lançamento"
     }
   ],
   "error.account_disabled": [
@@ -4609,6 +4621,12 @@
     {
       "type": 0,
       "value": "Não há programação para este canal neste horário."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Reprise"
     }
   ],
   "tv.guide.noListings": [
@@ -80677,6 +80695,18 @@
       "value": "Mostrar na rede local"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Intervalos CIDR separados por vírgula que contam como locais para os limites de taxa de bits e a qualidade Auto, além dos intervalos privados."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Redes locais"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -133168,6 +133198,291 @@
     {
       "type": 0,
       "value": "Nome de usuário"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Todas as séries"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livro"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " de livros"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livros"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Detalhes do livro"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "Livro "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " de "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Continuar ouvindo"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Continuar lendo"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Concluídos"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livro concluído"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " de livros concluídos"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livros concluídos"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Concluídos em "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " fora da biblioteca"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " fora da biblioteca"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " fora da biblioteca"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Fora da biblioteca: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Mais em andamento"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Próximo"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Próximo: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Atual"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "Na sua lista para assistir"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Ouvir audiolivro"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "Abrir e-book"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Adicionado recentemente"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Mostrar mais"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Começar a ouvir"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Começar a ler"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Começar uma série"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Ver tudo"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Lista para assistir"
     }
   ],
   "web.calendar.allLibraries": [

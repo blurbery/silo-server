@@ -197,10 +197,22 @@
       "value": "Bandyti dar kartą"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Parodyta"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Nepavyko įkelti epizodų."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Išleista"
     }
   ],
   "error.account_disabled": [
@@ -4673,6 +4685,12 @@
     {
       "type": 0,
       "value": "Šiuo metu apie šio kanalo programą informacijos nėra."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Pakartojimas"
     }
   ],
   "tv.guide.noListings": [
@@ -89087,6 +89105,18 @@
       "value": "Rodyti vietiniame tinkle"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Kableliais atskirti CIDR diapazonai, kurie, be privačiųjų diapazonų, laikomi vietiniais taikant bitų spartos apribojimus ir kokybę „Auto“."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Vietiniai tinklai"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -145983,6 +146013,348 @@
     {
       "type": 0,
       "value": "Naudotojo vardas"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Visos serijos"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knyga"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygos"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygos"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygų"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Knygos informacija"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "Serijos „"
+    },
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": "“ knyga Nr. "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Tęsti klausymą"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Tęsti skaitymą"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Baigta"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Baigta "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knyga"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Baigtos "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygos"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Baigta "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygos"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Baigta "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygų"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Baigta "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " m."
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygos nėra bibliotekoje"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygų nėra bibliotekoje"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygos nėra bibliotekoje"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " knygų nėra bibliotekoje"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Nėra bibliotekoje: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Kitos pradėtos knygos"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Kita"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Kita: „"
+    },
+    {
+      "type": 1,
+      "value": "title"
+    },
+    {
+      "type": 0,
+      "value": "“"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Dabar"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "Jūsų žiūrėjimo sąraše"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Klausytis audioknygos"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "Atidaryti e. knygą"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Neseniai pridėta"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Rodyti daugiau"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Pradėti klausytis"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Pradėti skaityti"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Pradėti seriją"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Rodyti viską"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Žiūrėjimo sąrašas"
     }
   ],
   "web.calendar.allLibraries": [

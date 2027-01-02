@@ -197,10 +197,22 @@
       "value": "ลองอีกครั้ง"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "ออกอากาศ"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "โหลดตอนไม่ได้"
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "วันที่ออกฉาย"
     }
   ],
   "error.account_disabled": [
@@ -4525,6 +4537,12 @@
     {
       "type": 0,
       "value": "ไม่มีข้อมูลรายการของช่องนี้ในช่วงเวลานี้"
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "ออกอากาศซ้ำ"
     }
   ],
   "tv.guide.noListings": [
@@ -66972,6 +66990,18 @@
       "value": "แสดงในเครือข่ายภายใน"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "ช่วง CIDR ที่คั่นด้วยเครื่องหมายจุลภาคซึ่งนับเป็นเครือข่ายภายในสำหรับขีดจำกัดบิตเรตและคุณภาพ “อัตโนมัติ” เพิ่มเติมจากช่วงที่อยู่ส่วนตัว"
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "เครือข่ายภายใน"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -113261,6 +113291,233 @@
     {
       "type": 0,
       "value": "ชื่อผู้ใช้"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "หนังสือชุดทั้งหมด"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " เล่ม"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "รายละเอียดหนังสือ"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "เล่มที่ "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " ในชุด "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "ฟังต่อ"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "อ่านต่อ"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "จบแล้ว"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "จบแล้ว "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " เล่ม"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "จบในปี "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "ไม่มีในคลัง "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " เล่ม"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "ไม่มีในคลัง: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "เล่มอื่นที่เริ่มไว้"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "ถัดไป"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "ถัดไป: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "ตอนนี้"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "อยู่ในรายการที่อยากดู"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "ฟังหนังสือเสียง"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "เปิดอีบุ๊ก"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "เพิ่มล่าสุด"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "แสดงเพิ่มเติม"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "เริ่มฟัง"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "เริ่มอ่าน"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "เริ่มอ่านหนังสือชุด"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "ดูทั้งหมด"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "รายการที่อยากดู"
     }
   ],
   "web.calendar.allLibraries": [

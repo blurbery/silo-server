@@ -197,10 +197,22 @@
       "value": "重试"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "播出时间"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "无法加载剧集。"
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "上映日期"
     }
   ],
   "error.account_disabled": [
@@ -4537,6 +4549,12 @@
     {
       "type": 0,
       "value": "此频道在这个时段没有节目信息。"
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "重播"
     }
   ],
   "tv.guide.noListings": [
@@ -66364,6 +66382,18 @@
       "value": "在本地网络中显示"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "除私有地址段外，还会被视为本地网络的CIDR范围（以逗号分隔），用于码率限制和“自动”画质。"
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "本地网络"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -112503,6 +112533,233 @@
     {
       "type": 0,
       "value": "用户名"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "全部系列"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "本书"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "图书详情"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": "第"
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": "本"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "继续收听"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "继续阅读"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "已完成"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "已完成"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "本"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": "年已完成"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "媒体库中缺少"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "本"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "媒体库中缺少："
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "更多进行中"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "下一本"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "下一本："
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "当前"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "在你的待看清单中"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "收听有声书"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "打开电子书"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "最近添加"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "显示更多"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "开始收听"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "开始阅读"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "开始一个系列"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "查看全部"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "待看清单"
     }
   ],
   "web.calendar.allLibraries": [

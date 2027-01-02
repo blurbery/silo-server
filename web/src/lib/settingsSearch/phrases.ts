@@ -1695,6 +1695,15 @@ export const SETTINGS_SEARCH_PHRASES: SettingsSearchPhrases = {
         "known proxies",
         "real visitor address",
       ],
+      "web.admin.settings.general.network.localNetworks.label": [
+        "device at home counts as remote",
+        "activity says remote but i'm home",
+        "home devices get the remote limit",
+        "treat vpn clients as local",
+        "count ipv6 address as local",
+        "lan networks",
+        "local subnets",
+      ],
       "web.admin.settings.general.database.group": [
         "postgresql settings",
         "sql connection",

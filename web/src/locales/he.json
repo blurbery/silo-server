@@ -197,10 +197,22 @@
       "value": "ניסיון חוזר"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "תאריך שידור"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "לא ניתן היה לטעון את הפרקים."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "תאריך יציאה"
     }
   ],
   "error.account_disabled": [
@@ -4597,6 +4609,12 @@
     {
       "type": 0,
       "value": "אין מידע במדריך על הערוץ הזה בשעה זו."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "שידור חוזר"
     }
   ],
   "tv.guide.noListings": [
@@ -79813,6 +79831,18 @@
       "value": "הצגה ברשת המקומית"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "טווחי CIDR מופרדים בפסיקים שנחשבים מקומיים לצורך מגבלות קצב הסיביות והאיכות ”אוטומטי”, בנוסף לטווחים הפרטיים."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "רשתות מקומיות"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -132632,6 +132662,290 @@
     {
       "type": 0,
       "value": "שם משתמש"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "כל הסדרות"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "ספר אחד"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ספרים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ספרים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "פרטי הספר"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "ספר "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " בסדרה "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "המשך האזנה"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "המשך קריאה"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "הושלמו"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הושלם ספר אחד"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הושלמו "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ספרים"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "הושלמו "
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ספרים"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "הושלמו ב-"
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "ספר אחד חסר בספרייה"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ספרים חסרים בספרייה"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " ספרים חסרים בספרייה"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "לא בספרייה: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "עוד ספרים שהתחלת"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "הבא"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "הבא: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "עכשיו"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "ברשימת הצפייה שלך"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "האזנה לספר השמע"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "פתיחת הספר האלקטרוני"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "נוסף לאחרונה"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "הצגת עוד"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "התחלת האזנה"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "התחלת קריאה"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "התחלת סדרה"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "הצגת הכול"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "רשימת צפייה"
     }
   ],
   "web.calendar.allLibraries": [

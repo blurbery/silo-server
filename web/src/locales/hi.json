@@ -197,10 +197,22 @@
       "value": "फिर से कोशिश करें"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "प्रसारण"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "एपिसोड लोड नहीं किए जा सके।"
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "रिलीज़ की तारीख"
     }
   ],
   "error.account_disabled": [
@@ -4585,6 +4597,12 @@
     {
       "type": 0,
       "value": "इस समय इस चैनल के लिए गाइड में कोई जानकारी नहीं है।"
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "दोबारा प्रसारण"
     }
   ],
   "tv.guide.noListings": [
@@ -72816,6 +72834,18 @@
       "value": "लोकल नेटवर्क पर दिखाएँ"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "कॉमा से अलग की गई CIDR रेंज, जिन्हें प्राइवेट रेंज के अलावा बिटरेट सीमाओं और “ऑटो” क्वालिटी के लिए लोकल माना जाता है।"
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "लोकल नेटवर्क"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -121846,6 +121876,254 @@
     {
       "type": 0,
       "value": "उपयोगकर्ता नाम"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "सभी सीरीज़"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताब"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताबें"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "किताब की जानकारी"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": " की किताब "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "सुनना जारी रखें"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "पढ़ना जारी रखें"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "पूर्ण"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताब पूरी हुई"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताबें पूरी हुईं"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " में पूरी हुई किताबें"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " लाइब्रेरी में नहीं"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " लाइब्रेरी में नहीं"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "लाइब्रेरी में नहीं: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "अन्य जारी किताबें"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "अगली"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "अगली: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "अभी"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "आपकी वॉचलिस्ट में"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "ऑडियोबुक सुनें"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "ई-बुक खोलें"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "हाल ही में जोड़ी गई"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "और दिखाएँ"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "सुनना शुरू करें"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "पढ़ना शुरू करें"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "कोई सीरीज़ शुरू करें"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "सभी देखें"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "वॉचलिस्ट"
     }
   ],
   "web.calendar.allLibraries": [

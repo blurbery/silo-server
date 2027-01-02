@@ -60,7 +60,7 @@ var serverSpecificSettings = append(strings.Fields(`
 // restoredSettings are the keys and prefixes restored as the backup has
 // them.
 var restoredSettings = append(strings.Fields(`
-	server.lan_discovery server.log_level server.log_quiet
+	server.lan_discovery server.log_level server.log_quiet clientip.local_networks
 	branding. overlays. defaults.
 	opslog. policy. auth. password_reset. media_servers.
 	access. catalog. metadata. scanner. matcher. subtitles.
