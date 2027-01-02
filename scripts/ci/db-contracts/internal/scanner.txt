@@ -84,6 +84,10 @@
 # Replacing a multi-episode file must not put an old show back in Recently Added.
 ./internal/scanner TestMultiEpisodeReplacementKeepsAddedDatesDB
 
+# A later episode of a missing combined file must keep its added date when the
+# file turns up under another title, and when it goes back.
+./internal/scanner TestStandInKeepsSpannedEpisodeDatesDB
+
 # An edit made without a lock survives an info file written again with the same content.
 ./internal/scanner TestBookFilesChangeOnlyWhatTheySayDB
 

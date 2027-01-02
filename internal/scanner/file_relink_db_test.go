@@ -802,6 +802,88 @@ func seedRelinkTitle(t *testing.T, pool *pgxpool.Pool, repo *FileRepository, tc 
 	return contentID, episodeID
 }
 
+// A missing multi-episode file holds each later episode's added date. Found at
+// another title's path, it leaves the dates with its stand-in, and takes them
+// back with its old path.
+func TestStandInKeepsSpannedEpisodeDatesDB(t *testing.T) {
+	ctx := t.Context()
+	pool := newScannerTestPool(t)
+	root := t.TempDir()
+	folderID := seedDeadRootTestFolder(t, pool, "series", fmt.Sprintf("span-stand-in-%d", time.Now().UnixNano()))
+	folder := &models.MediaFolder{ID: folderID, Type: "series", Paths: []string{root}}
+	repo := NewFileRepository(pool)
+	s := NewScanner(repo, "", nil, 2, false, time.Hour)
+	s.SetMetadataQueueProducer(&relinkQueue{})
+	scan := func() {
+		t.Helper()
+		if _, err := s.ScanFolder(ctx, folder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	from := filepath.Join(root, "Show", "Season 1", "Show S01E01-E02.mkv")
+	to := filepath.Join(root, "Other", "Season 1", "Other S01E01.mkv")
+	away := filepath.Join(t.TempDir(), "away.mkv")
+	writeRelinkTestMedia(t, from, 1)
+	writeRelinkTestMedia(t, filepath.Join(root, "Keeper", "Season 1", "Keeper S01E01.mkv"), 9)
+	scan()
+	original, err := repo.GetByPath(ctx, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := strconv.FormatInt(20_000_000+time.Now().UnixNano()%80_000_000, 10)
+	series, first := seedRelinkItem(t, pool, "series", provider)
+	second := first + "-second"
+	exec(`INSERT INTO episodes (content_id, series_id, season_number, episode_number) VALUES ($1, $2, 1, 2)`, second, series)
+	exec(`UPDATE media_files SET content_id = $2, episode_id = $3 WHERE id = $1`, original.ID, series, first)
+	exec(`INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, series, folderID)
+	want := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
+	exec(`INSERT INTO episode_libraries (episode_id, media_folder_id, first_seen_at)
+		VALUES ($1, $3, '2026-10-01 00:00Z'), ($2, $3, $4)`, first, second, folderID, want)
+
+	rename(from, away)
+	scan()
+	rename(away, to)
+	scan()
+	standIn, err := repo.GetByPath(ctx, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if standIn.ID == original.ID || relinkStandInFor(t, pool, standIn.ID) != original.ID {
+		t.Fatalf("old path holds row %d, want a stand-in for %d", standIn.ID, original.ID)
+	}
+	var held time.Time
+	if err := pool.QueryRow(ctx, `SELECT first_seen_at FROM spanned_episode_holds WHERE episode_id = $1 AND media_file_id = $2`,
+		second, standIn.ID).Scan(&held); err != nil || !held.Equal(want) {
+		t.Fatalf("stand-in holds %v for the second episode, want %v: %v", held, want, err)
+	}
+
+	other, otherEpisode := seedRelinkItem(t, pool, "series", provider+"9")
+	exec(`UPDATE media_files SET content_id = $2, episode_id = $3 WHERE id = $1`, original.ID, other, otherEpisode)
+	rename(to, from)
+	scan()
+	var got time.Time
+	if err := pool.QueryRow(ctx, `SELECT first_seen_at FROM episode_libraries WHERE episode_id = $1 AND media_folder_id = $2`,
+		second, folderID).Scan(&got); err != nil || !got.Equal(want) {
+		t.Fatalf("second episode added %v after the file took its path back, want %v: %v", got, want, err)
+	}
+}
+
 // relinkArtifacts counts the subtitle timing and trickplay rows of a file.
 func relinkArtifacts(t *testing.T, pool *pgxpool.Pool, fileID int) (timings, trickplay int) {
 	t.Helper()

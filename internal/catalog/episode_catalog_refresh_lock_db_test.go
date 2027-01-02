@@ -306,6 +306,49 @@ func testHeldDateRestore(t *testing.T, linkFromWriter bool) {
 	}
 }
 
+// The trash sweep deletes a multi-episode file's held dates and then needs the
+// later episode, which a link being restored has already locked.
+func TestSpannedEpisodeRestoreDuringSweepPostgres(t *testing.T) {
+	f := newEpisodeCatalogRaceFixture(t)
+	ctx := t.Context()
+	later := f.episode + "-later"
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO episodes(content_id,series_id,season_number,episode_number) SELECT $2,series_id,1,2 FROM episodes WHERE content_id=$1", f.episode, later)
+	exec("UPDATE media_files SET multi_episode_start=1, multi_episode_end=2, missing_since=now() WHERE id=$1", f.files[0])
+	var folder int
+	if err := f.pool.QueryRow(ctx, `INSERT INTO episode_libraries(episode_id,media_folder_id,first_seen_at)
+		SELECT $2, media_folder_id, '2026-10-03 00:00Z' FROM media_files WHERE id=$1 RETURNING media_folder_id`, f.files[0], later).Scan(&folder); err != nil {
+		t.Fatal(err)
+	}
+	exec("DELETE FROM episode_libraries WHERE episode_id=$1", later)
+
+	link, pid := f.begin(t)
+	if _, err := link.Exec(ctx, "SELECT 1 FROM episodes WHERE content_id=$1 FOR NO KEY UPDATE", later); err != nil {
+		t.Fatal(err)
+	}
+	sweep := f.updateBehind(t, pid, "DELETE FROM media_files WHERE id=$1", f.files[0])
+	if _, err := link.Exec(ctx, restoreEpisodeLink, later, folder); err != nil {
+		t.Fatalf("restoring the link during the sweep: %v", err)
+	}
+	if err := link.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sweep; err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	var kept bool
+	if err := f.pool.QueryRow(ctx, `SELECT first_seen_at = '2026-10-03 00:00Z' AND NOT EXISTS (
+			SELECT 1 FROM spanned_episode_holds WHERE episode_id=$1)
+		FROM episode_libraries WHERE episode_id=$1`, later).Scan(&kept); err != nil || !kept {
+		t.Fatalf("the later episode lost its date or kept a hold: %v", err)
+	}
+}
+
 // Changing the middle bitrate leaves both extrema unchanged. A writer with
 // an older snapshot then lowers the maximum below that new middle value.
 func TestEpisodeFileSortUnchangedExtremaPostgres(t *testing.T) {

@@ -327,12 +327,14 @@ func TestBusyEpisodeSortStartupDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
-	// Leave only the two deferrable migrations pending. Later required
-	// migrations can need the same writer lock and cannot be deferred.
+	// Leave the two deferrable migrations pending, and a later required one
+	// that the busy startup must still apply. Other required migrations can
+	// need the writer's lock and cannot be deferred.
+	const laterRequired = 20261229231504
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []int64{episodeSortIndexesVersion, episodeSortKeysVersion} {
+	for _, version := range []int64{laterRequired, episodeSortIndexesVersion, episodeSortKeysVersion} {
 		if _, err := p.ApplyVersion(ctx, version, false); err != nil {
 			t.Fatal(err)
 		}
@@ -361,6 +363,9 @@ func TestBusyEpisodeSortStartupDB(t *testing.T) {
 	}
 	const writer = "LOCK media_files IN ROW EXCLUSIVE MODE"
 	boot(writer, 0, StartupOptions{})
+	if !tablePresent(t, pool, "notification_first_scans") {
+		t.Fatal("the busy startup skipped a required migration after the deferred ones")
+	}
 	// On another busy boot, avoid a redundant pre-upgrade backup.
 	boot(writer, 0, StartupOptions{BeforeMigrate: noBackupExpected(t)})
 	boot("", 2, StartupOptions{})

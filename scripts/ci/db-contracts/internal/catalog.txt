@@ -95,6 +95,9 @@
 ./internal/catalog TestSemanticCoverageKeepsTitlesWithoutEmbeddingDB
 # A library page lists titles of another library.
 ./internal/catalog TestSingleLibraryCursorPagesStayInLibraryDB
+# A scan fails when it restores a later episode of a combined file while the
+# trash sweep deletes that file.
+./internal/catalog TestSpannedEpisodeRestoreDuringSweepPostgres
 # Viewers see a title from a wrong match, lose a translated description, or
 # can't search for a title they see.
 ./internal/catalog TestUpsertDescriptionsForIdentityDB

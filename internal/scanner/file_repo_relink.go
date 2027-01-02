@@ -221,6 +221,7 @@ func (r *FileRepository) ReclaimStandIn(ctx context.Context, standInID int, move
 	var heldItem, heldEpisode *time.Time
 	var heldEpisodeRun *string
 	var partIndex, partTotal, episodeStart, episodeEnd *int
+	var heldSpanned []byte
 	// The stand-in's downloads come back to the row before the delete would
 	// cascade them away; nothing commits unless the stand-in is deleted and
 	// the row moves.
@@ -236,12 +237,14 @@ func (r *FileRepository) ReclaimStandIn(ctx context.Context, standInID int, move
 			held_item_first_seen_at, held_episode_first_seen_at, held_episode_first_seen_scan_run_id,
 			edition_raw, edition_key, edition_confidence, edition_source,
 			presentation_kind, presentation_group_key, presentation_part_index, presentation_part_total,
-			multi_episode_start, multi_episode_end`,
+			multi_episode_start, multi_episode_end,
+			(SELECT jsonb_agg(h) FROM spanned_episode_holds h WHERE h.media_file_id = media_files.id)`,
 		standInID, moved.ID, mf.FilePath,
 	).Scan(&links.contentID, &links.episodeID, &links.seasonNumber, &links.episodeNumber, &links.createdAt,
 		&links.firstSeenScanRunID, &heldItem, &heldEpisode, &heldEpisodeRun,
 		&mf.EditionRaw, &mf.EditionKey, &mf.EditionConfidence, &mf.EditionSource,
-		&mf.PresentationKind, &mf.PresentationGroupKey, &partIndex, &partTotal, &episodeStart, &episodeEnd)
+		&mf.PresentationKind, &mf.PresentationGroupKey, &partIndex, &partTotal, &episodeStart, &episodeEnd,
+		&heldSpanned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, true, nil
 	}
@@ -262,6 +265,15 @@ func (r *FileRepository) ReclaimStandIn(ctx context.Context, standInID int, move
 			SET held_item_first_seen_at = $2, held_episode_first_seen_at = $3, held_episode_first_seen_scan_run_id = $4
 			WHERE id = $1`, moved.ID, heldItem, heldEpisode, heldEpisodeRun); err != nil {
 			return false, false, fmt.Errorf("restoring held first-seen dates: %w", err)
+		}
+	}
+	if heldSpanned != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO spanned_episode_holds (episode_id, media_file_id, first_seen_at, first_seen_scan_run_id)
+			SELECT episode_id, $1, first_seen_at, first_seen_scan_run_id
+			FROM jsonb_populate_recordset(NULL::spanned_episode_holds, $2)
+			ON CONFLICT (episode_id, media_file_id) DO NOTHING`, moved.ID, heldSpanned); err != nil {
+			return false, false, fmt.Errorf("restoring spanned episodes' held dates: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -362,6 +374,14 @@ func moveRowToTitle(ctx context.Context, tx pgx.Tx, moved *scanStateFile, mf mod
 			)
 		  )
 		RETURNING id
+	),
+	-- The relink trigger drops the row's own holds after this statement, which
+	-- still reads them here.
+	parked_dates AS (
+		INSERT INTO spanned_episode_holds (episode_id, media_file_id, first_seen_at, first_seen_scan_run_id)
+		SELECT h.episode_id, l.id, h.first_seen_at, h.first_seen_scan_run_id
+		FROM spanned_episode_holds h, left_behind l
+		WHERE h.media_file_id = $1
 	),
 	-- A download was authorized for the title it names, so it stays with that
 	-- title: downloads of another title than the row's new one move to the

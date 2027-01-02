@@ -2,13 +2,17 @@
 -- The foreign keys and triggers need these locks. A scan can write the
 -- tables in a different order. Release the whole set on a short wait so
 -- the scan can finish, then retry within the normal migration deadline.
+-- PostgreSQL cancels an autovacuum only for a session that has waited
+-- deadlock_timeout (1 second by default), so every tenth wait outlasts that.
 -- +goose StatementBegin
 DO $$
 DECLARE
     previous_timeout text := current_setting('lock_timeout');
+    attempt integer := 0;
 BEGIN
-    SET LOCAL lock_timeout = '100ms';
     LOOP
+        attempt := attempt + 1;
+        PERFORM set_config('lock_timeout', CASE WHEN attempt % 10 = 0 THEN '2s' ELSE '100ms' END, true);
         BEGIN
             LOCK TABLE public.media_files, public.episodes, public.scan_runs, public.episode_libraries
                 IN SHARE ROW EXCLUSIVE MODE;
@@ -109,9 +113,16 @@ BEGIN
         WHERE episode_id = NEW.episode_id AND media_folder_id = NEW.media_folder_id
           AND first_seen_at > held.first_seen_at;
     END IF;
-    DELETE FROM public.spanned_episode_holds h USING public.media_files mf
-    WHERE h.episode_id = NEW.episode_id AND h.media_file_id = mf.id
-      AND mf.media_folder_id = NEW.media_folder_id;
+    -- The trash sweep deletes a file's holds and then waits for this episode,
+    -- which this insert has locked. Leave it the holds it already has.
+    DELETE FROM public.spanned_episode_holds
+    WHERE (episode_id, media_file_id) IN (
+        SELECT h.episode_id, h.media_file_id
+        FROM public.spanned_episode_holds h
+        JOIN public.media_files mf ON mf.id = h.media_file_id
+        WHERE h.episode_id = NEW.episode_id AND mf.media_folder_id = NEW.media_folder_id
+        FOR UPDATE OF h SKIP LOCKED
+    );
     RETURN NULL;
 END;
 $$;
