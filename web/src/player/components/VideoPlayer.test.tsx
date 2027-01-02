@@ -234,6 +234,10 @@ vi.mock("../hooks/useSubtitleDelay", async () => {
 const subtitleBrightness = vi.hoisted(() => ({
   value: { sdr: 100, hdr: 100, dolbyVision: 100 },
 }));
+const publicServer = vi.hoisted(() => ({ url: null as string | null }));
+vi.mock("@/hooks/queries/serverConnections", () => ({
+  usePublicServerURL: () => ({ data: publicServer.url }),
+}));
 vi.mock("@/hooks/queries/subtitleBrightness", () => ({
   useSubtitleBrightnessSetting: () => ({ brightness: subtitleBrightness.value }),
 }));
@@ -249,6 +253,7 @@ vi.mock("../hooks/useSubtitleLayout", () => ({
 }));
 vi.mock("hls.js", () => ({
   default: class MockHls {
+    static DefaultConfig = { streamController: class {} };
     static Events = {
       ERROR: "error",
       MANIFEST_PARSED: "manifestParsed",
@@ -1408,6 +1413,57 @@ describe("VideoPlayer session end", () => {
     },
   );
 
+  // Either result keeps the session open. Only completion tells the server
+  // to show the session as playing.
+  it.each([
+    { deadline: undefined, before: 2_900 },
+    { deadline: 1_800, before: 1_700 },
+  ])("rejects a still-pending remote resume before $before ms", async ({ deadline, before }) => {
+    const { container } = renderPlayer();
+    const play = vi.spyOn(container.querySelector("video")!, "play");
+    play.mockReturnValue(new Promise(() => {}));
+    const answered = vi.fn();
+    vi.useFakeTimers();
+    try {
+      void Promise.resolve(
+        realtimeOptions.current!.onCommand({
+          type: "command",
+          session_id: "session-1",
+          command_id: "resume-1",
+          name: "unpause",
+          deadline_ms: deadline,
+        }),
+      ).then(
+        () => answered("completed"),
+        () => answered("rejected"),
+      );
+      expect(play).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(before);
+      expect(answered).toHaveBeenCalledExactlyOnceWith("rejected");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not confirm a remote resume that settles after a newer pause", async () => {
+    const { container } = renderPlayer();
+    const video = container.querySelector("video")!;
+    const paused = vi.spyOn(video, "paused", "get").mockReturnValue(false);
+    vi.spyOn(video, "pause").mockImplementation(() => {
+      paused.mockReturnValue(true);
+    });
+    let finishStart!: () => void;
+    vi.spyOn(video, "play").mockReturnValue(
+      new Promise<void>((resolve) => (finishStart = resolve)),
+    );
+    const { onCommand } = realtimeOptions.current!;
+    const command = { type: "command", session_id: "session-1" } as const;
+    const resumed = onCommand({ ...command, command_id: "resume-1", name: "unpause" });
+    await onCommand({ ...command, command_id: "pause-2", name: "pause" });
+    finishStart();
+    await expect(resumed).rejects.toThrow();
+  });
+
   // The server ends the session while a minimize is still finishing: the
   // minimized player must still leave once the minimize is done.
   it("leaves when the session ends while the player is minimizing", async () => {
@@ -1486,6 +1542,23 @@ describe("VideoPlayer recap auto-skip", () => {
     fireFrameTimeUpdate(video);
 
     expect(onSeek).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Skip Recap" })).toBeTruthy();
+  });
+
+  // The automatic skip does not try again, so the pill is the way past.
+  it("offers Skip Recap when the automatic skip was refused", async () => {
+    const onReanchorSeek = vi.fn(() => false);
+    await playTo(101, {
+      plan: fixturePlanV3({
+        ...directPlan,
+        delivery: "server_remux_progressive",
+        timeline: { ...directPlan.timeline, can_seek_anywhere: false },
+      }),
+      onReanchorSeek,
+    });
+
+    expect(onReanchorSeek).toHaveBeenCalledExactlyOnceWith(recap.end);
+    expect(await screen.findByRole("button", { name: "Skip Recap" })).toBeTruthy();
   });
 
   it("skips the recap of another version than the one the jumped-to line is in", async () => {
@@ -1498,6 +1571,90 @@ describe("VideoPlayer recap auto-skip", () => {
     await playTo(101, { initialPosition: 20, lineSeconds: 22, lineFileId: 7 });
 
     expect(onSeek).toHaveBeenCalledExactlyOnceWith(recap.end);
+  });
+});
+
+describe("VideoPlayer skip pills", () => {
+  const PROMPT_MS = 10_000;
+  const onSeek = vi.fn();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onSeek.mockClear();
+    hlsJS.supported = false;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function play(overrides: Partial<Parameters<typeof VideoPlayer>[0]>) {
+    const { container } = renderPlayer({ onSeek, ...overrides });
+    const video = container.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const at = (seconds: number) => {
+      video.currentTime = seconds;
+      fireFrameTimeUpdate(video);
+    };
+    await advance(0);
+    fireEvent.loadedMetadata(video);
+    fireFrameTimeUpdate(video);
+    fireEvent.playing(video);
+    onSeek.mockClear();
+    return { advance, at, pill: (name: string) => screen.queryByRole("button", { name }) };
+  }
+
+  it("gives Space and Escape to the credits pill only while its timer runs", async () => {
+    const credits = { start: 20, end: 50 };
+    const { advance, at, pill } = await play({ credits });
+    const press = (key: string) => fireEvent.keyDown(document.body, { key });
+
+    at(21);
+    await advance(PROMPT_MS);
+    press(" ");
+    expect(onSeek).not.toHaveBeenCalled();
+
+    at(5);
+    at(21);
+    press(" ");
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(credits.end);
+    expect(pill("Skip Credits")).toBeNull();
+  });
+
+  it("leaves focus on another control when the range ends", async () => {
+    const { at } = await play({ credits: { start: 20, end: 50 } });
+    at(21);
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    elsewhere.focus();
+
+    at(50);
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("gives a recap that starts under the intro pill its full time afterwards", async () => {
+    const { advance, at, pill } = await play({
+      intro: { start: 10, end: 60 },
+      recap: { start: 12, end: 40 },
+    });
+    at(11);
+    at(13);
+    expect(pill("Skip Intro")).not.toBeNull();
+    expect(pill("Skip Recap")).toBeNull();
+
+    await advance(PROMPT_MS);
+    expect(pill("Skip Intro")).toBeNull();
+    await advance(PROMPT_MS - 1);
+    expect(pill("Skip Recap")).not.toBeNull();
+    await advance(1);
+    expect(pill("Skip Recap")).toBeNull();
   });
 });
 
@@ -1642,6 +1799,37 @@ describe("VideoPlayer Watch Companion", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Watch Companion" }));
 
     expect(card.getAttribute("aria-hidden"), "the card while the panel is open").toBe("true");
+  });
+
+  it("keeps the controls while the host picks an invite address, and only then", async () => {
+    publicServer.url = "https://silo.example.com";
+    onTestFinished(() => void (publicServer.url = null));
+    const connection = roomConnection();
+    const { container } = renderPlayer({
+      watchTogetherRoomId: "room-1",
+      watchTogetherConnection: {
+        ...connection,
+        room: {
+          ...connection.room!,
+          self_can_manage_room: true,
+          invite_path: "/rooms/join?token=t",
+        },
+      },
+    });
+    const video = container.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.play(video);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.click(screen.getByRole("button", { name: "Copy invite link" }));
+
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(screen.getByRole("menuitem", { name: "silo.example.com" })).toBeInTheDocument();
+    expect(controls.current?.visible, "the controls with the addresses open").toBe(true);
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(controls.current?.visible, "the controls once they are closed").toBe(false);
   });
 
   // The way back holds the file and the moment the question was asked at.

@@ -1566,9 +1566,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		progressHandler = handlers.NewProgressHandler(deps.UserStoreProvider)
 		progressHandler.EventsHub = deps.EventsHub
 		progressHandler.CompletionObserver = deps.WatchCompletionObserver
-		if settingsRepo != nil {
-			progressHandler.SettingsRepo = settingsRepo
-		}
+		progressHandler.SettingsRepo = adminDefaults
 		if deps.DB != nil {
 			progressHandler.LibraryLookup = catalog.NewLibraryItemRepository(deps.DB)
 		}
@@ -1890,6 +1888,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if settingsRepo != nil {
 			playbackHandler.SettingsRepo = settingsRepo
 		}
+		playbackHandler.AdminDefaults = adminDefaults
 		if deps.FileRepo != nil {
 			playbackHandler.FileVersionFetcher = deps.FileRepo
 		}
@@ -2984,19 +2983,20 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.EventsHub != nil {
 			historyImportSvc.AddObserver(evt.NewHistoryImportObserver(deps.EventsHub))
 		}
+		var recSignals evt.SignalsNotifier
 		if deps.RecWorker != nil {
-			historyImportSvc.SetSignalsChangedNotifier(deps.RecWorker)
+			recSignals = deps.RecWorker
 		}
+		importedState := evt.NewImportedStateNotifier(deps.EventsHub, recSignals)
+		historyImportSvc.SetSignalsChangedNotifier(importedState)
 		historyImportSvc.StartBackgroundWork(deps.WorkQueues)
 		historyImportHandler = handlers.NewHistoryImportHandler(historyImportSvc)
 		if deps.UserStoreProvider != nil {
 			webhookSyncSvc := webhooksync.NewService(webhooksync.NewRepository(deps.DB, deps.SecretCipher), historyRepo, deps.UserStoreProvider)
 			webhookSyncSvc.SetLocalNetworkAccess(localNetworkAccess)
-			webhookSyncSvc.SetSettings(settingsRepo)
+			webhookSyncSvc.SetSettings(adminDefaults)
 			webhookSyncSvc.SetStableIdentityResolver(historyIdentity)
-			if deps.RecWorker != nil {
-				webhookSyncSvc.SetSignalsChangedNotifier(deps.RecWorker)
-			}
+			webhookSyncSvc.SetSignalsChangedNotifier(importedState)
 			webhookSyncHandler = handlers.NewWebhookSyncHandler(webhookSyncSvc, deps.UserStoreProvider)
 		}
 	}
@@ -3460,6 +3460,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 			events.SetTVLineups(tvProjector)
 		}
 		v2deps.EventsCapability = events
+		v2deps.UserStateMarker = events.HomeMarker
 		if sessionRepo != nil && userRepo != nil {
 			var socketKeys handlers.SocketAPIKeys
 			if apiKeyRepo != nil {
@@ -3551,7 +3552,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		v2deps.AdminStorageTransition = deps.StorageTransition
 	}
 	if deps.ProfileTransfer != nil {
-		deps.ProfileTransfer.SetItemsChanged(importedChanges(deps.Notifications, deps.RecWorker))
+		deps.ProfileTransfer.SetItemsChanged(importedChanges(deps.Notifications, deps.RecWorker, deps.EventsHub))
 		v2deps.ProfileTransfer = deps.ProfileTransfer
 	}
 	if deps.Backups != nil {
@@ -3713,6 +3714,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 				tvAdminHandler.SetAdminChannels(tvProjector.AdminChannels())
 				tvAdminHandler.SetArtwork(deps.Blobs.Assets, deps.ArtworkResolver)
 				tvAdminHandler.SetScheduleStarter(tvStarter.Start)
+				tvAdminHandler.SetPlaybackEnder(adminPlaybackControlHandler)
 				v2deps.AdminTV = tvAdminHandler
 				// Live TV access: allowances, the explanation (which resolves
 				// a profile's scope as its own request would), the counts
@@ -4302,6 +4304,14 @@ func useBaseMiddleware(r chi.Router, deps Dependencies) {
 	// Server-generated request ID; never adopts a client-supplied one.
 	r.Use(apimw.RequestID)
 
+	// Ingress token from network access provider plugins: validated and
+	// stripped before anything can log or forward it; an unknown token is
+	// refused outright. Requests without it stay on the default access path.
+	// Client IP resolution trusts a provider's forwarding headers, so it follows.
+	if deps.NetworkAccess != nil {
+		r.Use(netaccess.Middleware(deps.NetworkAccess.Registry))
+	}
+
 	// Client IP resolution must run before request logging.
 	if deps.ClientIPResolver != nil {
 		r.Use(clientip.Middleware(deps.ClientIPResolver))
@@ -4311,13 +4321,6 @@ func useBaseMiddleware(r chi.Router, deps Dependencies) {
 	// client and request it is there.
 	if deps.liveCore != nil {
 		r.Use(adoptLiveHop(deps.liveCore))
-	}
-
-	// Ingress token from network access provider plugins: validated and
-	// stripped before anything can log or forward it; an unknown token is
-	// refused outright. Requests without it stay on the default access path.
-	if deps.NetworkAccess != nil {
-		r.Use(netaccess.Middleware(deps.NetworkAccess.Registry))
 	}
 
 	r.Use(apimw.RequestLogger(deps.NodeID))

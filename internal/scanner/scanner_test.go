@@ -25,7 +25,7 @@ func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 		{"Show/Extras/Season 01/Season 01 - Behind the Scenes.mkv", true},
 		{"Show/Extras/Season 01/Season 01 - Extra 5.mkv", true},
 		{"Show/Extras/Season 01/100 - Anniversary Special.mkv", true},
-		{"Show/Extras/Season 01/S01E123456.mkv", true},
+		{"Show/Extras/Season 01/S01E1234567890.mkv", true},
 		{"Show/Extras/Season 21/301.mkv", true},
 		{"Show/Extras/Season 21/301-E302junk.mkv", true},
 		{"Show/Extras/Season 01/Extras S01E01.mkv", false},

@@ -27,6 +27,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/bandwidthprobe"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/nodeauth"
+	"github.com/Silo-Server/silo-server/internal/settingsresolve"
 	"github.com/Silo-Server/silo-server/internal/telemetry"
 	"github.com/Silo-Server/silo-server/internal/transcodeproxy"
 	"github.com/Silo-Server/silo-server/internal/watchstate"
@@ -269,6 +270,11 @@ func (h *PlaybackHandler) recordNodeRoutingAssignment(ctx context.Context, playS
 	assignment.NetworkProvider = new(netaccess.PathFromContext(ctx).Provider)
 	if h.playbackStore != nil {
 		if err := h.playbackStore.Update(playSessionID, func(current *PlaybackSession) error {
+			// A late playlist must not bind a worker the play has left.
+			if assignment.Execution == string(noderouting.ExecutionTranscode) && (current.UpstreamSessionID != sessionID ||
+				current.Recipe == nil || !sameCompatNode(current.Recipe.TranscodeNodeURL, assignment.ExecutionNodeURL)) {
+				return errUpstreamReplaced
+			}
 			committed := assignment
 			current.RoutingAssignment = &committed
 			return nil
@@ -397,6 +403,8 @@ type PlaybackHandler struct {
 	// sends none.
 	SourceGrants    nodesource.FileGranter
 	signalsNotifier signalsChangedNotifier
+	// events tells Silo's own clients about a finished or stopped play. Optional.
+	events UserStateEvents
 	// completionObserver hears about each item a progress report marks
 	// watched; it takes a finished movie off the watchlist. Optional.
 	completionObserver      watchstate.CompletionObserver
@@ -423,9 +431,13 @@ type PlaybackHandler struct {
 	ExternalTimings subtitles.ExternalTimingLookup
 	// PlaySync aligns a subtitle the first time a client is served it, when
 	// it was never synced; nil leaves that to a request.
-	PlaySync               subtitles.PlaySyncer
-	Trickplay              TrickplaySheets       // optional; serves seek-bar preview sheets
-	SettingsRepo           SettingsReader        // optional; reads watched threshold setting
+	PlaySync  subtitles.PlaySyncer
+	Trickplay TrickplaySheets // optional; serves seek-bar preview sheets
+	// AdminDefaults is the node's shared cached snapshot of server settings
+	// (including playback progress thresholds). Optional; nil falls back to
+	// SettingsRepo.
+	AdminDefaults          settingsresolve.ServerSettings
+	SettingsRepo           SettingsReader        // optional; reads other server settings, and the thresholds without AdminDefaults
 	SessionSyncer          PlaybackSessionSyncer // optional; enables immediate session sync to shared admin view
 	WatchScrobbler         PlaybackWatchScrobbler
 	StableIdentityResolver watchsync.ScrobbleIdentityResolver
@@ -504,6 +516,9 @@ type recipeNodePutter interface {
 // playbackThresholds reads the watched and min-resume threshold settings.
 // Zero values mean "use defaults".
 func (h *PlaybackHandler) playbackThresholds(ctx context.Context) userstore.ProgressThresholds {
+	if h.AdminDefaults != nil {
+		return userstore.ThresholdsFromSettings(ctx, h.AdminDefaults)
+	}
 	return userstore.ThresholdsFromSettings(ctx, h.SettingsRepo)
 }
 
@@ -1838,6 +1853,12 @@ func (h *PlaybackHandler) startRemoteTranscode(
 	)
 }
 
+// compatRemoteStartLock keys the lifecycle lock remote starts of one upstream
+// session share. It is not the session's own lock, which a local start takes.
+func compatRemoteStartLock(upstreamSessionID string) string {
+	return "compat-remote-start\x00" + upstreamSessionID
+}
+
 // startRemoteTranscodeWithToneMapMode is startRemoteTranscode with a required
 // tone-map mode. requireKeyframePlan rejects a node that keeps FFmpeg's
 // playlist: a restart of a session whose player holds the planned one.
@@ -1857,7 +1878,7 @@ func (h *PlaybackHandler) startRemoteTranscodeWithToneMapMode(
 	// so a local software fallback can still proceed and win through the normal
 	// session lifecycle fence while a node request is slow.
 	if h.tm != nil {
-		remoteStartUnlock := h.tm.LockSessionLifecycle("compat-remote-start\x00" + upstreamSessionID)
+		remoteStartUnlock := h.tm.LockSessionLifecycle(compatRemoteStartLock(upstreamSessionID))
 		defer remoteStartUnlock()
 		if h.tm.GetTranscodeSession(upstreamSessionID) != nil {
 			return errRemoteStartAdoptedLocal
@@ -1869,6 +1890,7 @@ func (h *PlaybackHandler) startRemoteTranscodeWithToneMapMode(
 		if current, ok := h.playbackStore.Get(playSessionID); ok && current.TranscodeStarted && current.Recipe != nil && current.Recipe.TranscodeNodeURL != "" &&
 			current.Recipe.MediaFileID == source.FileID &&
 			compatRecipeTargetVideoMatchesSource(current.Recipe, source) &&
+			compatSampleEntryMatches(current.Recipe.VideoSampleEntry, source) &&
 			current.Recipe.SourceAudioChannels == expectedSourceAudioChannels &&
 			current.Recipe.AudioTrackIndex == expectedAudioTrackIndex &&
 			current.Recipe.RequireAudioTrack == compatRequiresAudioTrack(source) &&
@@ -2055,7 +2077,7 @@ func (h *PlaybackHandler) startRemoteTranscodeWithToneMapMode(
 	}
 	if compatHLSCopiesVideo(source) {
 		reqBody.TargetCodecVideo = compatCopyCodec
-		reqBody.VideoSampleEntry, reqBody.VideoBitstreamFilter = compatCopyVideoRecipe(source, file.PrimaryDVProfile())
+		reqBody.VideoSampleEntry, reqBody.VideoBitstreamFilter = compatCopyVideoRecipe(source, file)
 		reqBody.CopyVideoMPEGTS = source.HLSRemuxMPEGTS
 		reqBody.KeyframePlaylist = source.KeyframePlaylist
 		reqBody.CopyFMP4RecipeVersion = playback.CopyFMP4RecipeVersion
@@ -3165,6 +3187,9 @@ func (h *PlaybackHandler) buildPlaybackSource(
 		if source.hlsRemuxInTS {
 			container = compatContainerTS
 		}
+		if source.HLSRemuxHVC1 {
+			profile.hlsRemuxSampleEntry = playback.VideoSampleEntryHVC1
+		}
 		source.HLSRemuxAudioStreamIndexes = supportedHLSRemuxAudioStreamIndexes(version, profile, source.SelectedAudioStreamIndex, container)
 	}
 	return source
@@ -3198,6 +3223,14 @@ func (p *audioRoutePlanner) plan(index *int) PlaybackMediaSource {
 	source.SupportsDirectPlay = canCopy && boolDefault(p.req.EnableDirectPlay, true) && p.profile.SupportsDirectPlayForAudioStream(version, index)
 	if !source.SupportsDirectPlay && p.allowHLS && !p.bitrateRequiresEncode && allowVideoCopy {
 		p.planHLSRemux(&source, allowCopy && canCopy, allowStream)
+		if !source.HLSRemux && p.profile.hlsRemuxSampleEntry == "" && compatOrdinaryHEVC(version) {
+			// Default copies are tagged hev1. A client that requires hvc1, as
+			// Apple players do, gets the same copy tagged that way.
+			hvc1 := *p
+			hvc1.profile.hlsRemuxSampleEntry = playback.VideoSampleEntryHVC1
+			hvc1.planHLSRemux(&source, allowCopy && canCopy, allowStream)
+			source.HLSRemuxHVC1 = source.HLSRemux
+		}
 	}
 	source.SupportsTranscoding = source.HLSRemux || source.CanBurnSubtitle
 	source.DOVIVariant = source.HLSRemux && compatDOVIVariantEligible(version) && p.profile.declaresVideoRangeType(compatPrimaryVideoTrack(version).Codec, compatRangeDOVI)
@@ -3213,6 +3246,20 @@ func (p *audioRoutePlanner) plan(index *int) PlaybackMediaSource {
 	source.SupportsDirectStream = allowCopy && source.SupportsDirectPlay ||
 		!source.SupportsTranscoding && source.progressiveRemuxFallback
 	return source
+}
+
+// compatOrdinaryHEVC reports whether a version's primary video is HEVC without
+// Dolby Vision, whose copies pick their own sample entry.
+func compatOrdinaryHEVC(version catalog.FileVersion) bool {
+	video := compatPrimaryVideoTrack(version)
+	switch strings.ToLower(strings.TrimSpace(cmp.Or(video.Codec, version.CodecVideo))) {
+	case compatVideoCodecHEVC, compatVideoCodecH265:
+		// Older scans can hold a Dolby Vision range type without its profile.
+		return compatDolbyVisionProfile(video) == 0 &&
+			!strings.HasPrefix(compatVideoRangeType(video, version.HDR), compatRangeDOVI)
+	default:
+		return false
+	}
 }
 
 func (p *audioRoutePlanner) planHLSRemux(source *PlaybackMediaSource, canCopyAudio, allowStream bool) {
@@ -3602,6 +3649,11 @@ func compatNegotiationVariant(sources []PlaybackMediaSource) string {
 			source.TranscodeAudio,
 			source.DVStripToHDR10,
 		)
+		// Written only when set, so every other negotiation keeps the variant
+		// older servers stored.
+		if source.HLSRemuxHVC1 {
+			variant.WriteString("hvc1;")
+		}
 	}
 	return variant.String()
 }
@@ -4781,6 +4833,7 @@ func applyCompatSubtitleDelivery(source *PlaybackMediaSource, profile DeviceProf
 			source.TranscodeAudio = false
 			source.HLSRemuxAudioStreamIndexes = nil
 			source.HLSRemuxMPEGTS = false
+			source.HLSRemuxHVC1 = false
 			source.DVStripToHDR10 = false
 			if source.SupportsTranscoding {
 				ordinal := 0

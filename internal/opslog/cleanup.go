@@ -18,14 +18,12 @@ import (
 )
 
 const (
-	keyEnabled                = "opslog.enabled"
 	keyCaptureLevel           = "opslog.capture_level"
 	keyRetentionDays          = "opslog.retention_days"
 	keyCleanupInterval        = "opslog.cleanup_interval_minutes"
 	keyMaxRows                = "opslog.max_rows"
 	keyMaxSizeMB              = "opslog.max_size_mb"
 	keyBucketPolicies         = "opslog.bucket_policies"
-	defaultEnabled            = "true"
 	defaultCaptureLevel       = "info"
 	defaultRetentionStr       = "7"
 	defaultRetention          = 7
@@ -92,7 +90,6 @@ func SeedDefaults(ctx context.Context, store SettingsStore) error {
 	}
 
 	defaults := map[string]string{
-		keyEnabled:         defaultEnabled,
 		keyCaptureLevel:    defaultCaptureLevel,
 		keyRetentionDays:   defaultRetentionStr,
 		keyCleanupInterval: defaultCleanupIntervalStr,
@@ -178,7 +175,8 @@ func LoadCleanupInterval(ctx context.Context, store SettingsStore) time.Duration
 	}
 	if raw, err := store.Get(ctx, keyCleanupInterval); err == nil && raw != "" {
 		if parsed := parseInt(raw); parsed > 0 {
-			minutes = parsed
+			// The setting accepts values that overflow a time.Duration.
+			minutes = min(parsed, int(math.MaxInt64/time.Minute))
 		}
 	}
 	return time.Duration(minutes) * time.Minute
