@@ -149,6 +149,13 @@ for a single item does not take the lock.
      the most partners wins. Accepted short intros stay in place. Recovered
      matches do not change the season's usual duration or the 1.5-second
      tolerance for high confidence.
+     Recovery applies only to a file that would otherwise end up without
+     an intro: one with no stored intro and no intro chapter, or an
+     earlier audio match that a complete comparison no longer supports.
+     A file with an intro chapter (including one after a recap), a copy
+     of a chapter from another version, a verified correction, a provider
+     intro, or a stored intro while a partner episode is missing keeps
+     what it has.
 
    A fingerprint cached before silences were stored is still used. Its file
    is matched the same way without the silence steps, and the opening is not
