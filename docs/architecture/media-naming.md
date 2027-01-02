@@ -60,13 +60,15 @@ franchise folder such as `Doctor Who/` holding `Doctor Who (2005)/`.
 
 In a real show's extras folder, season folders only sort extras:
 `Show/Extras/Season 01/Season 01 - Making Of.mkv` and, even with an episode code,
-`Show/Extras/Season 01/Show S01E05 Deleted Scene.mkv` are extras of `Show`. When a category
-folder owns extras only because of a loose media file (`Kids/Other Show S01E01.mkv`), an
-extras-named folder with episodes in season folders (`Kids/Shorts/Season 01/Shorts S01E01.mkv`)
-stays its own show. The scanner checks whether files in the owner's subfolders outside its
-extras folders show it belongs to one show and holds no other; loose files that resolve to the
-owner itself do not count. A flat show with all episodes directly in the show folder looks like
-a category folder, so season folders in its extras folder still become their own series.
+`Show/Extras/Season 01/Show S01E05 Deleted Scene.mkv` are extras of `Show`. A category folder
+holding a loose file (`Kids/Other Show S01E01.mkv`) still keeps
+`Kids/Shorts/Season 01/Shorts S01E01.mkv` a show. Looking up to four levels below the owner
+(ignoring loose files in it), the scanner checks the owner belongs to one show and holds no
+other. This includes a series inside the extras folder
+(`Show/Extras/Webisodes/Season 01/Webisodes S01E01.mkv`); then season folders in `Show/Extras/`
+stay a series because the extras would have no single owner. In a flat show (episodes directly in
+its folder), only numbered or coded clips in those season folders become a series; unnumbered
+clips stay extras.
 
 A full scan, a subtree scan of the extras folder, and a single-file event apply the same test;
 the last two read the filesystem. A show folder with no episodes yet owns nothing, so its
