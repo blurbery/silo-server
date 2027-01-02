@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -17,13 +19,61 @@ import (
 	"github.com/Silo-Server/silo-server/internal/backup/userdata"
 )
 
+const (
+	// profileImportReadTimeout lets a slow uplink send the largest document:
+	// 64 MiB in 5 minutes is about 1.8 Mbit/s. An import holds its upload
+	// slot from before its body is read until it ends.
+	profileImportReadTimeout = 5 * time.Minute
+	// profileImportIdleTimeout ends an upload that stopped sending, as the
+	// default read deadline would, so a dropped connection doesn't keep the
+	// account from trying again for the whole profileImportReadTimeout.
+	profileImportIdleTimeout = BodyReadTimeout
+	// profileImportWriteSlack is the time an import has after its read
+	// deadline to wait its turn, commit and answer: the wait plus the
+	// listener's whole write timeout, which starts with the request and
+	// would otherwise drop the answer to an import that was slow to arrive.
+	profileImportWriteSlack = backup.ProfileImportWait + 2*time.Minute
+)
+
+// maxIdleTimeoutRead is the most an idleTimeoutBody asks for at once.
+const maxIdleTimeoutRead = 32 << 10
+
+// idleTimeoutBody gives each read of a request body timeout to receive
+// something, and all of them together until end. net/http clears the read
+// deadline when the body ends, and a later one would cancel the request while
+// it is handled, so a finished body sets none.
+type idleTimeoutBody struct {
+	io.ReadCloser
+	rc      *http.ResponseController
+	timeout time.Duration
+	end     time.Time
+	done    bool
+}
+
+func (b *idleTimeoutBody) Read(p []byte) (int, error) {
+	if b.done {
+		return b.ReadCloser.Read(p)
+	}
+	deadline := time.Now().Add(b.timeout)
+	if b.end.Before(deadline) {
+		deadline = b.end
+	}
+	// A writer without deadlines (a test recorder) leaves the listener's.
+	_ = b.rc.SetReadDeadline(deadline)
+	// A read of a chunked body returns once p is full, so a large p would take
+	// a steady slow upload longer than timeout to fill.
+	n, err := b.ReadCloser.Read(p[:min(len(p), maxIdleTimeoutRead)])
+	b.done = err != nil
+	return n, err
+}
+
 // ProfileTransferService exports and imports the signed-in profile's own
 // data (docs/architecture/backups.md, "Profile export").
 type ProfileTransferService interface {
 	Capability() backup.ProfileExportCapability
 	Export(ctx context.Context, scope backup.ProfileImportScope) ([]byte, error)
-	// Admit takes the account's transfer slot before an import's body is
-	// read, so a busy server refuses it without buffering it.
+	// Admit takes the account's transfer and an upload slot before an
+	// import's body is read, so a server without a free slot refuses it unread.
 	Admit(ctx context.Context, userID int) (context.Context, func(), error)
 	Import(ctx context.Context, scope backup.ProfileImportScope, data []byte) (*backup.ProfileImportResult, error)
 }
@@ -141,14 +191,21 @@ func registerProfileTransfer(reg *Registry) {
 	imp := humaOp(http.MethodPost, Prefix+"/profile/import", "importProfile", "profiles",
 		"Merge a silo-profile-export document into the acting profile: newer progress and history win, ratings, favorites, and dismissals are added where the profile has none, collections gain missing items, and preferences are overwritten. Nothing is deleted, and importing the same document again changes nothing. The target is always the acting profile; a document carrying account or access fields is refused, and items the profile cannot see are left out. A PIN-protected profile needs its PIN-verified session.")
 	imp.Errors = []int{http.StatusForbidden, http.StatusConflict}
+	imp.BodyReadTimeout = profileImportReadTimeout
 	// The service decodes and validates the raw document strictly; a generic
 	// decode for the schema check would hold a second copy of a large one.
 	imp.SkipValidateBody = true
-	// The transfer slot is taken before Huma reads the body, so an import
+	// The upload slot is taken before Huma reads the body, so an import
 	// the server is too busy for is refused without buffering it.
 	imp.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 		svc, claims := reg.deps.ProfileTransfer, claimsFrom(ctx.Context())
-		if svc == nil || claims == nil {
+		r, w := humachi.Unwrap(ctx)
+		if svc == nil {
+			// Refused here, no body of up to 64 MiB is read for nothing.
+			writeProblem(w, r, unavailable("profile import"))
+			return
+		}
+		if claims == nil {
 			next(ctx)
 			return
 		}
@@ -158,11 +215,17 @@ func registerProfileTransfer(reg *Registry) {
 			if !ok {
 				problem = NewProblem(TypeInternalError, "An unexpected error occurred.")
 			}
-			r, w := humachi.Unwrap(ctx)
 			writeProblem(w, r, problem)
 			return
 		}
 		defer release()
+		idle := profileImportIdleTimeout
+		if reg.deps.profileImportIdleTimeout > 0 {
+			idle = reg.deps.profileImportIdleTimeout
+		}
+		rc, end := http.NewResponseController(w), time.Now().Add(profileImportReadTimeout)
+		r.Body = &idleTimeoutBody{ReadCloser: r.Body, rc: rc, timeout: idle, end: end}
+		_ = rc.SetWriteDeadline(end.Add(profileImportWriteSlack))
 		next(huma.WithContext(ctx, admitted))
 	}}
 	Register(reg, Operation{Operation: imp, Class: ClassProfileScoped, ServiceBacked: true, DemoRestricted: true,
@@ -214,7 +277,9 @@ func profileTransferProblem(err error) error {
 	case errors.Is(err, backup.ErrProfileExportTooLarge):
 		return NewProblem(TypePayloadTooLarge, err.Error())
 	case errors.Is(err, backup.ErrProfileTransferBusy):
-		return NewProblem(TypeConflict, "Another profile export or import is running. Try again when it finishes.")
+		return NewProblem(TypeConflict, "The server is busy with other profile exports and imports. Try again shortly.")
+	case errors.Is(err, backup.ErrAccountTransferBusy):
+		return NewProblem(TypeConflict, "Another profile export or import for this account is running. Try again when it finishes.")
 	}
 	if invalid, ok := errors.AsType[*backup.InvalidProfileExportError](err); ok {
 		return NewProblem(TypeValidationFailed, invalid.Error())

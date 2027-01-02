@@ -163,8 +163,13 @@ go there) and the user store is PostgreSQL (a restore's own backup needs it).
   missing when copied (`missing_blobs` lists them), or the restore set left
   items out (`restore_set_omitted`).
 - `in_progress`: no manifest yet, and `active` is this backup.
-- `incomplete`: no manifest and nothing running. Deleted automatically after
-  24 hours.
+- `incomplete`: no backup is writing the folder. The manifest is missing,
+  or a file it lists is missing or has the wrong size. Silo keeps folders
+  that still have a manifest. A later backup can delete a folder only if
+  a complete listing shows no manifest and both the timestamp in the folder
+  name and every file’s modification time are more than 24 hours old.
+  If any timestamp is missing, the folder stays. Cleanup runs before the
+  free-space check and again after the new backup writes its manifest.
 - `unverified`: this server cannot authenticate the manifest: it was written
   under another `SECRET_KEY`, records none, or changed since it was written.
   Restoring from an unencrypted one needs the admin's confirmation; an
@@ -636,8 +641,9 @@ for catalog IDs and provider IDs. Episodes follow their series, library and
 maturity limits still apply, and removed titles appear in `unmatched` alongside
 missing titles. Admin backup restores still match retained titles.
 
-`POST /profile/import` takes that document (at most 64 MiB) and merges it
-into the acting profile in one transaction: newer progress wins, plays,
+`POST /profile/import` takes that document (at most 64 MiB; it must arrive
+within 5 minutes with no 30-second pause, or `408 request_timeout`) and merges
+it into the acting profile in one transaction: newer progress wins, plays,
 ratings, favorites, and dismissals are added where missing, collections gain
 missing items, and preferences are overwritten. Nothing is deleted;
 importing the same document again changes nothing. The answer has
@@ -649,3 +655,10 @@ validation_failed` for a document carrying account or access fields, from a
 newer version, or otherwise not a valid export; `403
 profile_verification_required` for a PIN-protected profile reached without
 its PIN, including through an API key.
+
+An export or import answers `409 conflict` while another one for the same
+account runs on this server, or when the server is busy with other transfers:
+an import is refused before its body is read if the server already holds four
+imports, or if processing does not start within 30 seconds after the upload
+finishes; an export is refused if it does not start within 10 seconds. Try
+again later.

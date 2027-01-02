@@ -87,6 +87,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/historyimport"
 	"github.com/Silo-Server/silo-server/internal/idgen"
 	"github.com/Silo-Server/silo-server/internal/imagecache"
+	"github.com/Silo-Server/silo-server/internal/imageutil"
 	"github.com/Silo-Server/silo-server/internal/intromarkers"
 	"github.com/Silo-Server/silo-server/internal/jellycompat"
 	"github.com/Silo-Server/silo-server/internal/keptsub"
@@ -1003,6 +1004,8 @@ func main() {
 	transcodeNode := transcodeNodeMode(*envFile) && serving
 	// After transcodeNodeMode, which loads .env: it can set GOGC and
 	// GOMEMLIMIT, for a migration too.
+	procmem.RegisterNativeTrim(imageutil.TrimNativeMemory)
+	procmem.RegisterQuietHook(database.ResetOpenPools)
 	procmem.Configure()
 	if serving {
 		go procmem.ReleaseWhenQuiet(ctx)
@@ -1239,11 +1242,12 @@ func main() {
 	// the recommendations engine: forgetting the builder call at a construction
 	// site fails silently (unrated titles hidden, no error).
 	unratedContent := config.NewUnratedContentPolicy(settingsRepo)
-	// One snapshot of the administrator's setting defaults (the Next Up and
-	// title-art defaults), shared by every resolver on this node so Home,
-	// Jellyfin clients and the settings pages agree. Admin writes refresh it in
-	// the router; other nodes' writes refresh it from the settings-changed event
-	// subscribed below, before clients are told to re-read.
+	// One snapshot of the administrator's setting defaults (Next Up, title-art,
+	// poster overlays, and playback progress thresholds), shared across this
+	// node so Home, playback, Jellyfin clients, and the settings pages agree.
+	// Admin writes refresh it in the router; other nodes' writes refresh it
+	// from the settings-changed event subscribed below, before clients are
+	// told to re-read.
 	adminDefaults := config.NewAdminDefaults(settingsRepo)
 	nodeID := resolveNodeIdentity()
 	// Lease a Sonyflake machine ID before anything generates IDs, so replicas
@@ -1372,7 +1376,7 @@ func main() {
 		case cache.EventScanComplete:
 			sections.InvalidateResolvedListCache()
 		case cache.EventMetadataUpdated:
-			sections.NoteResolvedListCatalogChange()
+			sections.EvictResolvedLists()
 		case cache.EventCatalogItemChanged:
 			sections.EvictResolvedListItems(event.Payload)
 		}
@@ -2563,7 +2567,6 @@ func main() {
 			metadataService.SetImageCacher(imageCacher)
 			imageCacheJobs := metadata.NewImageCacheJobRepository(deps.DB)
 			deps.ArtworkRepair = imageCacheJobs
-			metadataService.SetImageCacheJobEnqueuer(imageCacheJobs)
 			metadataImageCacheProcessor = metadata.NewImageCacheProcessorWithTargets(
 				imageCacheJobs,
 				imageCacher,
@@ -2589,18 +2592,12 @@ func main() {
 			// The admin image picker previews and applies the same local files,
 			// under the same confinement.
 			metadataService.SetLibraryRootResolver(deps.FolderRepo)
-			metadataService.SetAutoCacheImages(cfg.Metadata.CacheImages)
-			metadataImageCacheProcessor.SetEnabled(cfg.Metadata.CacheImages)
-			configWatcher.OnChange(func(_, updated *config.Config) {
-				metadataService.SetAutoCacheImages(updated.Metadata.CacheImages)
-				metadataImageCacheProcessor.SetEnabled(updated.Metadata.CacheImages)
-			})
+			metadata.WireArtworkCaching(configWatcher.OnChange, configWatcher.Config,
+				metadataService, personRefreshService, imageCacheJobs, metadataImageCacheProcessor)
 			if deps.Scanner != nil {
 				deps.Scanner.SetImageCacher(imageCacher)
 			}
 			if cfg.Metadata.CacheImages {
-				personRefreshService.SetImageCacher(imageCacher)
-				personRefreshService.SetImageCacheJobEnqueuer(imageCacheJobs)
 				slog.Info("metadata image caching enabled")
 			}
 			if audiobookEnricher != nil {
@@ -2676,6 +2673,7 @@ func main() {
 		personRefreshConfig := worker.DefaultPersonRefreshWorkerConfig()
 		personRefreshConfig.OnDemandOnly = quietSandbox
 		personRefreshConfig.ClaimLease = catalog.PersonRefreshAttemptLease
+		personRefreshConfig.Matching = metadataService.Matching
 		personRefreshQueue := worker.NewPersonRefreshWorker(personRefreshService, personRefreshConfig)
 		personRefreshQueue.SetRatePerMinute(cfg.Metadata.PersonRefreshPerMinute)
 		configWatcher.OnChange(func(_, updated *config.Config) {
@@ -2855,7 +2853,8 @@ func main() {
 		if policySystem != nil {
 			return policy.NewViewerResolver(users, userStoreProvider, tokens, policySystem.PDP(), accessGroupStore).
 				WithUnratedContentPolicy(unratedContent).
-				WithAdminDefaults(adminDefaults)
+				WithAdminDefaults(adminDefaults).
+				WithSharedTables(deps.DB)
 		}
 		// Legacy resolver: proxy/test wiring without a policy system. Production integrated/api modes always take the policy path. Removed with the legacy cleanup phase.
 		return access.NewResolver(users, userStoreProvider, tokens, accessGroupStore).
@@ -3290,17 +3289,21 @@ func main() {
 				})
 			deps.RecWorker = recWorker
 			settingsRecWorker = recWorker
-			// Watch-provider syncs rebuild a profile's recommendations once
-			// per run that imported something.
-			if watchProviderService != nil {
-				watchProviderService.WithSignalsChangedNotifier(recWorker)
-			}
 			// A scope policy can change every profile's scope, and cached
 			// rows are built under it. The first node to load a new policy
 			// generation marks every profile stale; refreshes wait until
 			// their node has loaded it (WithPolicyCheck above).
 			policySystem.OnChangeApplied(recWorker.NotifyPolicyChanged)
 		}
+	}
+	// Watch-provider syncs tell open pages, and rebuild a profile's
+	// recommendations when they are on, once per run that imported something.
+	if watchProviderService != nil {
+		var recSignals evt.SignalsNotifier
+		if deps.RecWorker != nil {
+			recSignals = deps.RecWorker
+		}
+		watchProviderService.WithSignalsChangedNotifier(evt.NewImportedStateNotifier(deps.EventsHub, recSignals))
 	}
 
 	// Client IP resolver with trusted proxy config.
@@ -4825,6 +4828,7 @@ func main() {
 				}()
 			}
 			slog.Info("deferred startup init completed", "steps", len(backgroundInit), "duration", time.Since(start))
+			procmem.ReleaseNow()
 		}()
 	}
 
