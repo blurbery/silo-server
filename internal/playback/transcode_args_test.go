@@ -1138,6 +1138,45 @@ func TestPrepareSubtitleFilterInputRefusesDisguisedDASHManifest(t *testing.T) {
 	}
 }
 
+func TestInputProbeBudgetWithContainerAndFPSProbeSize(t *testing.T) {
+	if ad, ps := inputProbeBudgetWithContainer("http://core:8096/src/abc", "mkv", false); ad != "500000" || ps != "500000" {
+		t.Fatalf("relayed mkv budget = (%s, %s), want (500000, 500000)", ad, ps)
+	}
+	if ad, ps := inputProbeBudgetWithContainer("http://core:8096/src/abc", "mp4", false); ad != "500000" || ps != "500000" {
+		t.Fatalf("relayed mp4 budget = (%s, %s), want (500000, 500000)", ad, ps)
+	}
+	if ad, ps := inputProbeBudgetWithContainer("/media/movie.mkv", "matroska", true); ad != "500000" || ps != "500000" {
+		t.Fatalf("planned local mkv budget = (%s, %s), want (500000, 500000)", ad, ps)
+	}
+	if ad, ps := inputProbeBudgetWithContainer("http://core:8096/src/abc", "mpegts", false); ad != "3000000" || ps != "5000000" {
+		t.Fatalf("relayed mpegts budget = (%s, %s), want (3000000, 5000000)", ad, ps)
+	}
+	if ad, ps := inputProbeBudgetWithContainer("http://core:8096/src/abc", "", false); ad != "3000000" || ps != "5000000" {
+		t.Fatalf("relayed unknown container budget = (%s, %s), want (3000000, 5000000)", ad, ps)
+	}
+
+	opts := TranscodeOpts{
+		InputPath:         "/media/movie.mkv",
+		OutputDir:         t.TempDir(),
+		HWAccel:           transcodeHWNone,
+		TargetCodecVideo:  "h264",
+		TargetCodecAudio:  "aac",
+		SourceContainer:   "mkv",
+		SourceFrameRate:   23.976,
+		SourceVideoWidth:  1920,
+		SourceVideoHeight: 1080,
+	}
+	joined := strings.Join(buildFFmpegArgs(opts), " ")
+	if !strings.Contains(joined, "-fpsprobesize 0") {
+		t.Fatalf("catalog-verified local MKV encode should emit -fpsprobesize 0:\n%s", joined)
+	}
+	copyOpts := opts
+	copyOpts.TargetCodecVideo = "copy"
+	if strings.Contains(strings.Join(buildFFmpegArgs(copyOpts), " "), "-fpsprobesize 0") {
+		t.Fatal("copy-video should not emit -fpsprobesize 0")
+	}
+}
+
 func TestToneMapIntelHEVCLowPowerAndSkip1to1Scale(t *testing.T) {
 	t.Run("Intel QSV and OpenCL VAAPI HDR HEVC emit -low_power 1 when active", func(t *testing.T) {
 		for _, tc := range []struct {

@@ -685,3 +685,49 @@ func TestPlannedRestartFollowsTheSourceBytes(t *testing.T) {
 		t.Errorf("accepted other bytes: %v", err)
 	}
 }
+
+// A resumed copy of the whole title runs FFmpeg from the resumed segment first,
+// so that run, not one from the start, sets the session's timeline. A player
+// that then seeks back to the start must still get segment 0.
+func TestPlannedCopyResumeSeeksBackToTheStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real FFmpeg integration test")
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "bframes.mkv")
+	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-v", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=96x54:rate=25:duration=20",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-bf", "3", "-c:a", "aac", source).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg can't make the test file (%v): %s", err, out)
+	}
+	if _, err := keyframes.Load(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	s, err := StartTranscode(t.Context(), TranscodeOpts{
+		InputPath: source, OutputDir: filepath.Join(dir, "out"), SessionID: "resume-then-start", FFmpegPath: ffmpeg,
+		SourceVideoCodec: "h264", TargetCodecVideo: "copy", TargetCodecAudio: "copy", HWAccel: HWAccelNone,
+		SegmentDuration: 2, TotalDuration: 20, KeyframePlaylist: true, InitialStartSeconds: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	first := s.Opts().StartSegmentNumber
+	if first == 0 {
+		t.Fatal("the resume started at the beginning")
+	}
+	if _, err := s.WaitForSegment(s.copyGroups.format.segmentName(first), 10*time.Second); err != nil {
+		t.Fatalf("resumed segment %d: %v", first, err)
+	}
+	if err := s.Restart(t.Context(), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForSegment(s.copyGroups.format.segmentName(0), 10*time.Second); err != nil {
+		t.Fatalf("segment 0 after seeking back: %v", err)
+	}
+}

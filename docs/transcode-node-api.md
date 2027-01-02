@@ -37,6 +37,11 @@ Only a native start sends `allow_startup_ramp`. Jellyfin playback writes its own
 two-second playlist, so its encodes keep that grid, as does a start from an API
 server that predates the field.
 
+Two start fields only save time. `initial_start_seconds` is the position a
+keyframe-planned copy of the whole title runs FFmpeg from first; its playlist
+still lists the title from the beginning. `source_container` names the source's
+container, so a relayed Matroska or MP4 source gets the short input probe.
+
 The experimental `playback.copy_keyframe_playlist` server setting, off by
 default, adds a keyframe-planned mode. With it on, a fresh copy-video
 `POST /transcode/start` carries `keyframe_playlist: true` and the node echoes

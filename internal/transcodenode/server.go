@@ -106,6 +106,8 @@ type TranscodeStartRequest struct {
 	// ignore it, and their first run sets the timeline as before.
 	KeyframePlanTimeline   *float64 `json:"keyframe_plan_timeline,omitempty"`
 	SeekSeconds            float64  `json:"seek_seconds"`
+	InitialStartSeconds    float64  `json:"initial_start_seconds,omitempty"`
+	SourceContainer        string   `json:"source_container,omitempty"`
 	StreamOriginSeconds    float64  `json:"stream_origin_seconds,omitempty"`
 	CopySeekAnchorResolved bool     `json:"copy_seek_anchor_resolved,omitempty"`
 	StartSegmentNumber     int      `json:"start_segment_number"`
@@ -2269,6 +2271,8 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		KeyframePlanTimeline:       req.KeyframePlanTimeline,
 		HLSVariableSubstitution:    req.HLSVariableSubstitution,
 		SeekSeconds:                req.SeekSeconds,
+		InitialStartSeconds:        req.InitialStartSeconds,
+		SourceContainer:            req.SourceContainer,
 		StreamOriginSeconds:        req.StreamOriginSeconds,
 		CopySeekAnchorResolved:     req.CopySeekAnchorResolved,
 		StartSegmentNumber:         req.StartSegmentNumber,

@@ -261,6 +261,7 @@ func (h *StreamHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		if err := playback.ServeRemuxWithOptions(w, r, file.FilePath, "mp4", seekSeconds, session.TranscodeAudio, session.AudioTrackIndex, file.PrimaryDVProfile(), playback.RemuxServeOptions{
 			DVMode:                    session.RemuxDVMode,
 			FFmpegPath:                h.ffmpegPath(),
+			SourceContainer:           file.Container,
 			DropResumeLeadingPictures: session.RemuxResumeLeadingPictureDrop,
 			StreamOriginSeconds:       playback.RemuxStreamOrigin(r.URL.Query()),
 			ContentType:               playback.RemuxContentType(file.IsAudioOnly()),

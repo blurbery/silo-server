@@ -354113,6 +354113,10 @@
           "hw_accel": {
             "type": "string"
           },
+          "initial_start_seconds": {
+            "format": "double",
+            "type": "number"
+          },
           "input_path": {
             "type": "string"
           },
@@ -354159,6 +354163,9 @@
           "source_audio_channels": {
             "format": "int64",
             "type": "integer"
+          },
+          "source_container": {
+            "type": "string"
           },
           "source_frame_rate": {
             "format": "double",

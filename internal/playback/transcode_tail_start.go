@@ -6,10 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
+)
+
+const maxLastVideoKeyframeCacheEntries = 2048
+
+type lastVideoKeyframeCacheKey struct {
+	ffprobePath string
+	inputPath   string
+	revision    string
+}
+
+var (
+	lastVideoKeyframeCacheMu sync.RWMutex
+	lastVideoKeyframeCache   = map[lastVideoKeyframeCacheKey]lastVideoKeyframe{}
 )
 
 // transcodeStartProbeSlots bounds concurrent ResolveTranscodeStart probes
@@ -88,12 +103,32 @@ func ResolveTranscodeStart(
 	if segmentDuration <= 0 {
 		segmentDuration = DefaultSegmentDuration
 	}
-	ffprobePath := ffprobePathFromFFmpeg(ResolveFFmpegPath(ffmpegPath))
+	resolvedFFmpegPath := ResolveFFmpegPath(ffmpegPath)
+	ffprobePath := ffprobePathFromFFmpeg(resolvedFFmpegPath)
+	var (
+		cacheKey    lastVideoKeyframeCacheKey
+		hasCacheKey bool
+	)
+	if revision, revErr := fspath.CurrentFileRevision(ctx, inputPath); revErr == nil && revision != "" {
+		cacheKey = lastVideoKeyframeCacheKey{ffprobePath: ffprobePath, inputPath: inputPath, revision: revision}
+		hasCacheKey = true
+		lastVideoKeyframeCacheMu.RLock()
+		cached, hit := lastVideoKeyframeCache[cacheKey]
+		lastVideoKeyframeCacheMu.RUnlock()
+		if hit {
+			return clampTranscodeStartToLastKeyframe(requestedSeconds, segmentDuration, cached), nil
+		}
+		if last, hit := lastVideoKeyframeFromIndex(resolvedFFmpegPath, inputPath, revision); hit {
+			// Not stored: a later keyframes.Reject must stop this answer too.
+			return clampTranscodeStartToLastKeyframe(requestedSeconds, segmentDuration, last), nil
+		}
+	}
 	end := math.Max(requestedSeconds, durationSeconds)
 	key := strings.Join([]string{
 		"transcode-start",
 		ffprobePath,
 		inputPath,
+		cacheKey.revision,
 		strconv.FormatFloat(end, 'f', 6, 64),
 	}, "\x00")
 	resultCh := copySeekProbeGroup.DoChan(key, func() (any, error) {
@@ -114,6 +149,9 @@ func ResolveTranscodeStart(
 			seek = math.Max(0, end-step)
 			last, err = probeLastVideoKeyframe(probeCtx, ffprobePath, inputPath, seek)
 		}
+		if err == nil && last.found && hasCacheKey {
+			storeLastVideoKeyframe(cacheKey, last)
+		}
 		return last, err
 	})
 
@@ -127,14 +165,50 @@ func ResolveTranscodeStart(
 		}
 		last = result.Val.(lastVideoKeyframe) //nolint:errcheck,forcetypeassert // the "transcode-start" DoChan closure returns a lastVideoKeyframe
 	}
+	return clampTranscodeStartToLastKeyframe(requestedSeconds, segmentDuration, last), nil
+}
+
+func storeLastVideoKeyframe(key lastVideoKeyframeCacheKey, last lastVideoKeyframe) {
+	lastVideoKeyframeCacheMu.Lock()
+	if len(lastVideoKeyframeCache) >= maxLastVideoKeyframeCacheEntries {
+		clear(lastVideoKeyframeCache)
+	}
+	lastVideoKeyframeCache[key] = last
+	lastVideoKeyframeCacheMu.Unlock()
+}
+
+func clampTranscodeStartToLastKeyframe(requestedSeconds float64, segmentDuration int, last lastVideoKeyframe) float64 {
 	if !last.found {
-		return requestedSeconds, nil
+		return requestedSeconds
 	}
 	lastSegment := int(math.Max(0, last.seconds) / float64(segmentDuration))
 	if int(requestedSeconds/float64(segmentDuration)) <= lastSegment {
-		return requestedSeconds, nil
+		return requestedSeconds
 	}
-	return float64(lastSegment * segmentDuration), nil
+	return float64(lastSegment * segmentDuration)
+}
+
+func lastVideoKeyframeFromIndex(ffmpegPath, inputPath, revision string) (lastVideoKeyframe, bool) {
+	if revision == "" || fspath.IsRelayed(inputPath) {
+		return lastVideoKeyframe{}, false
+	}
+	switch strings.ToLower(filepath.Ext(inputPath)) {
+	case ".mkv", ".webm":
+	default:
+		return lastVideoKeyframe{}, false
+	}
+	idx, ok := lookupCachedKeyframeIndex(inputPath, revision)
+	if !ok || len(idx.Keyframes) == 0 || idx.VideoEnd <= idx.Keyframes[len(idx.Keyframes)-1] {
+		return lastVideoKeyframe{}, false
+	}
+	inputStart, ok := lookupCachedCopyStart(TranscodeOpts{InputPath: inputPath, FFmpegPath: ffmpegPath}, idx.File)
+	if !ok || inputStart > idx.Keyframes[0] {
+		return lastVideoKeyframe{}, false
+	}
+	return lastVideoKeyframe{
+		seconds: idx.Keyframes[len(idx.Keyframes)-1] - inputStart,
+		found:   true,
+	}, true
 }
 
 // lastVideoKeyframe is when a file's last video keyframe is presented,

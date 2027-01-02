@@ -126,7 +126,17 @@ type TranscodeOpts struct {
 	// Reconstructed marks a session rebuilt from its recipe after its server
 	// or node lost it. It isn't durable: each rebuild sets it.
 	Reconstructed bool
-	SeekSeconds   float64
+	// SeekSeconds is the -ss offset FFmpeg starts decoding from.
+	SeekSeconds float64
+	// InitialStartSeconds, when > 0 on a whole-title keyframe-planned copy
+	// session (StreamOriginSeconds == 0), starts the initial FFmpeg run at the
+	// keyframe covering this position instead of t=0 while keeping the full
+	// 0..N-1 playlist and cache keys unchanged.
+	InitialStartSeconds float64
+	// SourceContainer is the catalog-probed container format (e.g. "mkv",
+	// "mp4", "mpegts") so input probe budgets do not fall back to wide 5 MB
+	// probing for relayed MKV/MP4 sources.
+	SourceContainer string
 	// StreamOriginSeconds is the keyframe timestamp at which a copy-video
 	// stream actually begins. SeekSeconds remains the client-requested -ss so
 	// FFmpeg performs exactly one demuxer seek; this origin keeps response and
@@ -820,6 +830,15 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 			opts.SeekSeconds = copyPlan.restartSeekSeconds(0)
 			opts.StartSegmentNumber = 0
 			opts.KeyframePlanResume = true
+		} else if opts.StreamOriginSeconds == 0 && opts.InitialStartSeconds > 0 {
+			// A whole-title planned copy starting mid-file launches FFmpeg
+			// straight at the requested segment instead of starting at t=0
+			// and restarting on the first segment fetch.
+			startSeg := copyPlan.segmentAt(opts.InitialStartSeconds)
+			if startSeg > 0 {
+				opts.SeekSeconds = copyPlan.restartSeekSeconds(startSeg)
+				opts.StartSegmentNumber = startSeg
+			}
 		}
 		copyGroups = newCopyGroupAssembler(opts.OutputDir, copyPlan)
 		// The session starts at generation 0.
@@ -1495,13 +1514,20 @@ func buildFFmpegArgs(opts TranscodeOpts) []string {
 	// Limit input probing to speed up startup, especially on network storage.
 	// -fflags +genpts generates PTS for files with missing timestamps;
 	// +fastseek enables faster input seeking (matches Jellyfin).
-	// Keyframe-planned copy keeps the wide probe whatever the container.
-	analyzeDuration, probeSize := inputProbeBudget(opts.InputPath, opts.copyGroupPrefix != "")
+	// Header-indexed containers (MKV/MP4/MOV/WebM) keep the tight probe even
+	// on relayed URLs or keyframe-planned local copies.
+	analyzeDuration, probeSize := inputProbeBudgetWithContainer(opts.InputPath, opts.SourceContainer, opts.copyGroupPrefix != "")
 	args = append(args,
 		"-fflags", "+genpts+fastseek",
 		"-analyzeduration", analyzeDuration,
 		"-probesize", probeSize,
 	)
+	if !fspath.IsRelayed(opts.InputPath) &&
+		(isHeaderIndexedContainer(opts.SourceContainer) || isHeaderIndexedPath(opts.InputPath)) &&
+		opts.SourceFrameRate > 0 && opts.SourceVideoWidth > 0 &&
+		!opts.SubtitleBurnIn && !isVideoCopy {
+		args = append(args, "-fpsprobesize", "0")
+	}
 
 	// Bound CPU decoder thread count before -i on live transcodes so FFmpeg
 	// does not spawn 16+ frame-threading decode workers and buffer a dozen
@@ -2247,6 +2273,42 @@ func inputProbeBudget(path string, wide bool) (analyzeDuration, probeSize string
 		return "3000000", "5000000"
 	}
 	return "500000", "500000"
+}
+
+// inputProbeBudgetWithContainer chooses FFmpeg input probe limits using the
+// catalog-probed container when available. Header-indexed containers (Matroska,
+// MP4, MOV, WebM) keep the tight 500 ms / 500 KB probe even for relayed URLs
+// or keyframe-planned local copies.
+func inputProbeBudgetWithContainer(path, container string, wide bool) (analyzeDuration, probeSize string) {
+	if isHeaderIndexedContainer(container) {
+		return "500000", "500000"
+	}
+	if wide && isHeaderIndexedPath(path) {
+		return "500000", "500000"
+	}
+	return inputProbeBudget(path, wide)
+}
+
+func isHeaderIndexedContainer(container string) bool {
+	for part := range strings.SplitSeq(strings.ToLower(strings.TrimSpace(container)), ",") {
+		switch strings.TrimSpace(part) {
+		case "mkv", "matroska", "mp4", "mov", "m4a", "m4v", "webm", "3gp", "3g2", "mj2", "ismv":
+			return true
+		}
+	}
+	return false
+}
+
+func isHeaderIndexedPath(path string) bool {
+	if strings.Contains(path, "://") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mkv", ".mka", ".mks", ".mk3d", ".webm", ".mp4", ".m4v", ".m4a", ".mov":
+		return true
+	default:
+		return false
+	}
 }
 
 // needsWideInputProbe reports whether an input may carry stream parameters

@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -648,6 +649,87 @@ func vulkanQueueStartupOpts(t *testing.T) TranscodeOpts {
 		TargetCodecVideo: transcodeCodecHEVC, TargetCodecAudio: "aac", TargetBitrateKbps: 20000,
 		ToneMapMode: tonemap.ModeHardware, ToneMapFilter: tonemap.HardwareFilterLibplacebo, ToneMapSourceKind: tonemap.SourcePQ,
 		ToneMapPolicy: tonemap.PolicyHardwareOnly, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+	}
+}
+
+func TestInitialStartSecondsWholeTitlePlannedCopy(t *testing.T) {
+	dir := t.TempDir()
+	outDir := filepath.Join(dir, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-write a 10-segment (20s) keyframe plan record so StartTranscode adopts
+	// it without running ffprobe on a real media file.
+	durations := make([]float64, 10)
+	keys := make([]float64, 10)
+	firstKey := make([]int, 10)
+	for i := range 10 {
+		durations[i] = 2.0
+		keys[i] = float64(2 * i)
+		firstKey[i] = i
+	}
+	record, err := json.Marshal(map[string]any{
+		"planned":     true,
+		"input_start": 0.0,
+		"durations":   durations,
+		"keyframes":   keys,
+		"first_key":   firstKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "keyframe-plan.json"), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	argsLog := filepath.Join(dir, "ffmpeg.args")
+	startedFlag := filepath.Join(dir, "ffmpeg.started")
+	fakeFFmpeg := filepath.Join(dir, "ffmpeg")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + strconv.Quote(argsLog) + "\ntouch " + strconv.Quote(startedFlag) + "\ncat >/dev/null\n"
+	if err := os.WriteFile(fakeFFmpeg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	session, err := StartTranscode(t.Context(), TranscodeOpts{
+		SessionID:             "planned-mid-start",
+		FFmpegPath:            fakeFFmpeg,
+		InputPath:             "http://127.0.0.1:1/src/" + strings.Repeat("0", 32),
+		OutputDir:             outDir,
+		SourceVideoCodec:      "h264",
+		TargetCodecVideo:      "copy",
+		TargetCodecAudio:      "copy",
+		SegmentDuration:       2,
+		TotalDuration:         20,
+		KeyframePlaylist:      true,
+		StreamOriginSeconds:   0,
+		InitialStartSeconds:   10.5, // falls in segment 5 ([10.0, 12.0))
+		CopyFMP4RecipeVersion: CopyFMP4RecipeVersion,
+	})
+	if err != nil {
+		t.Fatalf("StartTranscode: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(startedFlag); err == nil {
+			break
+		}
+		<-time.After(10 * time.Millisecond)
+	}
+	if session.Opts().StartSegmentNumber != 5 {
+		t.Fatalf("initial StartSegmentNumber = %d, want 5", session.Opts().StartSegmentNumber)
+	}
+	recipe := session.RecipeOpts()
+	if recipe.StartSegmentNumber != 0 || recipe.SeekSeconds != 0 {
+		t.Fatalf("RecipeOpts() moved whole-title origin: start=%d seek=%.3f, want 0/0", recipe.StartSegmentNumber, recipe.SeekSeconds)
+	}
+	loggedArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read ffmpeg args: %v", err)
+	}
+	if !strings.Contains(string(loggedArgs), "-ss ") {
+		t.Fatalf("expected direct -ss launch for InitialStartSeconds=10.5, got:\n%s", loggedArgs)
 	}
 }
 
