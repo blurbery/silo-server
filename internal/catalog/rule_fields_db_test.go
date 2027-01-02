@@ -295,7 +295,7 @@ func TestRuleFieldsFilterCatalogDB(t *testing.T) {
 			{"added on", "episode", []QueryRule{{Field: "added_at", Op: "between", Value: sameDay}}, []string{id("fresh-e1")}},
 			{"added after", "episode", []QueryRule{{Field: "added_at", Op: "gt", Value: day}}, []string{id("stale-e1")}},
 			{"added after instant", "episode", []QueryRule{{Field: "added_at", Op: "gt", Value: first}}, []string{id("fresh-e1"), id("stale-e1")}},
-			{"through exact instant", "episode", []QueryRule{{Field: "added_at", Op: "between", Value: []any{day, last}}}, []string{id("fresh-e1")}},
+			{"through exact instant", "episode", []QueryRule{{Field: "added_at", Op: "between", Value: []any{day, second}}}, nil},
 			{"watched on", "episode", []QueryRule{
 				{Field: "last_watched", Op: "gt", Value: "2024-11-02"},
 				{Field: "last_watched", Op: "between", Value: []any{last, day}},

@@ -1408,11 +1408,7 @@ func buildEpisodeCatalogComparisonClause(column string, rule QueryRule, argIdx i
 		if err != nil {
 			return "", nil, argIdx, true, err
 		}
-		cutoff := fmt.Sprintf("NOW() - INTERVAL '%s'", interval)
-		if cast == "date" {
-			cutoff = fmt.Sprintf("(CURRENT_DATE - INTERVAL '%s')::date", interval)
-		}
-		return relativeDateClause(column, rule.Op, cutoff), nil, argIdx, true, nil
+		return relativeDateClause(column, rule.Op, "(CURRENT_DATE - INTERVAL '"+interval+"')::date"), nil, argIdx, true, nil
 	default:
 		return "", nil, argIdx, true, fmt.Errorf("unsupported comparison operator %q", rule.Op)
 	}
