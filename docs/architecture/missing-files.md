@@ -105,9 +105,10 @@ same file returning, within the grace restores the title as it was:
   Inserting the membership again, or moving one onto the title (metadata
   matching rebinds a replacement file's provisional item this way), takes the
   earlier of the held and new values; the held ones are cleared once the row
-  is written. Triggers on both membership tables do this, so every write path
-  is covered. They check again after the write, so an import that lands while
-  the removal is still committing keeps the date too.
+  is written, or when the transaction commits for later episodes. Triggers on
+  both membership tables do this, so every write path is covered. They check
+  again after the write, so an import that lands while the removal is still
+  committing keeps the date too.
 
 A held value lives as long as its missing rows stay in the trash. When a
 missing file leaves a stand-in row, the stand-in also takes the later
