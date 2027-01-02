@@ -185,6 +185,10 @@ override typed as a series (or untyped). Test: `TestStaleFlatSeriesQueueDoesNotR
   provider ID settles them. `createOrFindSkeleton`
   (`internal/metadata/service.go`) gives an ambiguous group's item `ItemStatus` `ambiguous`; a
   movie can leave that state when `resolveMovieTitleAmbiguity` confirms its provider IDs.
+- A film file with the folder's year doesn't make the group ambiguous (`startsWithReleaseGroup`) if
+  its name starts with the folder's release group and the rest is its title, each full or shortened
+  (`smg-slateharb.2016` in `The.Slate.Harbour.2016.1080p-SIMGROUP`). Season-named folders stay ambiguous.
+  The rule lives here, not in the shared title parser, which the scanner uses to leave out sample clips.
 - A folder and a file name can carry different IDs from one provider. The folder's ID wins, and
   the file name fills only providers the folder leaves out. The scanner stores a group's IDs this
   way (`naming.GroupProviderIDs`), and the matcher reads path IDs in the same order
