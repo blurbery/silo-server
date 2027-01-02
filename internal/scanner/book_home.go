@@ -228,6 +228,8 @@ type audiobookPlace struct{ contentID, root string }
 
 // audiobooksAtPlace returns the item whose present rows are at the place of a
 // book, and those that were there before: by missing rows or the root's claim.
+// OFFSET 0 keeps its lookup of each item apart. A first scan runs this before
+// PostgreSQL has statistics, and a plain join then reads every audiobook.
 func (s *Scanner) audiobooksAtPlace(ctx context.Context, q bookQueryer, folderID int, folderPath, physical string, files []audiobookDiskFile) (here audiobookPlace, former []string, err error) {
 	rows, err := q.Query(ctx, `
 		SELECT known.content_id, known.present, known.root FROM (
@@ -236,7 +238,9 @@ func (s *Scanner) audiobooksAtPlace(ctx context.Context, q bookQueryer, folderID
 			UNION ALL
 			SELECT content_id, false, '', 0 FROM media_item_roots
 			WHERE media_folder_id = $1 AND canonical_root_path = $2
-		) known JOIN media_items mi ON mi.content_id = known.content_id
+		) known CROSS JOIN LATERAL (
+			SELECT type FROM media_items WHERE content_id = known.content_id OFFSET 0
+		) mi
 		WHERE mi.type = 'audiobook'
 		ORDER BY known.present DESC, known.root = $3 DESC, known.id
 	`, folderID, physical, folderPath)
@@ -493,7 +497,7 @@ func moveEbookRowTx(ctx context.Context, tx pgx.Tx, id int, path string) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM media_files WHERE file_path = $1 AND id <> $2 AND missing_since IS NOT NULL`, path, id); err != nil {
 		return fmt.Errorf("clear path of moved ebook: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE media_files SET file_path = $2 WHERE id = $1`, id, path); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE media_files SET file_path = $2, `+sharedAfterMoveTo("$2::text")+` WHERE id = $1`, id, path); err != nil {
 		return fmt.Errorf("move ebook row: %w", err)
 	}
 	return nil

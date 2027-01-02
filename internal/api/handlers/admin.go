@@ -201,7 +201,9 @@ type AdminHandler struct {
 	BootstrapSensitiveConfigured map[string]bool
 	BootstrapSensitiveValues     map[string]string
 	// BootstrapEnvVars names the environment variable that sets each key in
-	// BootstrapSensitiveConfigured, for the admin UI to show.
+	// BootstrapSensitiveConfigured, for the admin UI to show. A key there
+	// without a BootstrapSensitiveValues entry is stored for the whole
+	// cluster: it is locked here, and the settings show its stored row.
 	BootstrapEnvVars        map[string]string
 	RedisBootstrapAvailable bool
 	OnUserSessionsRevoked   func(ctx context.Context, userID int)
@@ -815,6 +817,10 @@ type UpdateItemMetadataRequest struct {
 	SeasonNumber     *int      `json:"season_number"`
 	EpisodeNumber    *int      `json:"episode_number"`
 	LockedFields     *[]int    `json:"locked_fields"`
+	// LockFields and UnlockFields add and remove single locks. Like
+	// CustomTags, only v2 sets them.
+	LockFields   []int `json:"-"`
+	UnlockFields []int `json:"-"`
 	// CustomTags replaces a movie's or series' custom tags. /api/v1 is
 	// frozen, so only v2 sets it (json:"-").
 	CustomTags *[]string `json:"-"`
@@ -930,6 +936,23 @@ func artworkIdentityInputs(effective map[string]string) (backend string, inputs 
 		inputs[s3PrivateKeyPrefixKey] = s3client.NormalizeKeyPrefix(effective[s3PrivateKeyPrefixKey])
 	}
 	return backend, inputs
+}
+
+// StorageLocationChanged reports whether the saved settings place artwork or
+// private objects somewhere other than running, the settings a process started
+// with. Saved values count even where this process's environment overrides
+// them: another server can start on them.
+func StorageLocationChanged(running, saved map[string]string) bool {
+	runningBackend, runningInputs := artworkIdentityInputs(config.EffectiveAdminSettings(running))
+	backend, inputs := artworkIdentityInputs(config.EffectiveAdminSettings(saved))
+	if backend != runningBackend {
+		return true
+	}
+	if backend == blobstore.BackendLocal &&
+		blobstore.SameLocalRoot(assetsIdentity(backend, runningInputs), assetsIdentity(backend, inputs)) {
+		inputs[artworkLocalPathKey] = runningInputs[artworkLocalPathKey]
+	}
+	return !maps.Equal(inputs, runningInputs)
 }
 
 // rejectArtworkIdentityChange refuses a write that would move artwork storage
@@ -1428,6 +1451,7 @@ var adminSettingDependencyGroups = [][]string{
 	{"matcher.enable_tv_series_root_queue", "matcher.enable_tv_series_group_queue"},
 	{"ai.max_concurrent_jobs", "subtitle_ai.max_concurrent_jobs"},
 	{"ai.chat_model", "subtitle_ai.chat_model", "ai.reasoning_effort"}, //nolint:goconst // Keep the complete setting dependency explicit.
+	{config.UnderstoryChatModelSettingKey, config.UnderstoryReasoningEffortSettingKey},
 	// A provider binding is checked against the registry it names, and the
 	// text binding against the auth mode that can leave it idle.
 	append([]string{config.AIProvidersSettingKey, config.AIAuthModeSettingKey}, config.AIProviderBindingKeys()...),
@@ -1587,9 +1611,10 @@ func (h *AdminHandler) environmentRefusesSave(key, value string) bool {
 	return key != config.RedisDBSettingKey || strings.TrimSpace(value) != ""
 }
 
-// EnvironmentSetting is the value the process environment supplies for key;
-// set is false when it supplies none. A save of such a key is refused
-// (environmentRefusesSave), and a selective restore keeps it.
+// EnvironmentSetting reports whether the process environment sets key, and
+// the value it overrides the stored one with: empty when the setting is stored
+// for the whole cluster, so its row is in effect. A save of such a key is
+// refused (environmentRefusesSave), and a selective restore keeps it.
 func (h *AdminHandler) EnvironmentSetting(key string) (value string, set bool) {
 	if !h.BootstrapSensitiveConfigured[key] {
 		return "", false
@@ -1671,6 +1696,21 @@ func (h *AdminHandler) checkBackupDestination(changed, before, after map[string]
 	}
 	if h.BackupKeyCheck == "" || strings.TrimSpace(after[config.BackupS3KeyAcknowledgedSettingKey]) != h.BackupKeyCheck {
 		return errBackupKeyNotConfirmed
+	}
+	return nil
+}
+
+// checkSettingsTakeEffect refuses changes that nothing would ever read
+// (config.CheckSettingTakesEffect).
+func (h *AdminHandler) checkSettingsTakeEffect(stored, changes map[string]string) error {
+	runningUserStore := ""
+	if h.Config != nil {
+		runningUserStore = h.Config.UserDB.Backend
+	}
+	for _, key := range slices.Sorted(maps.Keys(changes)) {
+		if err := config.CheckSettingTakesEffect(stored, key, changes[key], runningUserStore); err != nil {
+			return &APIError{Status: http.StatusBadRequest, Code: codeBadRequest, Message: err.Error()}
+		}
 	}
 	return nil
 }
@@ -1864,6 +1904,10 @@ func (h *AdminHandler) applyAdminSettings(ctx context.Context, tx pgx.Tx, prepar
 				}
 			}
 
+			if err := h.checkSettingsTakeEffect(stored, normalized); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
 			prospective, rows := h.prospectiveSettings(stored, normalized)
 			if err := h.confirmRedisSave(stored, prospective, checkedRedis); err != nil {
 				preconditionErr = err
@@ -2028,7 +2072,7 @@ func (h *AdminHandler) updateAdminSetting(ctx context.Context, tx pgx.Tx, key, v
 			return AdminSettingUpdateResult{}, nil, &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: "clientip.trusted_proxies must be a comma-separated list of CIDRs: " + err.Error()}
 		}
 		req.Value = normalized
-	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model":
+	case "ai.base_url", "ai.asr_base_url", "ai.chat_model", "ai.asr_model", config.UnderstoryChatModelSettingKey:
 		req.Value = strings.TrimSpace(req.Value)
 	case "metadata_ai.on_view":
 		switch req.Value {
@@ -2201,6 +2245,9 @@ func (h *AdminHandler) updateAdminSetting(ctx context.Context, tx pgx.Tx, key, v
 		req.Value = strconv.FormatBool(enabled)
 	}
 	change := map[string]string{key: req.Value}
+	if err := h.checkTranscodeDirSave(ctx, change, "value"); err != nil {
+		return AdminSettingUpdateResult{}, nil, err
+	}
 	checkedRedis, err := h.checkRedisSave(ctx, change)
 	if err != nil {
 		return AdminSettingUpdateResult{}, nil, err
@@ -2228,6 +2275,10 @@ func (h *AdminHandler) updateAdminSetting(ctx context.Context, tx pgx.Tx, key, v
 				}
 			}
 
+			if err := h.checkSettingsTakeEffect(stored, change); err != nil {
+				preconditionErr = err
+				return nil, err
+			}
 			prospective, rows := h.prospectiveSettings(stored, change)
 			row := rows[key]
 			if err := h.confirmRedisSave(stored, prospective, checkedRedis); err != nil {
@@ -2249,6 +2300,7 @@ func (h *AdminHandler) updateAdminSetting(ctx context.Context, tx pgx.Tx, key, v
 			// A provider binding is checked against the registry the dependency
 			// group pulls in, as the batch write does.
 			if isPlaybackRoutingPairSetting(key) || key == adminAIChatModelKey || key == adminAILegacyChatModelKey || key == adminAIReasoningEffortKey ||
+				key == config.UnderstoryChatModelSettingKey || key == config.UnderstoryReasoningEffortSettingKey ||
 				slices.Contains(config.AIProviderBindingKeys(), key) {
 				changed := map[string]string{key: req.Value}
 				validationSnapshot := adminSettingsValidationSnapshot(h.activeAdminSettings(prospective), changed)

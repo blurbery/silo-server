@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Cast,
   Check,
   ChevronDown,
   Copy,
   KeyRound,
   LogIn,
   MonitorSmartphone,
+  Plug,
   Server,
   Tv,
   TriangleAlert,
@@ -30,11 +30,11 @@ import { useCompatConnectInfo } from "@/hooks/queries/compat";
 import { useProfiles } from "@/hooks/queries/profiles";
 import { usePublicServerURL } from "@/hooks/queries/serverConnections";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { isLoopbackURL } from "@/lib/loopbackUrl";
 import { cn } from "@/lib/utils";
 import {
   buildJellyfinPasswordHint,
   buildJellyfinUsername,
-  isLoopbackURL,
   jellyfinUsernameIssue,
   resolveSiloSignIn,
 } from "./connectApps";
@@ -126,7 +126,7 @@ function ScopeBanner({ kind, typedCredentials }: { kind: AppKind; typedCredentia
       )}
     >
       {isJellyfin ? (
-        <Cast className="text-info mt-0.5 h-4 w-4 shrink-0" />
+        <Plug className="text-info mt-0.5 h-4 w-4 shrink-0" />
       ) : (
         <MonitorSmartphone className="text-foreground mt-0.5 h-4 w-4 shrink-0" />
       )}
@@ -427,7 +427,7 @@ export default function ConnectAppsSettings() {
               label: t("web.settings.connectApps.appType.silo"),
               icon: MonitorSmartphone,
             },
-            { id: "jellyfin", label: t("web.settings.connectApps.appType.jellyfin"), icon: Cast },
+            { id: "jellyfin", label: t("web.settings.connectApps.appType.jellyfin"), icon: Plug },
           ] as const
         ).map((option) => {
           const active = option.id === kind;

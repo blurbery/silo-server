@@ -29,6 +29,7 @@ export interface PlayerFileVersion {
   file_size: number;
   duration: number;
   bitrate: number;
+  edition_raw?: string;
   edition_key?: string;
   presentation_kind?: string;
   presentation_group_key?: string;
@@ -263,6 +264,11 @@ export interface PlaybackExitState {
   lastEditionKey?: string;
   /** The file that ended was one the viewer chose; its next part keeps the choice. */
   versionPinned?: boolean;
+  /**
+   * The server said the media ends where this play did, so an end well before
+   * the stored duration is not a stream that broke off.
+   */
+  mediaEndConfirmed?: boolean;
   destinationHref?: string;
 }
 
@@ -328,6 +334,10 @@ export interface PlayerStartFailure {
    * failed, or it said its refusal is worth repeating (`retryable`).
    */
   transient: boolean;
+  /** The server's reason for refusing the plan, when it refused one. */
+  reason?: string;
+  /** Why, in words for the viewer, as a library title's error card says it. */
+  message?: string;
   /** How long the server asked to wait first (`Retry-After`), when it said. */
   retryAfterSeconds?: number;
 }
@@ -446,6 +456,7 @@ export interface WatchPageProps {
    */
   initialBitmapSubtitleTrackIndexByFileId?: Record<number, number>;
   preferredSubtitleLanguage?: string | null;
+  fallbackSubtitleLanguage?: string | null;
   preferredSubtitleTrackSignature?: PlayerSubtitleTrackSignature | null;
   subtitleMode?: SubtitleMode;
   showForcedSubtitles?: boolean;
