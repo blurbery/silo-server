@@ -1,6 +1,7 @@
 package tonemap
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
@@ -154,7 +157,7 @@ func (r SourceRevision) ValidatePath(ctx context.Context, path string) error {
 		return ErrSourceRevisionChanged
 	}
 	if isOpenSubtitlesHash(r.FileHash) {
-		currentHash, err := computeOpenSubtitlesHash(ctx, path, info.Size())
+		currentHash, err := computeOpenSubtitlesHashCached(ctx, path, info)
 		if err != nil {
 			return fmt.Errorf("hash tone-map source: %w", err)
 		}
@@ -165,7 +168,115 @@ func (r SourceRevision) ValidatePath(ctx context.Context, path string) error {
 	return nil
 }
 
-const openSubtitlesHashBlockSize = 64 * 1024
+// HashVerified reports whether ValidatePath compares the file's content hash.
+// It can't check a hash in another format, so that one proves nothing.
+func (r SourceRevision) HashVerified() bool { return isOpenSubtitlesHash(r.FileHash) }
+
+const (
+	openSubtitlesHashBlockSize    = 64 * 1024
+	maxOpenSubtitlesHashCacheSize = 4096
+)
+
+type openSubtitlesHashCacheKey struct {
+	path    string
+	size    int64
+	modTime int64
+	stat    fileStatIdentity
+}
+
+type openSubtitlesHashCacheItem struct {
+	key  openSubtitlesHashCacheKey
+	hash string
+}
+
+var openSubtitlesHashCache = struct {
+	mu      sync.Mutex
+	entries map[openSubtitlesHashCacheKey]*list.Element
+	order   *list.List
+}{
+	entries: make(map[openSubtitlesHashCacheKey]*list.Element),
+	order:   list.New(),
+}
+
+// openSubtitlesHashReader is replaced only in tests to count cache misses.
+var openSubtitlesHashReader = computeOpenSubtitlesHash
+
+func openSubtitlesHashKey(path string, info os.FileInfo) openSubtitlesHashCacheKey {
+	normalizedPath := path
+	if !strings.Contains(path, "://") {
+		normalizedPath = filepath.Clean(path)
+	}
+	return openSubtitlesHashCacheKey{
+		path:    normalizedPath,
+		size:    info.Size(),
+		modTime: info.ModTime().UnixNano(),
+		stat:    extractFileStatIdentity(info),
+	}
+}
+
+func openSubtitlesHashCacheLookup(key openSubtitlesHashCacheKey) (string, bool) {
+	openSubtitlesHashCache.mu.Lock()
+	defer openSubtitlesHashCache.mu.Unlock()
+	elem, ok := openSubtitlesHashCache.entries[key]
+	if !ok {
+		return "", false
+	}
+	openSubtitlesHashCache.order.MoveToFront(elem)
+	item, ok := elem.Value.(openSubtitlesHashCacheItem)
+	if !ok {
+		return "", false
+	}
+	return item.hash, true
+}
+
+func openSubtitlesHashCacheStore(key openSubtitlesHashCacheKey, hash string) {
+	openSubtitlesHashCache.mu.Lock()
+	defer openSubtitlesHashCache.mu.Unlock()
+	if elem, ok := openSubtitlesHashCache.entries[key]; ok {
+		elem.Value = openSubtitlesHashCacheItem{key: key, hash: hash}
+		openSubtitlesHashCache.order.MoveToFront(elem)
+		return
+	}
+	for len(openSubtitlesHashCache.entries) >= maxOpenSubtitlesHashCacheSize {
+		oldest := openSubtitlesHashCache.order.Back()
+		if oldest == nil {
+			break
+		}
+		if item, ok := oldest.Value.(openSubtitlesHashCacheItem); ok {
+			delete(openSubtitlesHashCache.entries, item.key)
+		}
+		openSubtitlesHashCache.order.Remove(oldest)
+	}
+	elem := openSubtitlesHashCache.order.PushFront(openSubtitlesHashCacheItem{key: key, hash: hash})
+	openSubtitlesHashCache.entries[key] = elem
+}
+
+func resetOpenSubtitlesHashCacheForTest() {
+	openSubtitlesHashCache.mu.Lock()
+	openSubtitlesHashCache.entries = make(map[openSubtitlesHashCacheKey]*list.Element)
+	openSubtitlesHashCache.order = list.New()
+	openSubtitlesHashCache.mu.Unlock()
+}
+
+func computeOpenSubtitlesHashCached(ctx context.Context, path string, info os.FileInfo) (string, error) {
+	key := openSubtitlesHashKey(path, info)
+	// Without a device, inode and change time (a relayed source), a file
+	// replaced with the same size and time looks unchanged. Read it each time.
+	if key.stat == (fileStatIdentity{}) {
+		return openSubtitlesHashReader(ctx, path, info.Size())
+	}
+	if cached, ok := openSubtitlesHashCacheLookup(key); ok {
+		return cached, nil
+	}
+	// Read within the request: a stalled mount then holds the viewer's own
+	// start, instead of collecting reads behind starts that were canceled.
+	hash, err := openSubtitlesHashReader(ctx, path, info.Size())
+	if err != nil {
+		return "", err
+	}
+	openSubtitlesHashCacheStore(key, hash)
+	return hash, nil
+}
 
 func isOpenSubtitlesHash(value string) bool {
 	value = strings.TrimSpace(value)

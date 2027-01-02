@@ -588,7 +588,7 @@ func TestVulkanQueueStartupFallback(t *testing.T) {
 						return fakeStartupSession(t, attempt, opts.OutputDir, false, false), nil
 					}
 					if attempts != 2 || attempt.HWDevice != "gpu-1" ||
-						!strings.Contains(toneMapScaleFilter(attempt), tonemap.VulkanFilter(tonemap.SourcePQ, 2160)) {
+						!strings.Contains(toneMapScaleFilter(attempt), tonemap.VulkanFilter("", tonemap.SourcePQ, 0)) {
 						t.Fatal("expected one ordinary retry on the selected device")
 					}
 					if err := os.Mkdir(opts.OutputDir, 0o700); err != nil {
