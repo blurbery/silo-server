@@ -1,10 +1,15 @@
 package intromarkers
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
+
+	"github.com/Silo-Server/silo-server/internal/markers"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 func sharedIntroPoints() (left, right []uint32) {
@@ -125,7 +130,7 @@ func TestFinalizeSeasonMatchesRecoversRejectedIntro(t *testing.T) {
 			want:     seasonMatch{Segment: Segment{Start: 90, End: 117}, Confirmations: 2},
 		},
 		{
-			name: "confirmed short title card", episodes: 6, otherIntros: 5, usual: 30,
+			name: "confirmed short title card", episodes: 7, otherIntros: 5, usual: 30,
 			clusters: []cluster{{100, 109, 3, 6}, {20, 50, 2, 6}},
 			want:     seasonMatch{Segment: Segment{Start: 100, End: 109}, Confirmations: 3},
 		},
@@ -141,6 +146,8 @@ func TestFinalizeSeasonMatchesRecoversRejectedIntro(t *testing.T) {
 				inputs[i].Candidate = Candidate{FileID: i, EpisodeID: fmt.Sprintf("ep%d", i), DurationSeconds: 1800}
 				if i > 0 && i <= tc.otherIntros {
 					results[i] = map[string][]pairVote{"ep0": {{Segment: Segment{Start: 60, End: 60 + tc.usual}, Quality: 6}}}
+				} else if i > 0 {
+					results[i] = map[string][]pairVote{"ep0": {{Segment: Segment{Start: 60, End: 66}, Quality: 6}}} // rejected
 				}
 			}
 			for _, c := range tc.clusters {
@@ -153,6 +160,63 @@ func TestFinalizeSeasonMatchesRecoversRejectedIntro(t *testing.T) {
 			got, ok := matches[0]
 			if ok != (tc.want.Confirmations > 0) || got != tc.want {
 				t.Fatalf("got %+v (present %t), want %+v", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+// File 4's winning match, a noisy fragment every episode shares, is rejected.
+// Its second choice is a theme at 164 seconds. That may fill a gap, but it is
+// too weak to replace an intro the base would have kept.
+func TestSeasonIntrosRecoverOnlyWithoutBetterEvidence(t *testing.T) {
+	const rejected = 4
+	chapters := []models.MediaChapter{{Title: "Scene", EndSeconds: 300}, {Title: "Intro", StartSeconds: 300, EndSeconds: 330}, {Title: "Part", StartSeconds: 330, EndSeconds: 2400}}
+	for _, tc := range []struct {
+		name       string
+		algorithm  string
+		source     string // scanner unless set
+		chapters   []models.MediaChapter
+		recap      recapChapter
+		incomplete bool
+		want       bool
+	}{
+		{name: "nothing stored", want: true},
+		{name: "earlier audio match", algorithm: ChromaprintAlgorithm, want: true},
+		{name: "earlier audio match, a partner missing", algorithm: ChromaprintAlgorithm, incomplete: true},
+		{name: "own chapter not stored yet", algorithm: ChromaprintAlgorithm, chapters: chapters},
+		{name: "chapter copied from another version", algorithm: EpisodeVersionCopyAlgorithm},
+		{name: "verified correction", algorithm: markers.ChromaprintDisplacedCopyAlgorithm},
+		{name: "chapter after a recap", algorithm: ChromaprintAlgorithm, chapters: chapters, recap: recapChapter{chapter: Segment{Start: 300, End: 330}, prefix: 60}},
+		{name: "ambiguous provider intros", algorithm: "online:v1", source: models.MarkerSourceOnline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fragment := randomPoints(78, 902, 1)
+			var inputs []fingerprintInput
+			for id := 1; id <= 8; id++ {
+				points, noisy, theme := randomPoints(4700, uint64(id), 50), slices.Clone(fragment), randomPoints(252, 900, 1)
+				if id != rejected {
+					rng := rand.New(rand.NewPCG(uint64(id), 77))
+					for i := range noisy {
+						for _, bit := range rng.Perm(32)[:5] {
+							noisy[i] ^= 1 << bit
+						}
+					}
+				}
+				if id > rejected {
+					theme = randomPoints(252, 901, 1)
+				}
+				copy(points[1000+80*id:], theme)
+				copy(points[3200+80*id:], noisy)
+				inputs = append(inputs, fingerprintInput{Points: points, Candidate: Candidate{FileID: id, EpisodeID: fmt.Sprintf("ep%d", id), EpisodeNumber: id, DurationSeconds: 2400}})
+			}
+			c := &inputs[rejected-1].Candidate
+			c.Chapters, c.recap = tc.chapters, tc.recap
+			if tc.algorithm != "" {
+				c.applyIntroPatch(MarkerPatch{Start: 300, End: 330, Source: cmp.Or(tc.source, models.MarkerSourceScanner), Algorithm: tc.algorithm})
+			}
+			got, ok := candidateGroup{}.seasonIntros(inputs, nil, DefaultConfig("ffmpeg"), !tc.incomplete)[rejected]
+			if ok != tc.want || ok && math.Abs(got.Start-164) > 2 {
+				t.Fatalf("got %+v (present %t), want present %t", got, ok, tc.want)
 			}
 		})
 	}

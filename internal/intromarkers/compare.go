@@ -18,6 +18,9 @@ type fingerprintInput struct {
 	// Silences are the silences of the window in media seconds, when the
 	// fingerprint pass recorded them.
 	Silences []mediasample.Interval
+	// KeepRejection leaves the file without a match when its winning cluster
+	// fails validation (mayRecoverIntro).
+	KeepRejection bool
 }
 
 // Chromaprint points each summarize a window of roughly 2.4 seconds that
@@ -538,10 +541,11 @@ func finalizeSeasonMatches(
 	// for the season or comparing fingerprints again.
 	if profile.RefinedMatch && seasonConsistent && usualDuration >= profile.ShortSeconds && len(scored) < len(results) {
 		for fileID, byPartner := range results {
-			if _, ok := scored[fileID]; ok {
+			input := inputByID[fileID]
+			if _, ok := scored[fileID]; ok || input.KeepRejection {
 				continue
 			}
-			if seg, conf := recoverSeasonIntro(byPartner, inputByID[fileID], profile, usualDuration); conf > 0 {
+			if seg, conf := recoverSeasonIntro(byPartner, input, profile, usualDuration); conf > 0 {
 				scored[fileID] = fileResult{segment: seg, confirmations: conf}
 			}
 		}

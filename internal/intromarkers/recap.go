@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/markers"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -87,12 +88,30 @@ func (r recapChapter) correct(audio Segment) (Segment, bool) {
 	return audio, true
 }
 
+// mayRecoverIntro reports whether a file whose winning match was rejected may
+// take another one. That match is weaker evidence than one that won outright,
+// so it is only for a file that would otherwise end up without an intro: one
+// with no intro and no chapter to take it from, or one whose stored audio
+// match a complete comparison would withdraw (reconcileUnmatchedIntro).
+func (g candidateGroup) mayRecoverIntro(c Candidate, complete bool) bool {
+	if c.recap.prefix > 0 {
+		return false
+	}
+	if _, ok := DetectChapterIntro(c.Chapters, g.OpeningNamed); ok {
+		return false
+	}
+	m := c.marker(kindIntro)
+	return !m.present() || complete && m.Algorithm != nil && strings.HasPrefix(*m.Algorithm, chromaprintAlgorithmFamily) &&
+		c.effectiveSource(kindIntro) == models.MarkerSourceScanner && !c.holdsDisplacedCorrection()
+}
+
 // Ignore suspect chapters during alignment so they cannot move a match
 // or place another file's intro. The writer still needs the original
 // chapter evidence to detect a concurrent probe.
 func (g candidateGroup) seasonIntros(inputs, manualInputs []fingerprintInput, cfg Config, complete bool) map[int]Segment {
 	hidden := make(map[int][]models.MediaChapter)
 	for i := range inputs {
+		inputs[i].KeepRejection = !g.mayRecoverIntro(inputs[i].Candidate, complete)
 		if inputs[i].Candidate.recap.prefix > 0 {
 			hidden[i] = inputs[i].Candidate.Chapters
 			inputs[i].Candidate.Chapters = nil
