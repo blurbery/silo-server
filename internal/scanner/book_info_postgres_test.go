@@ -1392,9 +1392,7 @@ func TestDeletedEbookFormatKeepsReadingPlaceDB(t *testing.T) {
 		}},
 		{"library deleted", func(lib *bookInfoLibrary) {
 			other := newBookScanTestFolder(lib.t, lib.pool, "ebooks")
-			// Outside the surviving library's folder, or that library would take the file over.
-			lib.exec(`UPDATE media_files SET media_folder_id = $1, file_path = $3 WHERE file_path = $2`,
-				other.ID, lib.path("Both.epub"), lib.path("../other library/Both.epub"))
+			lib.exec(`UPDATE media_files SET media_folder_id = $1 WHERE file_path = $2`, other.ID, lib.path("Both.epub"))
 			lib.exec(`INSERT INTO media_item_libraries (content_id, media_folder_id) VALUES ($1, $2)`, lib.id("Both.fb2"), other.ID)
 			// Two EPUBs would come first, but one is in a library that is about to be
 			// deleted, and another deletion, still running, holds the other.

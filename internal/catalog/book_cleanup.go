@@ -33,10 +33,11 @@ type BookCleanupScope struct {
 // the same fraction of the book, or empty (the beginning) for a place without
 // progress or in a finished book. Progress and updated_at do not change.
 //
-// A file locked by another deletion, a rename or an admin's edit is skipped:
-// waiting for it would deadlock two libraries deleted at once that keep the same
-// books. With no other file free, the place goes with the deleted one. So does a
-// place saved in that file, or moved to it, while this statement waits for its row.
+// A file locked by another deletion, a hand-off to another library, a rename or
+// an admin's edit is skipped: waiting for it would deadlock two libraries deleted
+// at once that keep the same books. With no other file free, the place goes with
+// the deleted one. So does a place saved in that file, or moved to it, while this
+// statement waits for its row.
 var KeepReadingPlacesCTE = `,
 	kept_places AS (
 		UPDATE ebook_reader_progress place
