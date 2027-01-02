@@ -197,10 +197,22 @@
       "value": "Újra"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Sugárzás"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Nem sikerült betölteni az epizódokat."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Megjelenés"
     }
   ],
   "error.account_disabled": [
@@ -2927,6 +2939,18 @@
       "value": "A fényerő csak ezen az eszközön van mentve. A többi eszköz a profil beállításait használja."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "Válasszon előnyben részesített feliratnyelvet. Enélkül csak kényszerített feliratok jelenhetnek meg."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "Válasszon feliratnyelvet"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3471,6 +3495,24 @@
     {
       "type": 0,
       "value": "Feliratfényerő"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "Akkor használatos, ha egy címhez nincs felirat az Ön által előnyben részesített nyelven."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "Tartalék feliratnyelv"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "Nincs"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4543,6 +4585,12 @@
     {
       "type": 0,
       "value": "Ebben az időpontban nincs műsorinformáció ehhez a csatornához."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Ismétlés"
     }
   ],
   "tv.guide.noListings": [
@@ -72914,6 +72962,18 @@
       "value": "Megjelenítés a helyi hálózaton"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Vesszővel elválasztott CIDR-tartományok, amelyek a privát tartományokon felül helyinek számítanak a bitsebességkorlátok és az Auto minőség szempontjából."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Helyi hálózatok"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -103043,6 +103103,48 @@
       "value": "Csatornasorrend"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "Csak a közvetlen engedéllyel rendelkező profilok látják a szűrőt. A többi profil továbbra is nézheti azokat a csatornákat, amelyekhez hozzáfér."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "Ez a beállítás a gyűjtemény „Most műsoron” sorát is szabályozza a Kezdőlapon. A csatornákhoz való hozzáférést nem módosítja; azt a Felhasználók és a Hozzáférési csoportok oldalon kezelheti."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "Műsorújság-szűrő csak az engedéllyel rendelkező profiloknak"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "Megjelenítés alapértelmezés szerint"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "A profilok akkor látják a szűrőt, ha nézhetnek egy csatornát a gyűjteményben. A gyermekprofiloknak mindig közvetlen engedély kell."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "Műsorújság-szűrő alapértelmezés szerint megjelenítve"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "Műsorújság-szűrő"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -103319,6 +103421,12 @@
       "value": "Előnézet"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "Ezek az engedélyek a Felhasználók oldalon is megjelennek, az egyes profilok élő engedélyeinél. A gyermekprofiloknak közvetlen engedély kell. A korhatár-besorolási és a könyvtári korlátok továbbra is érvényesek."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -103331,6 +103439,34 @@
     {
       "type": 0,
       "value": " profil kaphat hozzáférést. Mentés előtt távolítson el néhány profilt."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "Profilengedélyek"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "Átrendezés: "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "A gyűjtemények listája megváltozott. Tekintse át a legfrissebb sorrendet, és próbálja újra."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "Nem sikerült menteni a gyűjtemények sorrendjét."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -121934,6 +122070,258 @@
     {
       "type": 0,
       "value": "Felhasználónév"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Összes sorozat"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " könyv"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " könyv"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Könyv adatai"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": " – "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": ". kötet"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Hallgatás folytatása"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Olvasás folytatása"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Befejezve"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " könyv befejezve"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " könyv befejezve"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Befejezve: "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " nincs a könyvtárban"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " nincs a könyvtárban"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Nincs a könyvtárban: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Továbbiak folyamatban"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Következő"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Következő: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Most"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "A figyelőlistán"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Hangoskönyv meghallgatása"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "E-könyv megnyitása"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Nemrég hozzáadva"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Több megjelenítése"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Hallgatás indítása"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Olvasás indítása"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Kezdjen bele egy sorozatba"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Összes megtekintése"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Figyelőlista"
     }
   ],
   "web.calendar.allLibraries": [
@@ -172536,6 +172924,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "Tartalék felirat: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

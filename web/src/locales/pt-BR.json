@@ -197,10 +197,22 @@
       "value": "Tentar novamente"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Exibido em"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Não foi possível carregar os episódios."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Lançamento"
     }
   ],
   "error.account_disabled": [
@@ -2963,6 +2975,18 @@
       "value": "O brilho é salvo só neste dispositivo. Outros dispositivos usam as configurações do perfil."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "Escolha um idioma de legendas preferido. Sem ele, só legendas forçadas podem aparecer."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "Escolha um idioma de legendas"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3507,6 +3531,24 @@
     {
       "type": 0,
       "value": "Brilho das legendas"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "Usado quando um título não tem legendas no seu idioma preferido."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "Idioma alternativo das legendas"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "Nenhum"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4579,6 +4621,12 @@
     {
       "type": 0,
       "value": "Não há programação para este canal neste horário."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Reprise"
     }
   ],
   "tv.guide.noListings": [
@@ -80647,6 +80695,18 @@
       "value": "Mostrar na rede local"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Intervalos CIDR separados por vírgula que contam como locais para os limites de taxa de bits e a qualidade Auto, além dos intervalos privados."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Redes locais"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -112374,6 +112434,48 @@
       "value": "Ordem dos canais"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "Somente perfis com uma permissão direta veem o filtro. Os outros perfis ainda podem assistir aos canais a que têm acesso."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "Esta configuração também controla a fileira “No ar agora” da coleção no Início. Ela não altera o acesso aos canais, que você gerencia em Usuários e Grupos de acesso."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "Filtro do guia somente para perfis com permissão"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "Mostrar por padrão"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "Os perfis veem o filtro se puderem assistir a um canal da coleção. Perfis infantis sempre precisam de uma permissão direta."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "Filtro do guia mostrado por padrão"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "Filtro do guia"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -112686,6 +112788,12 @@
       "value": "Prévia"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "Estas permissões também aparecem em Usuários, nas permissões de TV ao vivo de cada perfil. Perfis infantis precisam de uma permissão direta. Os limites de classificação indicativa e de biblioteca continuam valendo."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -112698,6 +112806,34 @@
     {
       "type": 0,
       "value": " perfis podem receber acesso. Remova alguns perfis antes de salvar."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "Permissões de perfis"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "Reordenar "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "A lista de coleções mudou. Confira a ordem mais recente e tente novamente."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "Não foi possível salvar a ordem das coleções."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -133062,6 +133198,291 @@
     {
       "type": 0,
       "value": "Nome de usuário"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Todas as séries"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livro"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " de livros"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livros"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Detalhes do livro"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "Livro "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " de "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Continuar ouvindo"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Continuar lendo"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Concluídos"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livro concluído"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " de livros concluídos"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " livros concluídos"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Concluídos em "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " fora da biblioteca"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " fora da biblioteca"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " fora da biblioteca"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Fora da biblioteca: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Mais em andamento"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Próximo"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Próximo: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Atual"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "Na sua lista para assistir"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Ouvir audiolivro"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "Abrir e-book"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Adicionado recentemente"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Mostrar mais"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Começar a ouvir"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Começar a ler"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Começar uma série"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Ver tudo"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Lista para assistir"
     }
   ],
   "web.calendar.allLibraries": [
@@ -187666,6 +188087,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "Legendas alternativas: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

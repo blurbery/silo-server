@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
 func resolvedAutoOpts() TranscodeOpts {
@@ -182,5 +184,125 @@ esac
 				}
 			}
 		})
+	}
+}
+
+func TestCheckHigh10SourceCachesByFileIdentity(t *testing.T) {
+	opts, _, _ := autoHigh10Fixture(t, false)
+	opts.HWAccel = transcodeHWNVENC
+	probeLog := opts.InputPath + ".probes"
+
+	first := opts
+	if !checkHigh10Source(t.Context(), &first) {
+		t.Fatal("first checkHigh10Source = false, want true")
+	}
+	second := opts
+	if !checkHigh10Source(t.Context(), &second) {
+		t.Fatal("second checkHigh10Source = false, want true")
+	}
+	data, err := os.ReadFile(probeLog)
+	if err != nil {
+		t.Fatalf("read probe log: %v", err)
+	}
+	if count := len(strings.Split(strings.TrimSpace(string(data)), "\n")); count != 1 {
+		t.Fatalf("expected cached checkHigh10Source to invoke ffprobe once for unchanged file, got %d", count)
+	}
+
+	// Changing the file's size/mtime invalidates the cache and triggers a fresh probe.
+	if err := os.WriteFile(opts.InputPath, []byte("updated-high10-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third := opts
+	if !checkHigh10Source(t.Context(), &third) {
+		t.Fatal("third checkHigh10Source after file update = false, want true")
+	}
+	data, err = os.ReadFile(probeLog)
+	if err != nil {
+		t.Fatalf("read probe log after update: %v", err)
+	}
+	if count := len(strings.Split(strings.TrimSpace(string(data)), "\n")); count != 2 {
+		t.Fatalf("expected invalidated checkHigh10Source to probe again (2 total), got %d", count)
+	}
+}
+
+func TestCheckHigh10SourceProbesAReplacementThatKeepsSizeAndTime(t *testing.T) {
+	opts, _, _ := autoHigh10Fixture(t, false)
+	opts.HWAccel = transcodeHWNVENC
+	info, err := os.Stat(opts.InputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tonemap.FileStatKey(info) == "" {
+		t.Skip("this platform reports no inode or change time")
+	}
+	first := opts
+	if !checkHigh10Source(t.Context(), &first) {
+		t.Fatal("the source failed its check")
+	}
+	if err := os.WriteFile(opts.InputPath, make([]byte, info.Size()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(opts.InputPath, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	second := opts
+	checkHigh10Source(t.Context(), &second)
+	probes, err := os.ReadFile(opts.InputPath + ".probes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(probes), "source"); got != 2 {
+		t.Fatalf("probes = %d, want the replacement probed too", got)
+	}
+
+	// So does a replaced ffprobe, whose answer can differ.
+	ffprobe := ffprobePathFromFFmpeg(opts.FFmpegPath)
+	script, err := os.ReadFile(ffprobe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ffprobe, append(script, "\n# upgraded\n"...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	third := opts
+	checkHigh10Source(t.Context(), &third)
+	if probes, err = os.ReadFile(opts.InputPath + ".probes"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(probes), "source"); got != 3 {
+		t.Fatalf("probes = %d, want one more after replacing ffprobe", got)
+	}
+}
+
+// A probe that fails says nothing about the source, so the next start asks again.
+func TestCheckHigh10SourceRetriesAfterAFailedProbe(t *testing.T) {
+	opts, _, _ := autoHigh10Fixture(t, false)
+	opts.HWAccel = transcodeHWNVENC
+	ffprobe := ffprobePathFromFFmpeg(opts.FFmpegPath)
+	working, err := os.ReadFile(ffprobe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same ffprobe fails, then works: a replaced one is asked again anyway.
+	outage := ffprobe + ".outage"
+	body, found := strings.CutPrefix(string(working), "#!/bin/sh\n")
+	if !found {
+		t.Fatalf("unexpected ffprobe script: %s", working)
+	}
+	if err := os.WriteFile(ffprobe, []byte("#!/bin/sh\n[ -e '"+outage+"' ] && exit 1\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outage, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := opts
+	if checkHigh10Source(t.Context(), &failed) {
+		t.Fatal("a failed probe passed the source")
+	}
+	if err := os.Remove(outage); err != nil {
+		t.Fatal(err)
+	}
+	if !checkHigh10Source(t.Context(), &opts) {
+		t.Fatal("a failed probe was remembered as the source's answer")
 	}
 }

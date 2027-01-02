@@ -4,6 +4,7 @@ import { AlertTriangle } from "lucide-react";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
 import { useRestartKeys } from "@/hooks/useRestartKeys";
 import { useT } from "@/i18n";
+import { AdvancedSection } from "@/components/settings/AdvancedSection";
 import { SettingsPageHeader } from "@/components/settings/SettingsPageHeader";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SettingField } from "./SettingField";
@@ -22,6 +23,10 @@ const IDENTITY_KEYS = ["branding.server_name", "branding.login_subtitle"];
 // Trusted proxies sit beside the public URL: both are what an install behind a
 // reverse proxy needs to get right.
 const TRUSTED_PROXIES_KEY = "clientip.trusted_proxies";
+// Client ranges that count as local. Unlike the trusted proxies, they grant no
+// trust.
+const LOCAL_NETWORKS_KEY = "clientip.local_networks";
+const NETWORK_ADVANCED_KEYS = [LOCAL_NETWORKS_KEY];
 // The local address covers what LAN discovery cannot reach: a Docker bridge
 // network, where the advert never leaves the container and names the wrong port.
 const LOCAL_URL_KEY = "server.local_url";
@@ -30,6 +35,7 @@ const NETWORK_KEYS = [
   "server.lan_discovery",
   LOCAL_URL_KEY,
   TRUSTED_PROXIES_KEY,
+  ...NETWORK_ADVANCED_KEYS,
 ];
 
 // Redis and the Postgres pool are server-wide plumbing, not storage, so they
@@ -54,8 +60,6 @@ export default function GeneralSettings() {
   const [saveInProgress, setSaveInProgress] = useState(false);
   const saveInProgressRef = useRef(false);
   const stagedRedisDb = useRef<StagedRedisDb["current"]>(null);
-  // Each save and discard ends the Use Redis switch's own choice.
-  const [savesAndDiscards, setSavesAndDiscards] = useState(0);
 
   // The Redis URL is a credential: its editors are frozen while a save is in
   // flight so a late keystroke cannot ride along with it.
@@ -83,7 +87,6 @@ export default function GeneralSettings() {
           ? form.dirtyKeys.filter((key) => !REDIS_KEYS.includes(key))
           : undefined,
       );
-      setSavesAndDiscards((count) => count + 1);
     } finally {
       saveInProgressRef.current = false;
       setSaveInProgress(false);
@@ -93,8 +96,6 @@ export default function GeneralSettings() {
   function handleDiscard() {
     if (saveInProgressRef.current) return;
     form.discard();
-    // Discard clears nothing until the settings have loaded.
-    if (form.loaded) setSavesAndDiscards((count) => count + 1);
   }
 
   // Redis reads whether a URL is saved from the protected-credential status,
@@ -200,6 +201,24 @@ export default function GeneralSettings() {
             restartRequired={restartKeys.has(TRUSTED_PROXIES_KEY)}
             managedByEnv={form.envVar(TRUSTED_PROXIES_KEY)}
           />
+          <AdvancedSection
+            id="general.network"
+            count={NETWORK_ADVANCED_KEYS.length}
+            forceOpen={anyDirty(NETWORK_ADVANCED_KEYS)}
+          >
+            <SettingField
+              label={t("web.admin.settings.general.network.localNetworks.label")}
+              dirty={form.isDirty(LOCAL_NETWORKS_KEY)}
+              description={t("web.admin.settings.general.network.localNetworks.description")}
+              // eslint-disable-next-line formatjs/no-literal-string-in-jsx -- an example value, not text
+              hint="2001:db8:1::/48, 100.64.0.0/10"
+              dir="ltr"
+              value={form.getValue(LOCAL_NETWORKS_KEY)}
+              onChange={(v) => form.setValue(LOCAL_NETWORKS_KEY, v)}
+              restartRequired={restartKeys.has(LOCAL_NETWORKS_KEY)}
+              managedByEnv={form.envVar(LOCAL_NETWORKS_KEY)}
+            />
+          </AdvancedSection>
         </FieldGroup>
 
         <FieldGroup
@@ -239,7 +258,6 @@ export default function GeneralSettings() {
             form={form}
             restartKeys={restartKeys}
             secrets={redisUrlEditors}
-            savesAndDiscards={savesAndDiscards}
             stagedDb={stagedRedisDb}
           />
         )}

@@ -197,10 +197,22 @@
       "value": "Proovi uuesti"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Eetris"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Osade laadimine ebaõnnestus."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Ilmunud"
     }
   ],
   "error.account_disabled": [
@@ -2919,6 +2931,18 @@
       "value": "Heledus salvestatakse ainult selles seadmes. Teised seadmed kasutavad profiili seadeid."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "Valige eelistatud subtiitrite keel. Kui keelt pole valitud, saab kuvada ainult sunnitud subtiitreid."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "Valige subtiitrite keel"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3463,6 +3487,24 @@
     {
       "type": 0,
       "value": "Subtiitrite heledus"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "Kasutatakse, kui pealkirjal pole subtiitreid teie eelistatud keeles."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "Subtiitrite varukeel"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "Puudub"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4535,6 +4577,12 @@
     {
       "type": 0,
       "value": "Selle kanali kohta pole sel ajal kavateavet."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Kordus"
     }
   ],
   "tv.guide.noListings": [
@@ -73742,6 +73790,18 @@
       "value": "Näita kohalikus võrgus"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Komadega eraldatud CIDR-vahemikud, mida lisaks privaatsetele vahemikele loetakse bitikiiruse piirangute ja kvaliteedi „Auto“ puhul kohalikuks."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Kohalikud võrgud"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -104155,6 +104215,48 @@
       "value": "Kanalite järjekord"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "Filtrit näevad ainult profiilid, millel on otsene luba. Teised profiilid saavad endiselt vaadata kanaleid, millele neil on juurdepääs."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "See seadistus juhib ka kollektsiooni rida „Praegu eetris“ Avalehel. See ei muuda kanalite juurdepääsu, mida saate hallata jaotistes „Kasutajad“ ja „Juurdepääsurühmad“."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "Saatekava filter ainult lubatud profiilidele"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "Näita vaikimisi"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "Profiilid näevad filtrit, kui nad saavad vaadata mõnda selle kollektsiooni kanalit. Lasteprofiilid vajavad alati otsest luba."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "Saatekava filter on vaikimisi nähtav"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "Saatekava filter"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -104443,6 +104545,12 @@
       "value": "Eelvaade"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "Need load kuvatakse ka jaotises „Kasutajad“ iga profiili otse-TV õiguste all. Lasteprofiilid vajavad otsest luba. Vanusepiirangud ja meediakogu piirangud kehtivad endiselt."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -104455,6 +104563,38 @@
     {
       "type": 0,
       "value": " profiilile. Eemaldage enne salvestamist mõni profiil."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "Profiili õigused"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "Muuda kollektsiooni "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    },
+    {
+      "type": 0,
+      "value": " järjekorda"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "Kollektsioonide loend on muutunud. Vaadake üle uusim järjekord ja proovige uuesti."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "Kollektsioonide järjekorra salvestamine ebaõnnestus."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -123226,6 +123366,258 @@
     {
       "type": 0,
       "value": "Kasutajanimi"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Kõik sarjad"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " raamat"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " raamatut"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Raamatu andmed"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "Raamat "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " sarjast "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Jätka kuulamist"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Jätka lugemist"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Lõpetatud"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " raamat lõpetatud"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " raamatut lõpetatud"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Lõpetatud aastal "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " meediakogust puudu"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " meediakogust puudu"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Meediakogust puudu: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Veel pooleli"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Järgmine"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Järgmine: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Praegu"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "Teie vaatamisloendis"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Kuula audioraamatut"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "Ava e-raamat"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Hiljuti lisatud"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Näita rohkem"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Alusta kuulamist"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Alusta lugemist"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Alusta sarja"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Kuva kõik"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Vaatamisloend"
     }
   ],
   "web.calendar.allLibraries": [
@@ -174306,6 +174698,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "Subtiitrite varukeel: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

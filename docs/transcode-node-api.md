@@ -27,6 +27,16 @@ restarting the HLS muxer can change its cut schedule, giving an existing segment
 URL different content. Clients seeking outside the produced window must
 negotiate a new playback transport at the requested source position.
 
+A fresh video encode can open with shorter segments, so the first one is ready
+sooner. `allow_startup_ramp: true` lets the node split the two-second slot the
+encode starts in into 0.5, 0.5 and 1 second (`startup_ramp_mode: 1`) or, from
+48 frames a second, 0.25, 0.25, 0.5 and 1 second (`2`). The response reports the
+mode and the slot (`startup_ramp_slot`), and the API records them in the
+session's recipe and stream token: every later segment number depends on them.
+Only a native start sends `allow_startup_ramp`. Jellyfin playback writes its own
+two-second playlist, so its encodes keep that grid, as does a start from an API
+server that predates the field.
+
 The experimental `playback.copy_keyframe_playlist` server setting, off by
 default, adds a keyframe-planned mode. With it on, a fresh copy-video
 `POST /transcode/start` carries `keyframe_playlist: true` and the node echoes
@@ -139,7 +149,10 @@ When the API relays a transcode whose node it can no longer reach, it moves
 the transcode to another node with an ordinary `POST /transcode/start`: the
 same `session_id` (transport id), the recorded recipe, `throttle_seconds` from
 that recipe, `require_ready`, and a start position resumed at the requested
-segment, plus a fresh `start_id`. The response is checked with the same
+segment, plus a fresh `start_id`. It sends the recipe's `startup_ramp_mode` and
+`startup_ramp_slot` without `allow_startup_ramp`, and refuses a node that does not
+echo both, because that node would number segments differently from the playlist
+the player holds. The response is checked with the same
 attestations as a fresh start, and a node that fails them is released with
 `fence=0&start_id=<that id>` and skipped, so the release cannot end a later
 start of the same transport there. The API then sends a

@@ -396,6 +396,7 @@ func (h *PlaybackHandler) moveTranscodeOffNodeV3(
 			TranscodeEligible:    eligible,
 			ExcludedShapeIDs:     excludedShapes,
 			TranscodesAudio:      playback.TranscodesAudio(card.TargetCodecAudio),
+			DryRun:               atLimit,
 		})
 		if resolveErr != nil {
 			return resolveErr
@@ -647,6 +648,7 @@ func (h *PlaybackHandler) moveTranscodeToNodeV3(
 			transcodenode.ValidateCopyVideoMPEGTSAttestation(req, response),
 			transcodenode.ValidateCopyAudioCodecAttestation(req, response),
 			transcodenode.ValidateThrottleAttestation(req, response),
+			transcodenode.ValidateStartupRampAttestation(req, response),
 			transcodenode.ValidateSubtitleRenditionAttestation(req, response),
 		)
 	}
@@ -815,6 +817,8 @@ func rehomeStartRequestV3(card playback.RecipeCard, transportID, hwAccel string,
 		StreamOriginSeconds:        card.StreamOriginSeconds,
 		CopySeekAnchorResolved:     card.CopySeekAnchorResolved,
 		StartSegmentNumber:         card.StartSegmentNumber,
+		StartupRampMode:            card.StartupRampMode,
+		StartupRampSlot:            card.StartupRampSlot,
 		TargetResolution:           card.TargetResolution,
 		TargetCodecVideo:           card.TargetCodecVideo,
 		TargetCodecAudio:           card.TargetCodecAudio,

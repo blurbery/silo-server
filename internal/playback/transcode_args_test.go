@@ -7,9 +7,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Silo-Server/silo-server/internal/mediacontainer"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
@@ -64,6 +68,29 @@ func TestToneMapFFmpegGraphsCoverSupportedExecutors(t *testing.T) {
 	}
 }
 
+// TestSoftwareThreadsFollowCPULimit stands in for a container CPU limit, which
+// lowers GOMAXPROCS and leaves NumCPU at the host's count.
+func TestSoftwareThreadsFollowCPULimit(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	sdr := nvencSDRBaseOpts()
+	sdr.HWAccel = transcodeHWNone
+	hevc := sdr
+	hevc.TargetCodecVideo = transcodeCodecHEVC
+	hdr := sdr
+	hdr.ToneMapPolicy, hdr.ToneMapMode = tonemap.PolicySoftwareOnly, tonemap.ModeSoftware
+	hdr.ToneMapFilter, hdr.ToneMapSourceKind = tonemap.SoftwareFilterSilo, tonemap.SourcePQ
+	for _, tc := range []struct {
+		opts TranscodeOpts
+		want []string
+	}{
+		{sdr, []string{"-threads 1 -protocol_whitelist", "-threads 1 -c:v libx264"}},
+		{hevc, []string{"-threads 1 -protocol_whitelist", ":pools=1:"}},
+		{hdr, []string{"-threads 1 -protocol_whitelist", "-threads 1 -filter_threads 1 -c:v libx264"}},
+	} {
+		assertTokens(t, strings.Join(buildFFmpegArgs(tc.opts), " "), tc.want, nil)
+	}
+}
+
 // TestVAAPIToneMapsHDROnVulkan covers the libplacebo recipe the probe freezes
 // on AMD GPUs. The graph's filter device is Vulkan, so a plain hwupload would
 // hand the VAAPI encoder Vulkan frames, and AMD's VAAPI driver has no
@@ -86,13 +113,13 @@ func TestVAAPIToneMapsHDROnVulkan(t *testing.T) {
 
 	for _, kind := range []tonemap.SourceKind{tonemap.SourcePQ, tonemap.SourceHLG, tonemap.SourceDolbyVision} {
 		plain := argsFor(kind, false, "")
-		if !strings.Contains(plain, vulkanDevices) || !strings.Contains(plain, "-vf "+tonemap.VulkanFilter(kind, 1080)+","+metadata+" ") {
+		if !strings.Contains(plain, vulkanDevices) || !strings.Contains(plain, "-vf "+tonemap.VulkanFilter("", kind, 1080)+","+metadata+" ") {
 			t.Fatalf("%s graph does not tone map on Vulkan at the target size: %s", kind, plain)
 		}
-		if decoded := argsFor(kind, true, ""); !strings.Contains(decoded, "-vf format=p010le,"+tonemap.VAAPIDerivedUploadFilter+","+tonemap.VulkanFilter(kind, 1080)) {
+		if decoded := argsFor(kind, true, ""); !strings.Contains(decoded, "-vf format=p010le,"+tonemap.VAAPIDerivedUploadFilter+","+tonemap.VulkanFilter("", kind, 1080)) {
 			t.Fatalf("%s software-decode graph does not upload to VAAPI: %s", kind, decoded)
 		}
-		download := tonemap.VulkanDownloadFilter(kind, tonemap.VulkanSize{Height: 1080})
+		download := tonemap.VulkanDownloadFilter("", kind, tonemap.VulkanSize{Height: 1080})
 		if strings.Contains(download, "hwdownload") || !strings.HasSuffix(download, ",format=nv12") {
 			t.Fatalf("%s subtitle graph should request NV12 directly from libplacebo: %s", kind, download)
 		}
@@ -100,7 +127,7 @@ func TestVAAPIToneMapsHDROnVulkan(t *testing.T) {
 			t.Fatalf("%s text burn-in graph does not render on the CPU and upload to VAAPI: %s", kind, text)
 		}
 		bitmap := argsFor(kind, false, "dvd_subtitle")
-		wantBitmap := "[0:V:0]" + tonemap.VulkanDownloadFilter(kind, tonemap.VulkanSize{}) + "[vmain];[vmain][0:s:0]overlay=eof_action=pass,scale=-2:1080,format=nv12," +
+		wantBitmap := "[0:V:0]" + tonemap.VulkanDownloadFilter("", kind, tonemap.VulkanSize{}) + "[vmain];[vmain][0:s:0]overlay=eof_action=pass,scale=-2:1080,format=nv12," +
 			tonemap.VAAPIDerivedUploadFilter + "," + metadata + "[vout]"
 		if !strings.Contains(bitmap, "-filter_complex "+wantBitmap+" ") {
 			t.Fatalf("%s bitmap burn-in graph:\n got %s\nwant %s", kind, bitmap, wantBitmap)
@@ -110,6 +137,33 @@ func TestVAAPIToneMapsHDROnVulkan(t *testing.T) {
 	if dolbyVision := argsFor(tonemap.SourceDolbyVision, false, ""); !strings.Contains(dolbyVision, ",scale_vaapi=format=p010,") ||
 		!strings.Contains(dolbyVision, "libplacebo=w=round(iw*1080/ih/2)*2:h=1080:") {
 		t.Fatalf("Dolby Vision graph scales before the RPU is applied: %s", dolbyVision)
+	}
+
+	// VAAPI counts the rows a decoder crop hides in the surface size. Taken from
+	// there, Profile 8.1 comes out squashed when scaled and shows the rows when not.
+	// A setdar in front would give the encoded stream the wrong pixel shape.
+	visible := " " + tonemap.SourceParameters(tonemap.SourcePQ) + ",scale_vaapi="
+	for _, tt := range []struct {
+		name, resolution, subtitle string
+		softwareDecode             bool
+		want                       string
+	}{
+		{name: "scaled", resolution: "1080p", want: visible + "w=2580:h=1080:format=p010,"},
+		{name: "source size", want: visible + "w=3840:h=1608:format=p010,"},
+		{name: "scaled after a bitmap subtitle", resolution: "1080p", subtitle: "dvd_subtitle", want: " [0:V:0]" + tonemap.SourceParameters(tonemap.SourcePQ) + ",scale_vaapi=w=3840:h=1608:format=p010,"},
+		{name: "cropped by CPU decoding", resolution: "1080p", softwareDecode: true, want: tonemap.VAAPIDerivedUploadFilter + "," + tonemap.SourceParameters(tonemap.SourcePQ) + ",scale_vaapi=w=-2:h=1080:format=p010,"},
+	} {
+		cropped := strings.Join(buildFFmpegArgs(TranscodeOpts{
+			InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+			TargetResolution: tt.resolution, HWAccel: transcodeHWVAAPI, SoftwareVideoDecode: tt.softwareDecode,
+			SourceVideoBitDepth: 10, SourceVideoWidth: 3840, SourceVideoHeight: 1608,
+			ToneMapPolicy: tonemap.PolicyHardwareOnly, ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+			ToneMapFilter: tonemap.HardwareFilterLibplacebo, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+			SubtitleBurnIn: tt.subtitle != "", SubtitleCodec: tt.subtitle, profile81RPU: true,
+		}), " ")
+		if !strings.Contains(cropped, tt.want) || !strings.Contains(cropped, "libplacebo=format=nv12:") || !strings.Contains(cropped, ":apply_dolbyvision=1") {
+			t.Fatalf("Profile 8.1 %s graph lacks %q ahead of the RPU: %s", tt.name, tt.want, cropped)
+		}
 	}
 
 	sdr := argsFor(tonemap.SourceSDRBT2020, false, "")
@@ -536,6 +590,24 @@ var buildFFmpegArgsEmitsRecipeTokensCases = []ffmpegArgsTokenCase{
 			VideoSampleEntry: VideoSampleEntryDVH1, SegmentDuration: 2,
 		},
 		want: []string{"-c:v copy -bsf:v hevc_mp4toannexb -tag:v dvh1 -strict unofficial"},
+	},
+	{
+		// Without -strict unofficial FFmpeg drops the AV1 dvvC record.
+		name: "copy video sample entry Dolby Vision AV1",
+		opts: TranscodeOpts{
+			InputPath: "/media/movie.mkv", SourceVideoCodec: "av1", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
+			VideoSampleEntry: VideoSampleEntryAV01, SegmentDuration: 2,
+		},
+		want: []string{"-c:v copy -tag:v av01 -strict unofficial"},
+	},
+	{
+		// FFmpeg writes a 10.0 stream's dvvC record only into a dav1 entry.
+		name: "copy video sample entry Dolby Vision AV1 without a compatible base layer",
+		opts: TranscodeOpts{
+			InputPath: "/media/movie.mkv", SourceVideoCodec: "av1", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
+			VideoSampleEntry: VideoSampleEntryDAV1, SegmentDuration: 2,
+		},
+		want: []string{"-c:v copy -tag:v dav1 -strict unofficial"},
 	},
 	{
 		// MPEG-TS has no sample entry, but -strict unofficial is what makes the
@@ -1063,5 +1135,305 @@ func TestPrepareSubtitleFilterInputRefusesDisguisedDASHManifest(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(outDir, subtitleFilterAliasName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("subtitle filter alias was left behind after refusal (%v)", err)
+	}
+}
+
+func TestToneMapIntelHEVCLowPowerAndSkip1to1Scale(t *testing.T) {
+	t.Run("Intel QSV and OpenCL VAAPI HDR HEVC emit -low_power 1 when active", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			hwAccel      string
+			filter       string
+			intelLP      uint8
+			wantLowPower bool
+		}{
+			{"QSV HEVC low_power yes", transcodeHWQSV, tonemap.HardwareFilterSiloOpenCL, sdrCapYes, true},
+			{"QSV HEVC low_power no", transcodeHWQSV, tonemap.HardwareFilterSiloOpenCL, sdrCapNo, false},
+			{"VAAPI OpenCL HEVC low_power yes", transcodeHWVAAPI, tonemap.HardwareFilterSiloOpenCL, sdrCapYes, true},
+			{"AMD Vulkan VAAPI HEVC never sets low_power", transcodeHWVAAPI, tonemap.HardwareFilterLibplacebo, sdrCapYes, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := TranscodeOpts{
+					InputPath:            "/media/hdr.mkv",
+					OutputDir:            t.TempDir(),
+					HWAccel:              tc.hwAccel,
+					TargetCodecVideo:     transcodeCodecHEVC,
+					TargetCodecAudio:     "aac",
+					TargetResolution:     "2160p",
+					SourceVideoCodec:     "hevc",
+					SourceVideoBitDepth:  10,
+					SourceVideoWidth:     3840,
+					SourceVideoHeight:    2160,
+					ToneMapPolicy:        tonemap.PolicyHardwareOnly,
+					ToneMapMode:          tonemap.ModeHardware,
+					ToneMapSourceKind:    tonemap.SourcePQ,
+					ToneMapFilter:        tc.filter,
+					ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				}
+				opts.sdrCaps.intelLowPower = tc.intelLP
+				joined := strings.Join(buildFFmpegArgs(opts), " ")
+				hasLP := strings.Contains(joined, "-low_power 1")
+				if hasLP != tc.wantLowPower {
+					t.Fatalf("%s: has -low_power 1 = %v, want %v:\n%s", tc.name, hasLP, tc.wantLowPower, joined)
+				}
+			})
+		}
+	})
+
+	t.Run("1:1 4K HDR to 4K SDR skips redundant resize kernels while preserving cropped 1608p VAAPI crop", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			opts   TranscodeOpts
+			want   string
+			forbid []string
+		}{
+			{
+				name: "QSV silo_tonemap_opencl 4K->4K",
+				opts: TranscodeOpts{
+					InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), HWAccel: transcodeHWQSV,
+					TargetCodecVideo: "hevc", TargetCodecAudio: "aac", TargetResolution: "2160p",
+					SourceVideoWidth: 3840, SourceVideoHeight: 2160, SourceVideoBitDepth: 10,
+					ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+					ToneMapFilter: tonemap.HardwareFilterSiloOpenCL, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				},
+				want:   tonemap.IntelFilter(tonemap.HardwareFilterSiloOpenCL, tonemap.SourcePQ, 0),
+				forbid: []string{"height=2160", "h=2160", "scale_opencl"},
+			},
+			{
+				name: "VAAPI OpenCL 4K->4K",
+				opts: TranscodeOpts{
+					InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), HWAccel: transcodeHWVAAPI,
+					TargetCodecVideo: "hevc", TargetCodecAudio: "aac", TargetResolution: "2160p",
+					SourceVideoWidth: 3840, SourceVideoHeight: 2160, SourceVideoBitDepth: 10,
+					ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+					ToneMapFilter: tonemap.HardwareFilterSiloOpenCL, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				},
+				want:   tonemap.IntelFilter(tonemap.HardwareFilterSiloOpenCL, tonemap.SourcePQ, 0),
+				forbid: []string{"height=2160", "h=2160", "scale_opencl"},
+			},
+			{
+				name: "AMD Vulkan libplacebo 4K->4K",
+				opts: TranscodeOpts{
+					InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), HWAccel: transcodeHWVAAPI,
+					TargetCodecVideo: "hevc", TargetCodecAudio: "aac", TargetResolution: "2160p",
+					SourceVideoWidth: 3840, SourceVideoHeight: 2160, SourceVideoBitDepth: 10, SourceVideoProgressive: true,
+					ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+					ToneMapFilter: tonemap.HardwareFilterLibplacebo, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				},
+				want:   tonemap.VulkanFilter("", tonemap.SourcePQ, 0),
+				forbid: []string{"h=2160"},
+			},
+			{
+				name: "NVENC silo_tonemap_cuda 4K->4K",
+				opts: TranscodeOpts{
+					InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), HWAccel: transcodeHWNVENC,
+					TargetCodecVideo: "hevc", TargetCodecAudio: "aac", TargetResolution: "2160p",
+					SourceVideoWidth: 3840, SourceVideoHeight: 2160, SourceVideoBitDepth: 10,
+					ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+					ToneMapFilter: tonemap.HardwareFilterSiloCUDA, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				},
+				want:   tonemap.CUDAFilterWith(tonemap.HardwareFilterSiloCUDA, tonemap.SourcePQ, 0) + ",sidedata=",
+				forbid: []string{"silo_tonemap_cuda=tonemap=bt2390:format=nv12:p=bt709:t=bt709:m=bt709:r=tv:apply_dovi=0:w=-2:h=2160"},
+			},
+			{
+				name: "CPU silo_tonemap unscaled 1:1 square source",
+				opts: TranscodeOpts{
+					InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), HWAccel: transcodeHWNone,
+					TargetCodecVideo: "hevc", TargetCodecAudio: "aac", TargetResolution: "2160p",
+					SourceVideoWidth: 2160, SourceVideoHeight: 2160, SourceVideoBitDepth: 10,
+					ToneMapMode: tonemap.ModeSoftware, ToneMapSourceKind: tonemap.SourcePQ,
+					ToneMapFilter: tonemap.SoftwareFilterSilo, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				},
+				want:   tonemap.SoftwareFilter(tonemap.SourcePQ, tonemap.SoftwareFilterSilo),
+				forbid: []string{"h=2160"},
+			},
+			{
+				name: "AMD Vulkan cropped 3840x1608->1608p retains VAAPI crop",
+				opts: TranscodeOpts{
+					InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), HWAccel: transcodeHWVAAPI,
+					TargetCodecVideo: "hevc", TargetCodecAudio: "aac", TargetResolution: "1608p",
+					SourceVideoCodec: "hevc", SourceVideoProfile: "Main 10", SourceVideoBitDepth: 10,
+					SourceVideoProgressive: true, SourceVideoWidth: 3840, SourceVideoHeight: 1608,
+					ToneMapMode: tonemap.ModeHardware, ToneMapSourceKind: tonemap.SourcePQ,
+					ToneMapFilter: tonemap.HardwareFilterLibplacebo, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+				},
+				want: "scale_vaapi=w=3840:h=1608:format=p010,",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				joined := strings.Join(buildFFmpegArgs(tc.opts), " ")
+				if !strings.Contains(joined, tc.want) {
+					t.Fatalf("%s missing %q:\n%s", tc.name, tc.want, joined)
+				}
+				for _, bad := range tc.forbid {
+					if strings.Contains(joined, bad) {
+						t.Fatalf("%s unexpectedly contained %q:\n%s", tc.name, bad, joined)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestQSVFastStartAsyncDepthTuning(t *testing.T) {
+	base := TranscodeOpts{
+		InputPath:              "/media/movie.mkv",
+		OutputDir:              t.TempDir(),
+		HWAccel:                transcodeHWQSV,
+		HWDevice:               "/dev/dri/renderD128",
+		SourceVideoCodec:       "h264",
+		SourceVideoBitDepth:    8,
+		SourceVideoProgressive: true,
+		TargetCodecVideo:       "h264",
+		TargetCodecAudio:       "aac",
+		TargetResolution:       "1080p",
+		SegmentDuration:        2,
+		TotalDuration:          120,
+		FastStart:              true,
+	}
+	base.sdrCaps.intelLowPower = sdrCapNo
+	base.sdrCaps.qsvVPPVE = sdrCapYes
+	base.sdrCaps.qsvDecodeAhead = sdrCapYes
+	h264Joined := strings.Join(buildFFmpegArgs(base), " ")
+	if strings.Count(h264Joined, "-async_depth 2") < 2 {
+		t.Fatalf("FastStart QSV VME H.264 should set -async_depth 2 on decode-ahead and encoder:\n%s", h264Joined)
+	}
+	if strings.Contains(h264Joined, "-async_depth 8") {
+		t.Fatalf("FastStart QSV decode-ahead should not use -async_depth 8:\n%s", h264Joined)
+	}
+
+	nonFast := base
+	nonFast.FastStart = false
+	nonFastJoined := strings.Join(buildFFmpegArgs(nonFast), " ")
+	if !strings.Contains(nonFastJoined, "-async_depth 8") {
+		t.Fatalf("non-FastStart QSV decode-ahead should preserve -async_depth 8:\n%s", nonFastJoined)
+	}
+
+	hevc := base
+	hevc.TargetCodecVideo = transcodeCodecHEVC
+	hevcJoined := strings.Join(buildFFmpegArgs(hevc), " ")
+	if strings.Count(hevcJoined, "-async_depth 2") < 2 {
+		t.Fatalf("FastStart QSV HEVC should set -async_depth 2 on decode-ahead and encoder:\n%s", hevcJoined)
+	}
+}
+
+func TestLiveToneMapTrackFastPathAndCache(t *testing.T) {
+	dir := t.TempDir()
+	mediaPath := filepath.Join(dir, "hdr.mkv")
+	if err := os.WriteFile(mediaPath, make([]byte, 128<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixedMod := time.Unix(1_700_000_000, 0).UTC()
+	if err := os.Chtimes(mediaPath, fixedMod, fixedMod); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(mediaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "0000000000020000" // the OpenSubtitles hash of an all-zero 128 KiB file
+
+	countFile := filepath.Join(dir, "ffprobe.count")
+	fakeFFmpeg := filepath.Join(dir, "ffmpeg")
+	fakeFFprobe := filepath.Join(dir, "ffprobe")
+	if err := os.WriteFile(fakeFFmpeg, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probeScript := fmt.Sprintf(`#!/bin/sh
+echo 1 >> %q
+sleep 0.05
+echo '{"streams":[{"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,"pix_fmt":"yuv420p10le","color_transfer":"smpte2084","color_primaries":"bt2020","color_space":"bt2020nc","field_order":"progressive"}]}'
+`, countFile)
+	if err := os.WriteFile(fakeFFprobe, []byte(probeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rev := tonemap.SourceRevision{
+		MediaFileID:          42,
+		FileSize:             info.Size(),
+		FileModifiedUnixNano: info.ModTime().UnixNano(),
+		FileHash:             hash,
+		StreamSignature:      "hevc|3840x2160|yuv420p10le|smpte2084|bt2020|bt2020nc",
+	}
+	opts := TranscodeOpts{
+		FFmpegPath:            fakeFFmpeg,
+		InputPath:             mediaPath,
+		ToneMapMode:           tonemap.ModeSoftware,
+		ToneMapSourceKind:     tonemap.SourcePQ,
+		ToneMapSourceRevision: rev,
+	}
+
+	// Complete verified catalog metadata skips ffprobe completely.
+	if _, err := liveToneMapTrack(t.Context(), opts); err != nil {
+		t.Fatalf("liveToneMapTrack fast-path error: %v", err)
+	}
+	if data, err := os.ReadFile(countFile); err == nil && len(strings.TrimSpace(string(data))) > 0 {
+		t.Fatalf("expected 0 ffprobe invocations on verified fast-path, got: %q", data)
+	}
+
+	// ValidatePath can't check a hash in another format, so the file must be probed.
+	legacy := opts
+	legacy.ToneMapSourceRevision.FileHash = "legacy-hash"
+	if canSkipLiveToneMapProbe(legacy) {
+		t.Fatal("an unverified hash skipped the live tone-map probe")
+	}
+
+	// DV P8.1 candidate must still probe ffprobe (cannot skip).
+	dvOpts := opts
+	dvOpts.ToneMapDVRPUPresent = true
+	if canSkipLiveToneMapProbe(dvOpts) {
+		t.Fatal("DV P8.1 source with RPU must not skip live tone-map probe")
+	}
+
+	// An unchanged file is probed once.
+	for range 2 {
+		if _, err := probePrimaryVideoTrackCached(t.Context(), fakeFFprobe, mediaPath, rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatalf("read probe count: %v", err)
+	}
+	if got := len(strings.Fields(string(data))); got != 1 {
+		t.Fatalf("ffprobe ran %d times for one unchanged file", got)
+	}
+}
+
+// A viewer can start and cancel one file after another, so a canceled start
+// must take its FFprobe process with it.
+func TestCanceledStartEndsItsLiveTrackProbe(t *testing.T) {
+	dir := t.TempDir()
+	media, started, ffprobe := filepath.Join(dir, "hdr.mkv"), filepath.Join(dir, "started"), filepath.Join(dir, "ffprobe")
+	if err := os.WriteFile(media, []byte("media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(started, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ffprobe, fmt.Appendf(nil, "#!/bin/sh\necho $$ > %q\nexec sleep 20\n", started), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		_, err := probePrimaryVideoTrackCached(ctx, ffprobe, media, tonemap.SourceRevision{})
+		ended <- err
+	}()
+	line, err := os.ReadFile(started) // returns once FFprobe runs
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(line)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-ended; err == nil {
+		t.Fatal("a canceled probe succeeded")
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("FFprobe still ran after its start was canceled (%v)", err)
 	}
 }

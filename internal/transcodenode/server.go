@@ -109,21 +109,28 @@ type TranscodeStartRequest struct {
 	StreamOriginSeconds    float64  `json:"stream_origin_seconds,omitempty"`
 	CopySeekAnchorResolved bool     `json:"copy_seek_anchor_resolved,omitempty"`
 	StartSegmentNumber     int      `json:"start_segment_number"`
-	TargetResolution       string   `json:"target_resolution"`
-	TargetCodecVideo       string   `json:"target_codec_video"`
-	TargetCodecAudio       string   `json:"target_codec_audio"`
-	CopyAudioCodec         string   `json:"copy_audio_codec,omitempty"`
-	TargetAudioChannels    int      `json:"target_audio_channels,omitempty"`
-	TargetAudioBitrateKbps int      `json:"target_audio_bitrate_kbps,omitempty"`
-	TargetBitrateKbps      int      `json:"target_bitrate_kbps"`
-	SegmentDuration        int      `json:"segment_duration"`
-	HWAccel                string   `json:"hw_accel"`
-	TranscodePreset        string   `json:"transcode_preset,omitempty"`
-	AudioTrackIndex        int      `json:"audio_track_index"`
-	RequireAudioTrack      bool     `json:"require_audio_track,omitempty"`
-	SubtitleTrackIndex     int      `json:"subtitle_track_index"`
-	SubtitleBurnIn         bool     `json:"subtitle_burn_in"`
-	SubtitleCodec          string   `json:"subtitle_codec,omitempty"`
+	// AllowStartupRamp lets the node split the opening slot of a fresh encode
+	// into shorter segments. The core sets it only for a player that reads the
+	// node's own playlist from the start, so a moved transport and a core that
+	// predates the field keep the uniform grid they already listed.
+	AllowStartupRamp       bool   `json:"allow_startup_ramp,omitempty"`
+	StartupRampMode        int    `json:"startup_ramp_mode,omitempty"`
+	StartupRampSlot        int    `json:"startup_ramp_slot,omitempty"`
+	TargetResolution       string `json:"target_resolution"`
+	TargetCodecVideo       string `json:"target_codec_video"`
+	TargetCodecAudio       string `json:"target_codec_audio"`
+	CopyAudioCodec         string `json:"copy_audio_codec,omitempty"`
+	TargetAudioChannels    int    `json:"target_audio_channels,omitempty"`
+	TargetAudioBitrateKbps int    `json:"target_audio_bitrate_kbps,omitempty"`
+	TargetBitrateKbps      int    `json:"target_bitrate_kbps"`
+	SegmentDuration        int    `json:"segment_duration"`
+	HWAccel                string `json:"hw_accel"`
+	TranscodePreset        string `json:"transcode_preset,omitempty"`
+	AudioTrackIndex        int    `json:"audio_track_index"`
+	RequireAudioTrack      bool   `json:"require_audio_track,omitempty"`
+	SubtitleTrackIndex     int    `json:"subtitle_track_index"`
+	SubtitleBurnIn         bool   `json:"subtitle_burn_in"`
+	SubtitleCodec          string `json:"subtitle_codec,omitempty"`
 	// SubtitleRendition asks the executor to emit the selected text track as
 	// the playlist's WebVTT subtitle rendition. Only nodes advertising
 	// playback.HLSSubtitleRenditionTransportFeatureV3 for the video target
@@ -223,6 +230,25 @@ type TranscodeStartResponse struct {
 	// node opened and runs as one timeline. Older nodes omit it, and the
 	// core stops their job (ValidateAudiobookAttestation).
 	AudiobookFiles int `json:"audiobook_files,omitempty"`
+	// StartupRampMode and StartupRampSlot report the geometric opening ramp
+	// selected for this session so the API records it in the session's recipe
+	// card and reconstructions/moves preserve segment numbering.
+	StartupRampMode int `json:"startup_ramp_mode,omitempty"`
+	StartupRampSlot int `json:"startup_ramp_slot,omitempty"`
+}
+
+// ErrStartupRampAttestationMismatch means a node would number a moved
+// transport's segments differently from the playlist its player holds.
+var ErrStartupRampAttestationMismatch = errors.New("transcode node startup ramp attestation mismatch")
+
+// ValidateStartupRampAttestation checks that a node continues the opening ramp
+// a start request names, or the uniform grid when it names none. A node that
+// predates the ramp reports none.
+func ValidateStartupRampAttestation(req TranscodeStartRequest, response TranscodeStartResponse) error {
+	if req.AllowStartupRamp || (req.StartupRampMode == response.StartupRampMode && req.StartupRampSlot == response.StartupRampSlot) {
+		return nil
+	}
+	return ErrStartupRampAttestationMismatch
 }
 
 var ErrAudioRecipeAttestationMismatch = errors.New("transcode node audio recipe attestation mismatch")
@@ -2032,6 +2058,7 @@ func (s *Server) handleChapterThumbnailExtract(w http.ResponseWriter, r *http.Re
 		HWDevice:             cfg.Playback.HWDevice,
 		ToneMap:              req.ToneMap,
 		ToneMapSource:        req.ToneMapSource,
+		Profile81RPU:         req.Profile81RPU,
 		AllowSoftwareToneMap: req.AllowSoftwareToneMap,
 		Width:                req.Width,
 		VideoBitDepth:        req.VideoBitDepth,
@@ -2245,6 +2272,9 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		StreamOriginSeconds:        req.StreamOriginSeconds,
 		CopySeekAnchorResolved:     req.CopySeekAnchorResolved,
 		StartSegmentNumber:         req.StartSegmentNumber,
+		AllowStartupRamp:           req.AllowStartupRamp,
+		StartupRampMode:            req.StartupRampMode,
+		StartupRampSlot:            req.StartupRampSlot,
 		TargetResolution:           req.TargetResolution,
 		TargetCodecVideo:           req.TargetCodecVideo,
 		TargetCodecAudio:           req.TargetCodecAudio,
@@ -2488,6 +2518,8 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		CopyFMP4RecipeVersion: req.CopyFMP4RecipeVersion,
 		ThrottleSeconds:       req.ThrottleSeconds,
 		SoftwareVideoDecode:   session.Opts().SoftwareVideoDecode,
+		StartupRampMode:       session.Opts().StartupRampMode,
+		StartupRampSlot:       session.Opts().StartupRampSlot,
 		KeyframePlaylist:      session.Opts().KeyframePlaylist,
 		KeyframePlanned:       session.Opts().KeyframePlanned,
 		KeyframePlanResume:    session.Opts().KeyframePlanResume,
@@ -2657,17 +2689,12 @@ func (s *Server) spawnReconstruct(r *http.Request, sessionID string, requestedSe
 	// position forces a wait-then-seek stall. A negative requestedSegment (manifest
 	// path) carries no segment context, so the card position stands.
 	//
-	// The fast seg×dur mapping is only valid for ENCODED transcodes, whose forced
-	// keyframes make every segment exactly SegmentDuration long. Copy-mode segments
-	// have variable durations, so seg×dur points at the wrong source time and causes
-	// multi-second A/V desync after a restart. For copy-mode cards leave the card's
-	// original start untouched and let the segment-recovery machinery seek forward
-	// once the manifest is rebuilt. This mirrors doReconstructTranscode in
-	// internal/playback/transcode_manager.go so both reconstruct paths stay consistent.
-	if requestedSegment > card.StartSegmentNumber && card.SegmentDuration > 0 &&
-		!strings.EqualFold(card.TargetCodecVideo, "copy") {
-		opts.StartSegmentNumber = requestedSegment
-		opts.SeekSeconds = float64(requestedSegment * card.SegmentDuration)
+	// The rule is doReconstructTranscode's, so both rebuild paths place a segment
+	// at the same time, an opening ramp included. Copy-mode cards keep their
+	// original start: their segments vary in length.
+	if segment, seekSeconds, ok := playback.ReconstructResumePoint(card, requestedSegment); ok {
+		opts.StartSegmentNumber = segment
+		opts.SeekSeconds = seekSeconds
 	}
 
 	session, err := s.startReconstructProcess(rebuildCtx, r, sessionID, opts)

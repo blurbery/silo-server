@@ -1695,6 +1695,15 @@ export const SETTINGS_SEARCH_PHRASES: SettingsSearchPhrases = {
         "known proxies",
         "real visitor address",
       ],
+      "web.admin.settings.general.network.localNetworks.label": [
+        "device at home counts as remote",
+        "activity says remote but i'm home",
+        "home devices get the remote limit",
+        "treat vpn clients as local",
+        "count ipv6 address as local",
+        "lan networks",
+        "local subnets",
+      ],
       "web.admin.settings.general.database.group": [
         "postgresql settings",
         "sql connection",
@@ -3719,8 +3728,15 @@ export const SETTINGS_SEARCH_PHRASES: SettingsSearchPhrases = {
         "captions in english",
         "default caption track",
         "spanish subtitles always",
-        "second language captions",
         "wrong caption language selected",
+      ],
+      "settingsManifest.playback.subtitle_fallback_language.label": [
+        "second language captions",
+        "second choice for subs",
+        "backup captions when mine are missing",
+        "english subs when dutch is missing",
+        "show lacks subtitles in my language",
+        "i read two languages",
       ],
       "web.settings.subtitleAppearance.subtitles.behaviorLabel": [
         "always show subtitles",
@@ -4059,13 +4075,18 @@ export const SETTINGS_SEARCH_PHRASES: SettingsSearchPhrases = {
         "grey captions",
         "subtitle opacity",
       ],
+      "settingsManifest.playback.subtitle_fallback_language.label": [
+        "second subtitle choice",
+        "backup caption track",
+        "other subs when mine are missing",
+        "captions missing in my language on this tv",
+      ],
       "settingsManifest.playback.subtitle_language.label": [
         "english captions by default",
         "wrong caption language",
         "spanish subs",
         "closed captions language",
         "default subtitle track",
-        "second subtitle choice",
       ],
       "settingsManifest.player.subtitle_sync_ms.label": [
         "subtitles too early",
@@ -4603,6 +4624,12 @@ export const SETTINGS_SEARCH_PHRASES: SettingsSearchPhrases = {
         "anime subs in english",
         "caption language for one library",
         "different subs per library",
+      ],
+      "settingsManifest.playback.subtitle_fallback_language.label": [
+        "second caption choice for one library",
+        "backup subs per library",
+        "anime lacks subs in my language",
+        "other captions when a library lacks mine",
       ],
       "web.settings.library.subtitleBehavior": [
         "always show subs in anime",

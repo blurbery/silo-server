@@ -1,15 +1,84 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"os"
 	"sync"
+	"time"
 
 	apimw "github.com/Silo-Server/silo-server/internal/api/middleware"
+	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/streamtoken"
 )
+
+const (
+	maxLiveSessionFiles = 4096
+	liveSessionFileTTL  = time.Minute
+)
+
+type liveSessionFileKey struct {
+	mgr       *playback.SessionManager
+	sessionID string
+}
+
+type liveSessionFile struct {
+	file      models.MediaFile
+	expiresAt time.Time
+}
+
+// liveSessionFiles keeps the catalog row a live session plays for a short
+// time, so a player's burst of range requests reads it once. It holds and
+// returns copies: a request marks its own file missing.
+var liveSessionFiles = struct {
+	sync.Mutex
+	entries map[liveSessionFileKey]liveSessionFile
+}{entries: make(map[liveSessionFileKey]liveSessionFile)}
+
+// cachedLiveSessionFile returns the row kept for the session's file. A row
+// whose path is gone is dropped, so a file the scanner moved is read again
+// from the catalog rather than ending the play.
+func cachedLiveSessionFile(ctx context.Context, mgr SessionManagerInterface, sessionID string, mediaFileID int) (*models.MediaFile, bool) {
+	concrete, ok := mgr.(*playback.SessionManager)
+	if !ok {
+		return nil, false
+	}
+	liveSessionFiles.Lock()
+	entry, ok := liveSessionFiles.entries[liveSessionFileKey{concrete, sessionID}]
+	liveSessionFiles.Unlock()
+	if !ok || entry.file.ID != mediaFileID || time.Now().After(entry.expiresAt) {
+		return nil, false
+	}
+	if _, err := fspath.StatContext(ctx, entry.file.FilePath); os.IsNotExist(err) {
+		evictLiveSessionFile(mgr, sessionID)
+		return nil, false
+	}
+	return &entry.file, true
+}
+
+func primeLiveSessionFile(mgr SessionManagerInterface, sessionID string, file *models.MediaFile) {
+	concrete, ok := mgr.(*playback.SessionManager)
+	if !ok || sessionID == "" || file == nil || file.MissingSince != nil {
+		return
+	}
+	liveSessionFiles.Lock()
+	defer liveSessionFiles.Unlock()
+	if len(liveSessionFiles.entries) >= maxLiveSessionFiles {
+		clear(liveSessionFiles.entries)
+	}
+	liveSessionFiles.entries[liveSessionFileKey{concrete, sessionID}] = liveSessionFile{file: *file, expiresAt: time.Now().Add(liveSessionFileTTL)}
+}
+
+func evictLiveSessionFile(mgr SessionManagerInterface, sessionID string) {
+	if concrete, ok := mgr.(*playback.SessionManager); ok {
+		liveSessionFiles.Lock()
+		delete(liveSessionFiles.entries, liveSessionFileKey{concrete, sessionID})
+		liveSessionFiles.Unlock()
+	}
+}
 
 func (h *StreamHandler) rejectLiveStreamMismatch(w http.ResponseWriter, r *http.Request, liveSession *playback.Session, sessionID string, userID int) bool {
 	if h.StreamDeny.Denied(r.Context(), sessionID) {
@@ -34,27 +103,24 @@ func (h *StreamHandler) resolveLiveStreamSession(w http.ResponseWriter, r *http.
 		h.rejectLiveStreamMismatch(w, r, liveSession, sessionID, userID) {
 		return nil, nil, nil, false
 	}
-	var (
-		denied  bool
-		file    *models.MediaFile
-		fileErr error
-		wg      sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		denied = h.StreamDeny.Denied(r.Context(), sessionID)
-	}()
-	go func() {
-		defer wg.Done()
-		if h.fileResolver != nil {
-			file, fileErr = h.fileResolver.GetByID(r.Context(), liveSession.MediaFileID)
-		}
-	}()
-	wg.Wait()
-	if denied {
+	// Before the cached path is checked: an ended session must be refused even
+	// when its storage has stopped answering.
+	if h.StreamDeny.Denied(r.Context(), sessionID) {
 		writeDeniedPlaybackSession(w, r, h.PlanStoreV3, sessionID)
 		return nil, nil, nil, false
+	}
+	if cachedFile, ok := cachedLiveSessionFile(r.Context(), h.sessionMgr, sessionID, liveSession.MediaFileID); ok {
+		return liveSession, cachedFile, nil, true
+	}
+	var (
+		file    *models.MediaFile
+		fileErr error
+	)
+	if h.fileResolver != nil {
+		file, fileErr = h.fileResolver.GetByID(r.Context(), liveSession.MediaFileID)
+	}
+	if fileErr == nil && file != nil && file.MissingSince == nil {
+		primeLiveSessionFile(h.sessionMgr, sessionID, file)
 	}
 	return liveSession, file, fileErr, true
 }

@@ -7205,6 +7205,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/admin/tv/collection-order": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read all TV collection IDs in display order. The ETag covers membership and order. */
+    get: operations["getAdminTVCollectionOrder"];
+    /** Reorder all TV collections together. A missing, repeated or unknown ID is refused. Channel order inside each collection is preserved. */
+    put: operations["replaceAdminTVCollectionOrder"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/admin/tv/collections": {
     parameters: {
       query?: never;
@@ -10219,7 +10237,7 @@ export interface paths {
     };
     /**
      * Start an OAuth sign-in for a native app in the system browser.
-     * @description The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=<reason> instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.
+     * @description The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy or a network access provider the server validated names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=<reason> instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.
      */
     get: operations["startNativeOAuthLogin"];
     put?: never;
@@ -10693,6 +10711,23 @@ export interface paths {
     };
     /** Discover whether the sign-in page may offer self-service password reset. */
     get: operations["getPasswordResetCapability"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/capabilities/person-missing-titles": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Discover listPersonMissingTitles. state is disabled while requests are turned off, and allowed is false when they are off for this viewer. Hide the list unless state is available and allowed is true. */
+    get: operations["getPersonMissingTitlesCapability"];
     put?: never;
     post?: never;
     delete?: never;
@@ -11236,6 +11271,23 @@ export interface paths {
     };
     /** One person; viewing queues a provider refresh when one is due, unless the read is a prefetch. */
     get: operations["getPerson"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/catalog/people/{id}/missing-titles": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The movies and series a person is credited on at TMDB that no enabled library on the server has, each with its request state. Refused with 409 capability_disabled while requests are turned off, and with 403 when they are off for this viewer. */
+    get: operations["listPersonMissingTitles"];
     put?: never;
     post?: never;
     delete?: never;
@@ -13202,7 +13254,7 @@ export interface paths {
     /** List every library in sort order, with its presigned poster URL. */
     get: operations["listLibraries"];
     put?: never;
-    /** Create a library, seed its sections and provider chain, and queue its first scan. */
+    /** Create a library, seed its sections and provider chain, and queue its first scan. A library created with enabled false is not scanned until it is enabled. */
     post: operations["createLibrary"];
     delete?: never;
     options?: never;
@@ -13224,7 +13276,7 @@ export interface paths {
     delete: operations["deleteLibrary"];
     options?: never;
     head?: never;
-    /** Update a library; omitted members are unchanged. A changed path set queues a rescan and a changed language a quick metadata refresh. */
+    /** Update a library; omitted members are unchanged. Enabling a library or changing its path set queues a scan; while the library is off, a changed path set waits until it is enabled. A changed language queues a quick metadata refresh. */
     patch: operations["updateLibrary"];
     trace?: never;
   };
@@ -20074,7 +20126,7 @@ export interface components {
       /** Format: int64 */
       size_bytes: number;
       /**
-       * @description complete: manifest written, checksums recorded, table of contents readable; it does not claim a restore was tested. complete_with_warnings: some referenced files were missing when copied, or the restore set left items out (restore_set_omitted). in_progress: being written now. incomplete: no manifest and nothing running; deleted after 24 hours. unverified: this server cannot authenticate the manifest (another SECRET_KEY, none recorded, or changed since it was written); a restore needs confirmation, and one whose manifest names this key but does not verify shows no details and cannot be restored. unreadable: its manifest could not be read just now (the destination failed or the read was cut short); it is kept, and neither rotated nor swept, until it reads
+       * @description complete: manifest written, checksums recorded, table of contents readable; it does not claim a restore was tested. complete_with_warnings: some referenced files were missing when copied, or the restore set left items out (restore_set_omitted). in_progress: being written now. incomplete: no backup is writing the folder. The manifest or a listed file is missing, or a file has the wrong size. A later backup may sweep the folder only if a complete listing shows no manifest and every timestamp (folder name and object modification times) is known and over 24 hours old. unverified: this server cannot authenticate the manifest (another SECRET_KEY, none recorded, or changed since it was written); a restore needs confirmation, and one whose manifest names this key but does not verify shows no details and cannot be restored. unreadable: its manifest could not be read just now (the destination failed or the read was cut short); it is kept, and neither rotated nor swept, until it reads
        * @enum {string}
        */
       status:
@@ -33322,6 +33374,10 @@ export interface components {
        */
       state: "following" | "group_missing" | "source_missing";
     };
+    AdminTVCollectionOrder: {
+      /** @description Every TV collection ID once, in display order */
+      collection_ids: string[];
+    };
     AdminTVCollectionProfiles: {
       /**
        * @description Opaque identifier
@@ -35662,7 +35718,7 @@ export interface components {
        */
       last_seen: string;
       /**
-       * @description Address class: private, loopback and link-local addresses are local, everything else remote. Request logs do not record the network-access route, so a provider path from a private address reads as local here.
+       * @description Address class: private, loopback, link-local, and configured local networks are local; others are remote. Request logs do not record route or forwarder status, so a private or listed address via a provider, direct path, or untrusted forwarder reads as local.
        * @enum {string}
        */
       location: "local" | "remote";
@@ -37241,6 +37297,8 @@ export interface components {
       ebook?: components["schemas"]["EbookDetailExtension"];
       /** @description Whether forced subtitles show for this item under the viewer's preferences */
       effective_show_forced_subtitles?: boolean;
+      /** @description The fallback subtitle language the viewer's preferences resolve to for this item, used when effective_subtitle_language has no playable track, or only forced ones: BCP 47 tag; absent when no fallback is stored, empty when the stored choice is None */
+      effective_subtitle_fallback_language?: string;
       /** @description The subtitle language the viewer's preferences resolve to for this item: BCP 47 tag; empty when the preference is None */
       effective_subtitle_language?: string;
       /** @description The subtitle mode the viewer's preferences resolve to for this item */
@@ -42509,6 +42567,11 @@ export interface components {
        */
       box_sets: boolean;
       /**
+       * @description This build accepts enabled and auto_translate_metadata in createLibrary; an older build rejects them
+       * @example true
+       */
+      create_with_enabled?: boolean;
+      /**
        * @description This build supports the library episode_order_provider setting and the series episode order and custom season operations (getAdminEpisodeOrder, getAdminCustomSeasons)
        * @example true
        */
@@ -42629,6 +42692,11 @@ export interface components {
     };
     LibraryCreate: {
       /**
+       * @description Translate descriptions when providers lack the language; omitted means false
+       * @example false
+       */
+      auto_translate_metadata?: boolean;
+      /**
        * Format: int64
        * @description The fewest of a collection's movies that form a box set; default 2
        * @example 2
@@ -42654,6 +42722,11 @@ export interface components {
        * @example false
        */
       dialogue_processing_enabled?: boolean;
+      /**
+       * @description Omitted means true. A library created with false is hidden from browsing and not scanned until it is enabled.
+       * @example true
+       */
+      enabled?: boolean;
       /** @example false */
       intro_detection_enabled?: boolean;
       /**
@@ -42664,7 +42737,7 @@ export interface components {
       /** @example Movies */
       name: string;
       /**
-       * @description Root directories the library scans
+       * @description Root directories the library scans; each must be an absolute path
        * @example [
        *       "/media/movies"
        *     ]
@@ -43034,7 +43107,10 @@ export interface components {
        * @example false
        */
       dialogue_processing_enabled?: boolean;
-      /** @example true */
+      /**
+       * @description Turning a library on queues a scan
+       * @example true
+       */
       enabled?: boolean;
       /**
        * @description tvdb, tmdb, or empty for the library's provider order; a change queues a full metadata refresh that renumbers the library's shows
@@ -43051,7 +43127,7 @@ export interface components {
       /** @example Movies */
       name?: string;
       /**
-       * @description Replaces every root; a changed set queues a rescan
+       * @description Replaces every root. A changed set queues a scan, or is scanned once the library is enabled if it is off. A new path must be absolute; a relative path the library already has is accepted.
        * @example [
        *       "/media/movies"
        *     ]
@@ -45660,6 +45736,89 @@ export interface components {
        * @example PgujdSfBbNNyXngLWCsOgw
        */
       person_key_id: string;
+    };
+    PersonMissingTitle: {
+      /**
+       * @description missing or available in this server's catalog
+       * @example missing
+       */
+      availability: string;
+      /** @description TMDB image path */
+      backdrop_path?: string;
+      /**
+       * @description Whether the title is on the viewing profile's watchlist, as a watchlist title or through its catalog item
+       * @example false
+       */
+      in_watchlist: boolean;
+      /**
+       * @description The catalog item when the media is available
+       * @example movie:heat-1995
+       */
+      library_content_id?: string;
+      /**
+       * @description movie or series
+       * @example movie
+       */
+      media_type: string;
+      overview?: string;
+      /** Format: double */
+      popularity?: number;
+      /**
+       * @description TMDB image path
+       * @example /abc.jpg
+       */
+      poster_path?: string;
+      /**
+       * Format: date
+       * @description Calendar date, YYYY-MM-DD
+       * @example 1995-12-15
+       */
+      release_date?: string;
+      request: components["schemas"]["RequestMediaState"];
+      /**
+       * @description The person's roles on the title as display text in TMDB's wording: characters played, then crew jobs. Empty, never null
+       * @example [
+       *       "Lead Detective"
+       *     ]
+       */
+      roles: string[];
+      /** @example Heat */
+      title: string;
+      /**
+       * Format: int64
+       * @description TMDB identifier (external, not a Silo ID)
+       * @example 949
+       */
+      tmdb_id: number;
+      /** Format: double */
+      vote_average?: number;
+      /**
+       * Format: int64
+       * @example 1995
+       */
+      year?: number;
+    };
+    PersonMissingTitles: {
+      /** @description Movies and series the library does not have, newest first and undated titles last. A page can be shorter than the limit, or rarely empty, while page.has_more is true. Empty, never null */
+      items: components["schemas"]["PersonMissingTitle"][];
+      /** @description Cursor state */
+      page: components["schemas"]["PageInfo"];
+      /**
+       * @description Whether the person has a TMDB ID. A person without one has no filmography to read, so items is empty
+       * @example true
+       */
+      tmdb_linked: boolean;
+    };
+    PersonMissingTitlesCapability: {
+      /** @description Whether the current principal may use the capability */
+      allowed: boolean;
+      /** @description Opaque revision of this document */
+      revision: string;
+      /**
+       * @description Support and configuration state, not health
+       * @enum {string}
+       */
+      state: "available" | "disabled" | "not_configured" | "unsupported";
     };
     PersonRefresh: {
       /**
@@ -48461,6 +48620,7 @@ export interface components {
     RemoteCommand: {
       action: string;
       audio_track_id?: string;
+      channel_id?: string;
       content_id?: string;
       /** Format: int64 */
       execute_at_ms?: number;
@@ -48483,6 +48643,10 @@ export interface components {
     };
     RemoteDevice: {
       audio_track_id?: string;
+      channel_id?: string;
+      channel_name?: string;
+      channel_number?: string;
+      channels?: boolean;
       content_id?: string;
       file_id?: string;
       group_id?: string;
@@ -48521,9 +48685,12 @@ export interface components {
         | "play"
         | "pause"
         | "seek"
+        | "tune"
         | "save_group"
         | "delete_group";
       audio_track_id?: string;
+      /** @description The TV channel a launch plays, instead of content_id and file_id, or the one a tune changes to. Requires remote_channels_v1. */
+      channel_id?: string;
       content_id?: string;
       file_id?: string;
       group_id?: string;
@@ -48543,6 +48710,11 @@ export interface components {
       command_id: string;
       /** Format: double */
       position?: number;
+      /**
+       * @description Why a start failed. The operation reports it. Only with failed. Requires remote_channels_v1.
+       * @enum {string}
+       */
+      reason?: "stream_limit_reached" | "channel_unavailable";
       /** @enum {string} */
       result: "ready" | "declined" | "failed" | "ended" | "started" | "applied";
       /**
@@ -48565,6 +48737,8 @@ export interface components {
     };
     RemoteSyncRequest: {
       audio_track_id?: string;
+      /** @description The TV channel this device plays. session_id is then the viewing ID, and content_id, position, sampled_at_ms and the tracks are left out. Requires remote_channels_v1. */
+      channel_id?: string;
       content_id?: string;
       features?: string[];
       name: string;
@@ -50829,7 +51003,7 @@ export interface components {
       /** @description Stable links to the contract and to capability documents */
       links: components["schemas"]["SystemInfoLinks"];
       /**
-       * @description The origin this request reached, scheme://host[:port]: scheme and host in lower case, the scheme's default port omitted, IPv6 hosts in brackets, no path or trailing slash. It is the transport scheme and Host header, replaced by X-Forwarded-Proto and X-Forwarded-Host only when the request came from a configured trusted proxy, derived the same way as the OAuth iss. A client compares it with its configured server origin before sending credentials, to detect a redirect or a proxy that delivered the request elsewhere. Always present on servers that serve it; absent on older servers.
+       * @description The origin this request reached, scheme://host[:port]: scheme and host in lower case, the scheme's default port omitted, IPv6 hosts in brackets, no path or trailing slash. It is the transport scheme and Host header. X-Forwarded-Proto replaces the scheme only when the request came from a configured trusted proxy or through a network access provider the server validated; X-Forwarded-Host replaces the host only when it came from a configured trusted proxy. It is derived the same way as the OAuth iss. A client compares it with its configured server origin before sending credentials, to detect a redirect or a proxy that delivered the request elsewhere. Always present on servers that serve it; absent on older servers.
        * @example https://silo.example.com
        */
       request_origin?: string;
@@ -51261,7 +51435,7 @@ export interface components {
     TVCapabilities: {
       /** @description Whether the current principal may use the capability */
       allowed: boolean;
-      /** @description Whether the acting profile has On Now rows on Home: one of the administrator's it is shown, or one of its own it is shown and has not hidden. False means listTVHomeRows answers none, and a client need not read it. A row it is not shown counts for nothing. False while TV is off or the profile may not use it */
+      /** @description Whether the acting profile has On Now rows on Home: one of the administrator's it is shown, or one of its own it is shown and has not hidden. False means listTVHomeRows answers none, and a client need not read it. A row it is not shown counts for nothing. False when TV is off or the profile cannot use it, and always false for a remote-playback handoff, which cannot call listTVHomeRows */
       home_rows: boolean;
       /**
        * Format: int64
@@ -52929,6 +53103,8 @@ export interface components {
       content_id: string;
       credits?: components["schemas"]["WatchMarker"];
       effective_show_forced_subtitles?: boolean;
+      /** @description The fallback subtitle language the profile's preferences resolve to, used when effective_subtitle_language has no playable track, or only forced ones: BCP 47 tag; absent when no fallback is stored, empty when the stored choice is None */
+      effective_subtitle_fallback_language?: string;
       /** @description The subtitle language the profile's preferences resolve to: BCP 47 tag; empty when the preference is None */
       effective_subtitle_language?: string;
       effective_subtitle_mode?: string;
@@ -95779,6 +95955,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
       /** @description Request Entity Too Large */
       413: {
         headers: {
@@ -121560,6 +121745,300 @@ export interface operations {
       };
       /** @description Unprocessable Entity */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getAdminTVCollectionOrder: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        "If-None-Match"?: string;
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminTVCollectionOrder"];
+        };
+      };
+      /** @description The representation named by If-None-Match is current; no body. */
+      304: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  replaceAdminTVCollectionOrder: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description The resource's current ETag, or "*" to overwrite deliberately. A missing field is 428 precondition_required; a stale tag is 412 precondition_failed with the current ETag. */
+        "If-Match": string;
+        /** @description Optional second precondition, evaluated after If-Match succeeds: "*" or any tag matching the current representation is 412 precondition_failed with the current ETag. */
+        "If-None-Match"?: string;
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminTVCollectionOrder"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminTVCollectionOrder"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          /** @description The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Required */
+      428: {
         headers: {
           [name: string]: unknown;
         };
@@ -149395,6 +149874,138 @@ export interface operations {
       };
     };
   };
+  getPersonMissingTitlesCapability: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed. */
+        "If-Match"?: string;
+        "If-None-Match"?: string;
+        /** @description The household profile acting for this request; it must belong to the authenticated account. */
+        "X-Profile-Id": string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PersonMissingTitlesCapability"];
+        };
+      };
+      /** @description The representation named by If-None-Match is current; no body. */
+      304: {
+        headers: {
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Precondition Failed */
+      412: {
+        headers: {
+          /** @description The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes. */
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getPersonalListCapability: {
     parameters: {
       query?: never;
@@ -151524,7 +152135,7 @@ export interface operations {
         backdrop_width?: number;
         /** @description Artwork size for every image in the response; absent picks each surface's default */
         image_size?: "small" | "medium" | "large" | "original";
-        /** @description The library the movie is being viewed in; only its box set is returned. Absent uses the first of the movie's libraries with box sets on */
+        /** @description The library the movie is being viewed in; only its box set is returned. Absent, or a library that does not hold the movie or that the viewer cannot open, uses the first of the movie's libraries with box sets on */
         library_id?: string;
         /** @description Width in device pixels the client draws logo_url at. Overrides image_size for logos */
         logo_width?: number;
@@ -151648,7 +152259,7 @@ export interface operations {
         backdrop_width?: number;
         /** @description Artwork size for every image in the response; absent picks each surface's default */
         image_size?: "small" | "medium" | "large" | "original";
-        /** @description The library the title is being viewed in. It picks the box set whose synced copy is left out, as getCatalogItemBoxSet does. Absent uses the first of the title's libraries with box sets on */
+        /** @description The library the title is being viewed in. It picks the box set whose synced copy is left out, as getCatalogItemBoxSet does. Absent, or a library that does not hold the title or that the viewer cannot open, uses the first of the title's libraries with box sets on */
         library_id?: string;
         /** @description Width in device pixels the client draws logo_url at. Overrides image_size for logos */
         logo_width?: number;
@@ -153653,6 +154264,131 @@ export interface operations {
       };
       /** @description Not Acceptable */
       406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  listPersonMissingTitles: {
+    parameters: {
+      query?: {
+        /** @description Opaque cursor from page.next_cursor */
+        cursor?: string;
+        /** @description Most titles to return. A page never holds more than 20, whatever the limit */
+        limit?: number;
+        /** @description Restrict the list to movies or series */
+        media_type?: "movie" | "series" | "all";
+      };
+      header: {
+        /** @description The household profile acting for this request; it must belong to the authenticated account. */
+        "X-Profile-Id": string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        /** @description Person identifier */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PersonMissingTitles"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -188878,6 +189614,8 @@ export interface operations {
           "Content-Length"?: number;
           ETag?: string;
           "Last-Modified"?: string;
+          /** @description Zero-based sequence number of the last segment with media for that audio track, included on empty segment responses when FFmpeg reached the end cleanly and wrote media, and omitted for an empty run that established only an upper bound by seeking past the end. */
+          "X-Silo-Last-Segment"?: number;
           [name: string]: unknown;
         };
         content: {
@@ -189317,6 +190055,8 @@ export interface operations {
           "Content-Length"?: number;
           ETag?: string;
           "Last-Modified"?: string;
+          /** @description Zero-based sequence number of the last segment with media for that audio track, included on empty segment responses when FFmpeg reached the end cleanly and wrote media, and omitted for an empty run that established only an upper bound by seeking past the end. */
+          "X-Silo-Last-Segment"?: number;
           [name: string]: unknown;
         };
         content: {

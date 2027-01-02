@@ -458,3 +458,123 @@ func TestHandleStreamRevocationEndsOpenDirectPlayResponses(t *testing.T) {
 		t.Fatal("a response nobody revoked was broken")
 	}
 }
+
+type countingSuccessFileResolver struct {
+	file  *models.MediaFile
+	calls int
+}
+
+func (r *countingSuccessFileResolver) GetByID(context.Context, int) (*models.MediaFile, error) {
+	r.calls++
+	return r.file, nil
+}
+
+func TestHandleStreamSkipsFileLookupOnCachedLiveSessionAndEnforcesDeny(t *testing.T) {
+	filePath := writePlaybackTestMediaFile(t, "range-cached.mkv")
+	file := &models.MediaFile{
+		ID:        77,
+		ContentID: "movie-77",
+		Container: "mkv",
+		FilePath:  filePath,
+		Duration:  120,
+	}
+	sessionMgr := playback.NewSessionManager(0, 0)
+	session, err := sessionMgr.StartSession(1, "profile-1", file.ID, playback.PlayDirect, false)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	resolver := &countingSuccessFileResolver{file: file}
+	handler := NewStreamHandler(sessionMgr, resolver)
+	handler.StreamDeny = relayStreamDeny(t)
+
+	doRange := func(rangeHdr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v2/stream/"+session.ID, nil)
+		req.Header.Set("Range", rangeHdr)
+		req = req.WithContext(WithNativeAPIV2(newAuthorizedPlaybackContext()))
+		req = withPlaybackRouteParam(req, "session_id", session.ID)
+		rr := httptest.NewRecorder()
+		handler.HandleStream(rr, req)
+		return rr
+	}
+
+	if rr := doRange("bytes=0-3"); rr.Code != http.StatusPartialContent {
+		t.Fatalf("first range status = %d, want 206; body=%s", rr.Code, rr.Body.String())
+	}
+	if resolver.calls != 1 {
+		t.Fatalf("resolver calls after first range = %d, want 1", resolver.calls)
+	}
+	if rr := doRange("bytes=4-7"); rr.Code != http.StatusPartialContent {
+		t.Fatalf("second range status = %d, want 206; body=%s", rr.Code, rr.Body.String())
+	}
+	if resolver.calls != 1 {
+		t.Fatalf("resolver calls after second range = %d, want 1 (cached)", resolver.calls)
+	}
+
+	// Revocation must still deny immediately even when the file metadata is cached.
+	handler.StreamDeny.Deny(t.Context(), session.ID)
+	// Nor may it wait for storage that stopped answering. A look at a missing
+	// file drops its cached row, so the row still being there shows no look.
+	if err := os.Rename(filePath, filePath+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if rr := doRange("bytes=0-3"); rr.Code != http.StatusNotFound {
+		t.Fatalf("denied range status = %d, want 404", rr.Code)
+	}
+	if err := os.Rename(filePath+".away", filePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := cachedLiveSessionFile(t.Context(), sessionMgr, session.ID, file.ID); !kept {
+		t.Fatal("a denied request looked at the file before it was refused")
+	}
+
+	// Priming from startPlannedPlaybackV3 avoids even the first GetByID lookup.
+	primedSession, err := sessionMgr.StartSession(1, "profile-1", file.ID, playback.PlayDirect, false)
+	if err != nil {
+		t.Fatalf("StartSession primed: %v", err)
+	}
+	primeLiveSessionFile(sessionMgr, primedSession.ID, file)
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/stream/"+primedSession.ID, nil)
+	req.Header.Set("Range", "bytes=0-3")
+	req = req.WithContext(WithNativeAPIV2(newAuthorizedPlaybackContext()))
+	req = withPlaybackRouteParam(req, "session_id", primedSession.ID)
+	rr := httptest.NewRecorder()
+	handler.HandleStream(rr, req)
+	if rr.Code != http.StatusPartialContent {
+		t.Fatalf("primed range status = %d, want 206", rr.Code)
+	}
+	if resolver.calls != 1 {
+		t.Fatalf("primed request hit fileResolver (calls = %d, want 1)", resolver.calls)
+	}
+}
+
+// The scanner gives a moved file's row its new path. A play that cached the
+// old one must read the row again, not end.
+func TestHandleStreamFollowsAFileMovedDuringPlayback(t *testing.T) {
+	oldPath := writePlaybackTestMediaFile(t, "before.mkv")
+	file := &models.MediaFile{ID: 78, ContentID: "movie-78", Container: "mkv", FilePath: oldPath, Duration: 120}
+	sessionMgr := playback.NewSessionManager(0, 0)
+	session, err := sessionMgr.StartSession(1, "profile-1", file.ID, playback.PlayDirect, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primeLiveSessionFile(sessionMgr, session.ID, file)
+	newPath := oldPath + ".moved.mkv"
+	if err := os.Rename(oldPath, newPath); err != nil {
+		t.Fatal(err)
+	}
+	moved := *file
+	moved.FilePath = newPath
+	handler := NewStreamHandler(sessionMgr, &countingSuccessFileResolver{file: &moved})
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/stream/"+session.ID, nil)
+	req.Header.Set("Range", "bytes=0-3")
+	req = req.WithContext(WithNativeAPIV2(newAuthorizedPlaybackContext()))
+	req = withPlaybackRouteParam(req, "session_id", session.ID)
+	rr := httptest.NewRecorder()
+	handler.HandleStream(rr, req)
+	if rr.Code != http.StatusPartialContent {
+		t.Fatalf("status after the move = %d, want 206; body=%s", rr.Code, rr.Body.String())
+	}
+	if _, err := sessionMgr.GetSession(session.ID); err != nil {
+		t.Fatalf("the move ended the session: %v", err)
+	}
+}

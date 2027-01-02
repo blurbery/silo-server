@@ -1,9 +1,12 @@
 package tonemap
 
 import (
+	"context"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -83,6 +86,59 @@ func TestValidatePathRejectsReplacementWithPreservedSizeAndModTime(t *testing.T)
 	}
 }
 
+func TestValidatePathCachesOpenSubtitlesHashAndDetectsInPlaceReplacement(t *testing.T) {
+	resetOpenSubtitlesHashCacheForTest()
+	t.Cleanup(resetOpenSubtitlesHashCacheForTest)
+
+	var reads atomic.Int32
+	prevReader := openSubtitlesHashReader
+	openSubtitlesHashReader = func(ctx context.Context, path string, size int64) (string, error) {
+		reads.Add(1)
+		return prevReader(ctx, path, size)
+	}
+	t.Cleanup(func() { openSubtitlesHashReader = prevReader })
+
+	path := t.TempDir() + "/source.mkv"
+	original := make([]byte, 128*1024)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := SourceRevision{
+		MediaFileID:          42,
+		FileSize:             info.Size(),
+		FileModifiedUnixNano: normalizeRevisionTime(info.ModTime()).UnixNano(),
+		FileHash:             "0000000000020000",
+	}
+
+	if err := revision.ValidatePath(t.Context(), path); err != nil {
+		t.Fatalf("first ValidatePath() = %v", err)
+	}
+	if err := revision.ValidatePath(t.Context(), path); err != nil {
+		t.Fatalf("second ValidatePath() = %v", err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("OpenSubtitles hash reads = %d, want 1 (cached on repeat)", got)
+	}
+
+	// Even when replaced in place with preserved size and mtime, ctime changes
+	// on Linux/macOS and invalidates the cached hash.
+	replacement := make([]byte, len(original))
+	replacement[0] = 1
+	if err := os.WriteFile(path, replacement, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := revision.ValidatePath(t.Context(), path); !errors.Is(err, ErrSourceRevisionChanged) {
+		t.Fatalf("ValidatePath after replacement = %v, want ErrSourceRevisionChanged", err)
+	}
+}
+
 func TestValidateLivePrimaryVideoTrackRequiresExactFrozenSignature(t *testing.T) {
 	track := models.VideoTrack{
 		Codec: "hevc", Profile: "Main 10", Level: 153, Width: 3840, Height: 2160,
@@ -118,4 +174,71 @@ func TestValidateLivePrimaryVideoTrackRequiresExactFrozenSignature(t *testing.T)
 			}
 		})
 	}
+}
+
+type relayedInfo struct{ os.FileInfo }
+
+func (relayedInfo) Sys() any { return nil }
+
+// A relayed source reports no inode or change time, so its hash can't be
+// trusted to still describe a file with the same size and time.
+func TestOpenSubtitlesHashIsNotCachedWithoutFileIdentity(t *testing.T) {
+	resetOpenSubtitlesHashCacheForTest()
+	t.Cleanup(resetOpenSubtitlesHashCacheForTest)
+	path := t.TempDir() + "/source.mkv"
+	if err := os.WriteFile(path, make([]byte, 128*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := computeOpenSubtitlesHashCached(t.Context(), path, relayedInfo{info})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := make([]byte, 128*1024)
+	changed[0] = 1
+	if err := os.WriteFile(path, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := computeOpenSubtitlesHashCached(t.Context(), path, relayedInfo{info})
+	if err != nil || after == before {
+		t.Fatalf("hash after replacement = %q, %v; want it read again", after, err)
+	}
+}
+
+// A stalled mount can't be interrupted. The start that reads from it keeps its
+// stream slot until the read ends, so canceled starts can't pile reads up.
+func TestCanceledStartWaitsForItsHashRead(t *testing.T) {
+	path := t.TempDir() + "/source.mkv"
+	if err := os.WriteFile(path, []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevReader := openSubtitlesHashReader
+	t.Cleanup(func() { openSubtitlesHashReader = prevReader })
+	synctest.Test(t, func(t *testing.T) {
+		stalled := make(chan struct{})
+		openSubtitlesHashReader = func(context.Context, string, int64) (string, error) {
+			<-stalled
+			return "", errors.New("the mount is gone")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		var ended atomic.Bool
+		go func() {
+			_, _ = computeOpenSubtitlesHashCached(ctx, path, info)
+			ended.Store(true)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if ended.Load() {
+			t.Error("the start ended while its read still ran")
+		}
+		close(stalled)
+	})
 }

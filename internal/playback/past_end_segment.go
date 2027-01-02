@@ -15,10 +15,16 @@ import (
 	"strconv"
 )
 
-// pastEndError is ErrPastEndOfStream for one segment.
-type pastEndError struct{ segment int }
+// LastSegmentHeader identifies the last segment with media on a response
+// past a cleanly finished transcode.
+const LastSegmentHeader = "X-Silo-Last-Segment"
 
-func pastEndOfStreamError(segment int) error { return pastEndError{segment: segment} }
+// Snapshot the end with the decision, before another seek or track change.
+type pastEndError struct {
+	segment int
+	last    int
+	exact   bool
+}
 
 func (e pastEndError) Error() string {
 	return fmt.Sprintf("%s: segment %d", ErrPastEndOfStream, e.segment)
@@ -34,9 +40,9 @@ func (e pastEndError) Unwrap() error { return ErrPastEndOfStream }
 // playback fails.
 //
 // The segment is valid but has no samples: an MPEG-TS PAT and PMT, or an fMP4
-// fragment whose tracks have no samples. hls.js skips such a segment as a gap
-// (up to two in a row, and always the playlist's last), while a zero-byte
-// body fails its format probe and is requested again without end.
+// fragment whose tracks have no samples. A zero-byte body fails the hls.js
+// format probe. A gap alone cannot signal the end to hls.js either, so tell
+// the player which segment holds the last samples when FFmpeg wrote them.
 func (s *TranscodeSession) ServePastEndOfStream(w http.ResponseWriter, name string, err error) bool {
 	var pastEnd pastEndError
 	if !errors.As(err, &pastEnd) {
@@ -50,6 +56,9 @@ func (s *TranscodeSession) ServePastEndOfStream(w http.ResponseWriter, name stri
 	}
 	if contentType := mime.TypeByExtension(filepath.Ext(name)); contentType != "" {
 		w.Header().Set("Content-Type", contentType)
+	}
+	if pastEnd.exact {
+		w.Header().Set(LastSegmentHeader, strconv.Itoa(pastEnd.last))
 	}
 	w.Header().Set("Cache-Control", "no-store, max-age=0")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -189,12 +198,7 @@ func crc32MPEG2(data []byte) uint32 {
 // session's init segment has no samples, decoding from segment's start, or
 // nil (a zero-byte answer) when the init segment cannot be read.
 func (s *TranscodeSession) emptyFMP4Fragment(segment int) []byte {
-	s.mu.Lock()
-	segmentDuration := s.opts.SegmentDuration
-	s.mu.Unlock()
-	if segmentDuration <= 0 {
-		segmentDuration = defaultSegmentDuration
-	}
+	start, _ := newStartupTimeline(s.Opts()).SegmentRange(segment)
 	root, err := os.OpenRoot(s.outputDir)
 	if err != nil {
 		return nil
@@ -208,7 +212,6 @@ func (s *TranscodeSession) emptyFMP4Fragment(segment int) []byte {
 	if err != nil || len(scales) == 0 {
 		return nil
 	}
-	start := float64(segment * segmentDuration)
 	var trafs []byte
 	for _, id := range slices.Sorted(maps.Keys(scales)) {
 		decodeTime := uint64(math.Round(start * float64(scales[id])))

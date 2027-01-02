@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -219,5 +220,25 @@ func TestConnectionReadingsDB(t *testing.T) {
 	}
 	if got := estimated(nil, ""); got != nil {
 		t.Fatalf("expired readings planned under %d, want no estimate", *got)
+	}
+}
+
+// The early read at a start only saves time. When it fails, planning must ask
+// the database again instead of refusing the start with the early read's error.
+func TestFailedEarlyConnectionReadIsNotKept(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://silo@127.0.0.1:1/silo?connect_timeout=5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	h := &PlaybackHandler{Connections: &connectionstore.Store{Pool: pool}}
+	start := withConnectionRowCacheV3(t.Context())
+	early, cancel := context.WithCancel(start)
+	cancel()
+	if _, err := h.lookupConnectionRowCachedV3(early, 1, "tv-1", "key"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("early read = %v, want context.Canceled", err)
+	}
+	if _, err := h.lookupConnectionRowCachedV3(start, 1, "tv-1", "key"); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("planning read = %v, want the database's own answer", err)
 	}
 }

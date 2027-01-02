@@ -197,10 +197,22 @@
       "value": "重试"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "播出时间"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "无法加载剧集。"
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "上映日期"
     }
   ],
   "error.account_disabled": [
@@ -2887,6 +2899,18 @@
       "value": "亮度仅保存在此设备上。其他设备使用个人资料的设置。"
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "请选择首选字幕语言。未选择时，只有强制字幕可能会显示。"
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "选择字幕语言"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3431,6 +3455,24 @@
     {
       "type": 0,
       "value": "字幕亮度"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "当作品没有你首选语言的字幕时使用。"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "备用字幕语言"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "无"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4507,6 +4549,12 @@
     {
       "type": 0,
       "value": "此频道在这个时段没有节目信息。"
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "重播"
     }
   ],
   "tv.guide.noListings": [
@@ -66334,6 +66382,18 @@
       "value": "在本地网络中显示"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "除私有地址段外，还会被视为本地网络的CIDR范围（以逗号分隔），用于码率限制和“自动”画质。"
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "本地网络"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -95109,6 +95169,48 @@
       "value": "频道顺序"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "只有获得直接授权的个人资料才能看到此筛选器。其他个人资料仍可观看其有权访问的频道。"
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "此设置项还会控制该合集在首页上的“正在播出”行。它不会更改频道访问权限，频道访问权限请在用户和访问分组中管理。"
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "节目指南筛选器仅对获得授权的个人资料显示"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "默认显示"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "如果个人资料可以观看此合集中的频道，就会看到此筛选器。儿童个人资料始终需要直接授权。"
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "节目指南筛选器默认显示"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "节目指南筛选器"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -95365,6 +95467,12 @@
       "value": "预览"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "这些授权也会显示在用户中每个个人资料的直播权限下。儿童个人资料需要直接授权。年龄分级和媒体库限制仍然适用。"
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -95377,6 +95485,38 @@
     {
       "type": 0,
       "value": "个个人资料授予访问权限。请先移除一些个人资料再保存。"
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "个人资料权限"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "调整"
+    },
+    {
+      "type": 1,
+      "value": "name"
+    },
+    {
+      "type": 0,
+      "value": "的顺序"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "合集列表已更改。请查看最新顺序，然后重试。"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "无法保存合集顺序。"
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -112393,6 +112533,233 @@
     {
       "type": 0,
       "value": "用户名"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "全部系列"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "本书"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "图书详情"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": "第"
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": "本"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "继续收听"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "继续阅读"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "已完成"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "已完成"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "本"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": "年已完成"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "媒体库中缺少"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "本"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "媒体库中缺少："
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "更多进行中"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "下一本"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "下一本："
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "当前"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "在你的待看清单中"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "收听有声书"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "打开电子书"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "最近添加"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "显示更多"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "开始收听"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "开始阅读"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "开始一个系列"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "查看全部"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "待看清单"
     }
   ],
   "web.calendar.allLibraries": [
@@ -159512,6 +159879,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "备用字幕："
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

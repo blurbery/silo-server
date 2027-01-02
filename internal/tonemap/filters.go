@@ -237,15 +237,24 @@ type VulkanSize struct {
 // by libplacebo on the same GPU's Vulkan device, and returned to VAAPI
 // surfaces for the encoder. SDR base layers only need color conversion and
 // keep VAAPIFilter; VulkanToneMaps tells the two apart.
-func VulkanFilter(kind SourceKind, height int) string {
-	return VulkanPlaybackFilter(kind, VulkanSize{Height: height}, false)
+//
+// ffmpegPath is the binary that runs the graph; it gets a shader cache only if
+// it has confirmed the option.
+func VulkanFilter(ffmpegPath string, kind SourceKind, height int) string {
+	return VulkanPlaybackFilter(ffmpegPath, kind, VulkanSize{Height: height}, false)
 }
 
 const vulkanReturnToVAAPI = ",format=vulkan,hwmap=derive_device=vaapi,format=vaapi"
 
+// vulkanFilterWithShaderCache builds VulkanFilter with an explicit
+// libplacebo shader_cache path (empty omits the option).
+func vulkanFilterWithShaderCache(kind SourceKind, height int, shaderCachePath string) string {
+	return vulkanToneMapFilterWithShaderCache(kind, VulkanSize{Height: height}, shaderCachePath) + vulkanReturnToVAAPI
+}
+
 // VulkanPlaybackFilter overlaps rendering only for a verified queue attempt.
-func VulkanPlaybackFilter(kind SourceKind, size VulkanSize, queued bool) string {
-	graph := vulkanToneMapFilter(kind, size)
+func VulkanPlaybackFilter(ffmpegPath string, kind SourceKind, size VulkanSize, queued bool) string {
+	graph := vulkanToneMapFilter(ffmpegPath, kind, size)
 	if queued {
 		graph += ":silo_amd_queue=1"
 	}
@@ -254,10 +263,10 @@ func VulkanPlaybackFilter(kind SourceKind, size VulkanSize, queued bool) string 
 
 // VulkanDownloadFilter is VulkanFilter ending in system memory, for graphs
 // that render subtitles on the CPU after tone mapping.
-func VulkanDownloadFilter(kind SourceKind, size VulkanSize) string {
+func VulkanDownloadFilter(ffmpegPath string, kind SourceKind, size VulkanSize) string {
 	// Let libplacebo write NV12 into a software frame. An explicit hwdownload
 	// forces it to allocate a Vulkan output surface and copy it back first.
-	return vulkanToneMapFilter(kind, size) + ",format=" + pixelFormatNV12
+	return vulkanToneMapFilter(ffmpegPath, kind, size) + ",format=" + pixelFormatNV12
 }
 
 // vulkanToneMapFilter ends with the tone-mapped frame on the Vulkan device as
@@ -268,10 +277,15 @@ func VulkanDownloadFilter(kind SourceKind, size VulkanSize) string {
 // the source peak comes from the frame's mastering, light level, or RPU
 // metadata, as it does in the silo_tonemap filters.
 //
-// Scaling on VAAPI first is the faster order, but SourceDolbyVision stays at
-// source resolution until libplacebo has applied the RPU and scales there, as
-// the silo_tonemap filters do.
-func vulkanToneMapFilter(kind SourceKind, size VulkanSize) string {
+// Scaling on VAAPI first is the faster order. SourceDolbyVision stays at source
+// resolution until libplacebo has applied the RPU and scales there, as the
+// silo_tonemap filters do: its base isn't a picture until then. SourcePQWithRPU
+// scales on VAAPI, because its base is already HDR10 and the RPU only refines it.
+func vulkanToneMapFilter(ffmpegPath string, kind SourceKind, size VulkanSize) string {
+	return vulkanToneMapFilterWithShaderCache(kind, size, activeLibplaceboShaderCachePath(ffmpegPath))
+}
+
+func vulkanToneMapFilterWithShaderCache(kind SourceKind, size VulkanSize, shaderCachePath string) string {
 	height := size.Height
 	vaapiSize, vulkanSize := "", ""
 	if size.VAAPIWidth > 0 && size.VAAPIHeight > 0 {
@@ -282,18 +296,22 @@ func vulkanToneMapFilter(kind SourceKind, size VulkanSize) string {
 	} else if height > 0 && vaapiSize == "" {
 		vaapiSize = "w=-2:h=" + strconv.Itoa(height) + ":"
 	}
-	return SourceParameters(kind) +
+	filter := SourceParameters(kind) +
 		",scale_vaapi=" + vaapiSize + "format=p010" +
 		",hwmap=derive_device=drm,format=drm_prime" +
 		"," + HardwareFilterLibplacebo + "=" + vulkanSize + "format=" + pixelFormatNV12 + ":tonemapping=bt.2390:peak_detect=0" +
 		":color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv" + vulkanDolbyVisionOption(kind)
+	if shaderCachePath != "" {
+		filter += ":shader_cache=" + escapeFFmpegFilterOptionValue(shaderCachePath)
+	}
+	return filter
 }
 
 // vulkanDolbyVisionOption sets libplacebo's apply_dolbyvision explicitly, for
 // the reason gpuDolbyVisionOption sets apply_dovi: left at its default the
 // filter reshapes a standard base through any RPU.
 func vulkanDolbyVisionOption(kind SourceKind) string {
-	if kind == SourceDolbyVision {
+	if graphAppliesRPU(kind) {
 		return ":apply_dolbyvision=1"
 	}
 	return ":apply_dolbyvision=0"

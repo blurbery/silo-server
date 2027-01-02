@@ -165,6 +165,20 @@ func TestRecipeCardClaimsRoundTrip(t *testing.T) {
 	}
 }
 
+// A server that rebuilds a ramped session from its token must number segments
+// as the player's playlist does.
+func TestRampedRecipeKeepsSegmentTimesThroughItsToken(t *testing.T) {
+	card := NewRecipeCard(1, "profile-1", 2, "", TranscodeOpts{
+		SessionID: "ramped", TargetCodecVideo: "h264", SegmentDuration: 2, TotalDuration: 600,
+		SeekSeconds: 20, StartSegmentNumber: 10, StartupRampMode: StartupRampHalfSecond, StartupRampSlot: 10,
+	})
+	claims := card.ToClaims()
+	segment, seek, ok := ReconstructResumePoint(RecipeCardFromClaims(&claims), 100)
+	if !ok || segment != 100 || seek != 196 {
+		t.Fatalf("rebuild at segment 100 = (%d, %v, %v), want it at 196 seconds", segment, seek, ok)
+	}
+}
+
 func TestCopyFMP4RecipeCardsFailClosedAcrossReaderGenerations(t *testing.T) {
 	card := NewRecipeCard(1, "profile-1", 2, "http://node", TranscodeOpts{
 		SessionID: "copy-fmp4", TargetCodecVideo: "copy", SegmentDuration: 2,

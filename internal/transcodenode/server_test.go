@@ -838,7 +838,8 @@ func TestNodePlaylistsKeepTheSubstitutionOptInAcrossARestart(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = restarted.CloseProcess() })
 
-			if !strings.Contains(fresh, "#EXT-X-DEFINE:") || strings.Count(fresh, "?{$silo_query}\n") != segments {
+			wantSegments := strings.Count(fresh, "#EXTINF:")
+			if !strings.Contains(fresh, "#EXT-X-DEFINE:") || wantSegments < segments || strings.Count(fresh, "?{$silo_query}\n") != wantSegments {
 				t.Fatalf("fresh start repeats the query on its URIs despite the opt-in:\n%.300s", fresh)
 			}
 			if fresh != rebuilt {
@@ -1053,6 +1054,49 @@ func TestSpawnReconstructRejectsSessionIDOutsideTranscodeRoot(t *testing.T) {
 	}
 	if _, statErr := os.Stat(logPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("ffmpeg ran for a rejected session id (stat err %v)", statErr)
+	}
+}
+
+// The player of a ramped session lists segment 100 at 196 seconds. A node that
+// lost the session must encode that segment from there, not from 200.
+func TestSpawnReconstructResumesARampedSessionOnItsPlaylist(t *testing.T) {
+	server := newTestServer(t)
+	logPath := filepath.Join(t.TempDir(), "invocations.log")
+	useFakeFFmpeg(t, server, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+logPath+"\nexit 1\n")
+	card := playback.NewRecipeCard(7, "profile-1", 42, "", playback.TranscodeOpts{
+		SessionID: "ramped", InputPath: "/media/movie.mkv", TargetCodecVideo: "h264", TargetCodecAudio: "aac",
+		SegmentDuration: 2, TotalDuration: 600, StartupRampMode: playback.StartupRampHalfSecond,
+	})
+	session, rebuildErr := server.spawnReconstruct(httptest.NewRequest(http.MethodGet, "/", nil), "ramped", 100, resolutionOf(card))
+	if session != nil {
+		<-session.Done()
+		_ = session.Close()
+	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("rebuild (%v) ran no FFmpeg: %v", rebuildErr, err)
+	}
+	if !strings.Contains(string(logged), "-ss 196.000 ") {
+		t.Fatalf("rebuild didn't start at 196 seconds:\n%s", logged)
+	}
+}
+
+func TestValidateStartupRampAttestation(t *testing.T) {
+	ramped := TranscodeStartRequest{StartupRampMode: playback.StartupRampHalfSecond, StartupRampSlot: 3}
+	for name, tc := range map[string]struct {
+		req      TranscodeStartRequest
+		response TranscodeStartResponse
+		ok       bool
+	}{
+		"fresh start may choose":     {TranscodeStartRequest{AllowStartupRamp: true}, TranscodeStartResponse{StartupRampMode: 1}, true},
+		"move keeps its ramp":        {ramped, TranscodeStartResponse{StartupRampMode: 1, StartupRampSlot: 3}, true},
+		"older node drops the ramp":  {ramped, TranscodeStartResponse{}, false},
+		"uniform move gains a ramp":  {TranscodeStartRequest{}, TranscodeStartResponse{StartupRampMode: 1}, false},
+		"uniform move stays uniform": {TranscodeStartRequest{}, TranscodeStartResponse{}, true},
+	} {
+		if err := ValidateStartupRampAttestation(tc.req, tc.response); (err == nil) != tc.ok {
+			t.Errorf("%s: %v, want ok=%v", name, err, tc.ok)
+		}
 	}
 }
 

@@ -7,8 +7,17 @@
 ./internal/catalog TestEarlierSeriesEpisodes
 # A person's filter lists and author search must count only titles the viewer can see.
 ./internal/catalog TestCatalogPeopleFacetsDB
+# A collection whose schedule never runs syncs on every poll, or finishing a
+# sync undoes a schedule an administrator just saved.
+./internal/catalog TestCollectionSyncPausesScheduleThatNeverRunsDB
 # Removing the last file or library must leave playback history with a title.
 ./internal/catalog TestCleanupKeepsPlaybackTitlesDB
+# A dropped mount or a moved file takes titles away from an overlapping library.
+./internal/catalog TestDropExcludedSharedFilesNeedsProofDB
+# A movie's poster shows a frame of a file some of its viewers may not open.
+./internal/catalog TestFramePosterSkipsPartlySharedMovieDB
+# A show in two overlapping libraries loses its episode counts, badges or Recently Added entry in one of them.
+./internal/catalog TestSharedFilesCountForTheSharingLibraryDB
 # Restoring an episode can deadlock a file edit or leave the episode in the wrong sort order.
 ./internal/catalog TestEpisodeFileSortConcurrentFirstLinkPostgres
 ./internal/catalog TestEpisodeFileSortDuringMembershipRestorePostgres
@@ -29,6 +38,10 @@
 # A matching refresh stops scheduling localized artwork or a corrected
 # title gets text from the old match.
 ./internal/catalog TestItemLocalizationRefreshIdentityDB
+# A viewer sees trailers their libraries turned off, or loses ones their libraries allow.
+./internal/catalog TestItemVideosFollowTheViewersLibrariesDB
+# A trailer two providers list shows twice, or a fan upload comes before the official one.
+./internal/catalog TestItemVideosReadOnceInDisplayOrderDB
 # A viewer sees the title of a collection that holds only titles their limits
 # hide, when it is deleted while they list collections.
 ./internal/catalog TestListedCollectionDeletedBeforeCountStaysHiddenDB
@@ -38,14 +51,23 @@
 # A Jellyfin app reading a library page by page misses or repeats titles, or
 # reads on from another viewer's or an earlier reading's place.
 ./internal/catalog TestPageBookmarksReadTheListDB
+# A misspelled or unaccented name finds nobody, or finds someone the viewer may
+# not see.
+./internal/catalog TestPersonSearchForgivesAccentsAndTyposPostgres
 # The Watch Companion's catalog reads for a recap: the episodes of the playing season and the nearest earlier one, with specials, unlisted and unheld episodes left out, and the episodes each file serves, a file that holds two episodes serving both and a missing file serving none.
 ./internal/catalog TestRecapEpisodeQueriesDB
 # While a long scan adds people faster than they are looked up, older cast
 # members never get their bio and portrait, and failed lookups never retry.
 ./internal/catalog TestPeopleRefreshReachesWaitingPeopleUnderSteadyArrivalsDB
+# Two scans saving new people at once deadlock, or store one person twice.
+./internal/catalog TestPersonBatchConcurrentNameLockedPostgres
 # A title's cast, ratings and episode edits stop saving because a credit names
 # an ID that another stored person holds.
 ./internal/catalog TestPersonEnrichmentSkipsHeldProviderIDsPostgres
+# Two different people who share a name are joined into one, or an admin's
+# typed ID is silently merged or dropped.
+./internal/catalog TestPersonSaveKeepsConflictingPeopleApartPostgres
+./internal/catalog TestPersonUpdateRefusesHeldExternalIDsPostgres
 # A refresh must preserve manual translations and recognize a provider's
 # overview even when it matches an earlier AI translation.
 ./internal/catalog TestProviderLocalizationRefreshDB

@@ -1,15 +1,37 @@
 package backup
 
 import (
+	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+// pg_dump can exit on its own after shutdown starts but before CommandContext
+// kills it. Make that ordering deterministic at the point we wait for its exit.
+func TestDumpCanceledBeforeNonzeroExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &dumpOutput{
+		ctx:    ctx,
+		stdout: strings.NewReader(""),
+		wait: func() error {
+			cancel()
+			return exec.CommandContext(t.Context(), "sh", "-c", "exit 1").Run()
+		},
+	}
+	if _, err := io.Copy(io.Discard, out); !errors.Is(err, context.Canceled) {
+		t.Fatalf("dump returned %v, want shutdown cancellation", err)
+	}
+}
 
 // No secret reaches pg_dump's command line, where ps shows it: the
 // password and an sslpassword are taken out, and pgx-only parameters, which
@@ -178,5 +200,51 @@ func TestCheckSeparateTargets(t *testing.T) {
 				t.Fatalf("checkSeparateTargets = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Each server gets its own major's programs, or the oldest newer ones: a
+// newer pg_dump's archive may not restore into an older server.
+func TestFindToolsSuitsTheServer(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	libDirs := t.TempDir()
+	for _, major := range []string{"18", "19"} {
+		bin := filepath.Join(libDirs, major, "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, program := range []string{"pg_dump", "pg_restore"} {
+			script := "#!/bin/sh\necho '" + program + " (PostgreSQL) " + major + ".0'\n"
+			if err := os.WriteFile(filepath.Join(bin, program), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for server, want := range map[int]int{0: 19, 17: 18, 18: 18, 19: 19, 20: 19} {
+		tools, err := findToolsIn(t.Context(), libDirs, server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(libDirs, strconv.Itoa(want), "bin")
+		if tools.Major != want || tools.PgDump != filepath.Join(bin, "pg_dump") || tools.PgRestore != filepath.Join(bin, "pg_restore") {
+			t.Errorf("server %d got %+v, want major %d", server, tools, want)
+		}
+	}
+}
+
+func TestRestoreToolsMajor(t *testing.T) {
+	for _, c := range []struct {
+		dumped         string
+		target, choose int
+	}{
+		{"pg_dump (PostgreSQL) 18.7", 18, 18},
+		{"pg_dump (PostgreSQL) 18.7", 19, 19},
+		{"pg_dump (PostgreSQL) 19.0", 18, 19},
+		{"pg_dump (PostgreSQL) 18.7", 0, 18},
+		{"", 18, 18},
+	} {
+		if got := RestoreToolsMajor(&Manifest{PgDumpVersion: c.dumped}, c.target); got != c.choose {
+			t.Errorf("dump by %q into server %d: looks for %d, want %d", c.dumped, c.target, got, c.choose)
+		}
 	}
 }

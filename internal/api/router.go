@@ -1566,9 +1566,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		progressHandler = handlers.NewProgressHandler(deps.UserStoreProvider)
 		progressHandler.EventsHub = deps.EventsHub
 		progressHandler.CompletionObserver = deps.WatchCompletionObserver
-		if settingsRepo != nil {
-			progressHandler.SettingsRepo = settingsRepo
-		}
+		progressHandler.SettingsRepo = adminDefaults
 		if deps.DB != nil {
 			progressHandler.LibraryLookup = catalog.NewLibraryItemRepository(deps.DB)
 		}
@@ -1881,7 +1879,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 			playback.StartPeriodicOrphanCleanup(deps.AppContext, "api", deps.Config.Playback.TranscodeDir, playbackHandler.CleanupOrphanedTranscodes, playback.OrphanCleanupInterval)
 			cleanupDone := playbackHandler.TranscodeManager().StartShutdownCleanup(deps.AppContext)
 			if deps.RegisterShutdownWork != nil {
-				deps.RegisterShutdownWork(cleanupDone)
+				// Ending the remaining sessions queues their events, so wait for
+				// those to be published too.
+				playbackDone := make(chan struct{})
+				go func() {
+					defer close(playbackDone)
+					<-cleanupDone
+					playbackHandler.DrainLifecyclePublishes()
+				}()
+				deps.RegisterShutdownWork(playbackDone)
 			}
 		}
 		playbackHandler.ProbeEnsurer = deps.ProbeEnsurer
@@ -1890,6 +1896,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if settingsRepo != nil {
 			playbackHandler.SettingsRepo = settingsRepo
 		}
+		playbackHandler.AdminDefaults = adminDefaults
 		if deps.FileRepo != nil {
 			playbackHandler.FileVersionFetcher = deps.FileRepo
 		}
@@ -2995,7 +3002,7 @@ func newChiRouter(deps Dependencies) chi.Router {
 		if deps.UserStoreProvider != nil {
 			webhookSyncSvc := webhooksync.NewService(webhooksync.NewRepository(deps.DB, deps.SecretCipher), historyRepo, deps.UserStoreProvider)
 			webhookSyncSvc.SetLocalNetworkAccess(localNetworkAccess)
-			webhookSyncSvc.SetSettings(settingsRepo)
+			webhookSyncSvc.SetSettings(adminDefaults)
 			webhookSyncSvc.SetStableIdentityResolver(historyIdentity)
 			webhookSyncSvc.SetSignalsChangedNotifier(importedState)
 			webhookSyncHandler = handlers.NewWebhookSyncHandler(webhookSyncSvc, deps.UserStoreProvider)
@@ -4305,6 +4312,14 @@ func useBaseMiddleware(r chi.Router, deps Dependencies) {
 	// Server-generated request ID; never adopts a client-supplied one.
 	r.Use(apimw.RequestID)
 
+	// Ingress token from network access provider plugins: validated and
+	// stripped before anything can log or forward it; an unknown token is
+	// refused outright. Requests without it stay on the default access path.
+	// Client IP resolution trusts a provider's forwarding headers, so it follows.
+	if deps.NetworkAccess != nil {
+		r.Use(netaccess.Middleware(deps.NetworkAccess.Registry))
+	}
+
 	// Client IP resolution must run before request logging.
 	if deps.ClientIPResolver != nil {
 		r.Use(clientip.Middleware(deps.ClientIPResolver))
@@ -4314,13 +4329,6 @@ func useBaseMiddleware(r chi.Router, deps Dependencies) {
 	// client and request it is there.
 	if deps.liveCore != nil {
 		r.Use(adoptLiveHop(deps.liveCore))
-	}
-
-	// Ingress token from network access provider plugins: validated and
-	// stripped before anything can log or forward it; an unknown token is
-	// refused outright. Requests without it stay on the default access path.
-	if deps.NetworkAccess != nil {
-		r.Use(netaccess.Middleware(deps.NetworkAccess.Registry))
 	}
 
 	r.Use(apimw.RequestLogger(deps.NodeID))
