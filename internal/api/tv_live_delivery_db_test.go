@@ -286,8 +286,8 @@ func (r panickingRendition) OpenSegment(ctx context.Context, epoch int64, name s
 // with no credential fetches the master playlist, the media playlist and a
 // segment (ranges, CORS), and each way a session ends refuses its next fetch
 // with 410: a stop (its grant replayed), expiry, a revoked collection grant,
-// a disabled channel, a tightened rating limit, a sign-out, and a login
-// session revoked behind the server's back. Unknown, cut, altered and
+// restricted access, a sign-out, and a login session revoked behind the
+// server's back. Unknown, cut, altered and
 // spliced grants, path tricks and other methods are refused. Nothing the
 // request log, the panic log or the activity log wrote holds a grant.
 func TestLiveDeliveryThroughTheRouterDB(t *testing.T) {
@@ -304,7 +304,7 @@ func TestLiveDeliveryThroughTheRouterDB(t *testing.T) {
 	f.endsOnStopAndExpiry(first, second, segment)
 	f.checkPlaybackEgress(first.ID, 6) // "data" and "ta"
 	f.endsWhenAccessChanges()
-	f.endsWhenAllowancesChange()
+	f.endsWhenRestricted()
 	f.endsWhenSignedOut()
 
 	logMu.Lock()
@@ -421,8 +421,9 @@ func (f *deliveryRoute) endsOnStopAndExpiry(first, second apiv2.TVLiveSession, s
 }
 
 // endsWhenAccessChanges: a child profile that loses the collection grant it
-// watched through, a disabled channel and a tightened rating limit each end
-// a running session at its next fetch, with no heartbeat.
+// watched through has its running session ended at its next fetch, with no
+// heartbeat. TestLiveSessionRoutesThroughTheRouterDB ends sessions by a disabled
+// channel and by a tightened rating limit.
 func (f *deliveryRoute) endsWhenAccessChanges() {
 	t := f.t
 	collection := "live-delivery-" + uuid.NewString()
@@ -434,68 +435,30 @@ func (f *deliveryRoute) endsWhenAccessChanges() {
 	f.exec(`INSERT INTO tv_access_allowances (user_id, profile_id, target, collection_id) VALUES ($1, $2, 'collection', $3)`, f.userID, f.profile, collection)
 	f.exec(`UPDATE user_profiles SET is_child = true WHERE id = $1`, f.profile)
 	f.eventually("the child admitted through the grant", f.admitted)
-	for _, change := range []struct{ what, change, restore, restored string }{
-		{"the grant revoked", `DELETE FROM tv_access_allowances WHERE profile_id = $1`, `UPDATE user_profiles SET is_child = false WHERE id = $1`, "the grant no longer needed"},
-		{"the channel disabled", `UPDATE tv_channels SET enabled = false WHERE id = $1`, `UPDATE tv_channels SET enabled = true WHERE id = $1`, "the channel enabled"},
-		{"the rating limit", `UPDATE user_profiles SET max_content_rating = 'G' WHERE id = $1`, `UPDATE user_profiles SET max_content_rating = '' WHERE id = $1`, "the limit lifted"},
-	} {
-		arg := f.profile
-		if strings.Contains(change.change, "tv_channels") {
-			arg = f.channelID
-		}
-		session := f.startSession("tv")
-		if reason := f.endsAfter(session, change.what, func() { f.exec(change.change, arg) }); reason != livetv.EndAccessChanged {
-			t.Errorf("%s ended the session as %q", change.what, reason)
-		}
-		f.exec(change.restore, arg)
-		f.eventually(change.restored, f.admitted)
+	session := f.startSession("tv")
+	if reason := f.endsAfter(session, "the grant revoked", func() {
+		f.exec(`DELETE FROM tv_access_allowances WHERE profile_id = $1`, f.profile)
+	}); reason != livetv.EndAccessChanged {
+		t.Errorf("a revoked grant ended the session as %q", reason)
 	}
+	f.exec(`UPDATE user_profiles SET is_child = false WHERE id = $1`, f.profile)
+	f.eventually("the grant no longer needed", f.admitted)
 }
 
-// endsWhenAllowancesChange: a session watched by a profile that is not an
+// endsWhenRestricted: a session watched by a profile that is not an
 // administrator's ends at its next fetch, with no heartbeat and no cue, when
-// the access mode turns restricted with nothing allowing the channel, when
-// the account leaves the access group whose allowance reached it, and when
-// the account's own allowance is taken away.
-func (f *deliveryRoute) endsWhenAllowancesChange() {
-	t := f.t
-	var group int64
-	if err := f.pool.QueryRow(t.Context(), `INSERT INTO access_groups (name) VALUES ($1) RETURNING id`, "live-delivery-"+uuid.NewString()).Scan(&group); err != nil {
-		t.Fatal(err)
+// the access mode turns restricted with nothing allowing the channel. Losing an
+// allowance of the group or of the account is
+// TestALostAllowanceEndsLiveAccessDB's.
+func (f *deliveryRoute) endsWhenRestricted() {
+	mode := func(m string) {
+		f.exec(`INSERT INTO server_settings (key, value) VALUES ('tv.access_mode', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, m)
 	}
-	f.exec(`UPDATE users SET access_group_id = $1 WHERE id = $2`, group, f.userID)
-	mode := func(m string) func() {
-		return func() {
-			f.exec(`INSERT INTO server_settings (key, value) VALUES ('tv.access_mode', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, m)
-		}
+	session := f.startSession("tv")
+	if reason := f.endsAfter(session, "the mode turned restricted", func() { mode("restricted") }); reason != livetv.EndAccessChanged {
+		f.t.Errorf("restricted mode ended the session as %q", reason)
 	}
-	steps := []struct {
-		what    string
-		change  func()
-		restore string
-	}{
-		{"the mode turned restricted", mode("restricted"),
-			`INSERT INTO tv_access_allowances (access_group_id, target, source_id) SELECT $1, 'source', source_id FROM tv_channels WHERE id = $2`},
-		{"the account left the group", func() { f.exec(`UPDATE users SET access_group_id = NULL WHERE id = $1`, f.userID) },
-			`INSERT INTO tv_access_allowances (user_id, target) SELECT id, 'all' FROM users WHERE id = $1 AND $2 <> ''`},
-		{"the account's allowance taken away", func() { f.exec(`DELETE FROM tv_access_allowances WHERE user_id = $1`, f.userID) }, ""},
-	}
-	for _, step := range steps {
-		session := f.startSession("tv")
-		if reason := f.endsAfter(session, step.what, step.change); reason != livetv.EndAccessChanged {
-			t.Errorf("%s ended the session as %q", step.what, reason)
-		}
-		switch {
-		case strings.Contains(step.restore, "access_group_id"):
-			f.exec(step.restore, group, f.channelID)
-		case step.restore != "":
-			f.exec(step.restore, f.userID, f.channelID)
-		}
-		if step.restore != "" {
-			f.eventually(step.what+", allowed again", f.admitted)
-		}
-	}
-	mode("everyone")()
+	mode("everyone")
 	f.eventually("everyone again", f.admitted)
 }
 
@@ -548,6 +511,111 @@ func (f *deliveryRoute) loggedNoGrant(written string) {
 				t.Errorf("the activity log holds a grant: %q", entry.PathPattern)
 			}
 		}
+	}
+}
+
+// handOff makes a remote-playback handoff session bound to the profile, and
+// uses its token.
+func (f *deliveryRoute) handOff(profile string) {
+	f.t.Helper()
+	loginID, ends := uuid.NewString(), time.Now().Add(time.Hour)
+	if err := auth.NewSessionRepository(f.pool).Create(f.t.Context(), models.AuthSession{ID: loginID, UserID: f.userID, DeviceName: "friend's TV",
+		CreatedAt: time.Now(), ExpiresAt: ends, AbsoluteExpiresAt: &ends, Purpose: models.SessionPurposeRemotePlayback, BoundProfileID: profile}); err != nil {
+		f.t.Fatal(err)
+	}
+	token, err := auth.NewJWTService("live-route-test-secret-0123456789abcdef", time.Hour, time.Hour).GenerateAccessToken(f.userID, models.RoleUser, loginID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.token = token
+}
+
+// TestAHandoffWatchesItsProfilesChannelsThroughTheRouterDB: a TV playing for
+// a child profile on a remote-playback handoff sees and plays the channel the
+// child is allowed, and no other channel, profile or session, and its live
+// session ends when the TV signs out. It takes over a second: it has a
+// database of its own, for the server-wide TV settings.
+func TestAHandoffWatchesItsProfilesChannelsThroughTheRouterDB(t *testing.T) {
+	f := newDeliveryRoute(t, &panicking{})
+	parent, signedIn, allowed := f.profile, f.token, f.channelID
+	hidden, err := tv.NewRepository(f.pool).CreateChannel(t.Context(), tv.Channel{SourceID: parent + "-source", SourceChannelID: parent + "-hidden", Name: "Late", Enabled: true, Present: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, collection := parent+"-child", "handoff-"+uuid.NewString()
+	f.exec(`INSERT INTO user_profiles (id, user_id, name, is_child) VALUES ($1, $2, 'Child', true)`, child, f.userID)
+	f.exec(`INSERT INTO tv_collections (id, name) VALUES ($1, 'For children')`, collection)
+	f.exec(`INSERT INTO tv_collection_channels (collection_id, channel_id, position) VALUES ($1, $2, 0)`, collection, allowed)
+	f.exec(`INSERT INTO tv_access_allowances (user_id, profile_id, target, collection_id) VALUES ($1, $2, 'collection', $3)`, f.userID, child, collection)
+
+	// The parent's own sign-in watches the channel the child may not see.
+	f.channelID = hidden.ID
+	f.eventually("the parent sees the hidden channel", f.lists)
+	parents := f.startSession("parent's TV")
+
+	// The child has an On Now row on Home. Its own sign-in is told so; the
+	// handoff, which may not read the rows, is not.
+	f.exec(`INSERT INTO tv_home_rows (id, source, collection_id) VALUES ($1, 'collection', $1)`, collection)
+	homeRows := func() bool {
+		var capabilities apiv2.TVCapabilities
+		if status := f.call(http.MethodGet, "/tv/capabilities", "", &capabilities); status != http.StatusOK {
+			t.Fatalf("capabilities: %d", status)
+		}
+		return capabilities.HomeRows
+	}
+	f.profile = child
+	f.eventually("the child's own sign-in is told of the row", homeRows)
+	f.handOff(child)
+	if homeRows() {
+		t.Error("the handoff is told of Home rows it may not read")
+	}
+	f.eventually("the child's channel in its lineup", func() bool { f.channelID = allowed; return f.lists() })
+	f.channelID = hidden.ID
+	if f.lists() {
+		t.Error("the handoff lists a channel the child may not see")
+	}
+	channel, session := "/tv/channels/"+hidden.ID, "/tv/sessions/"+string(parents.ID)
+	for _, request := range [][3]string{
+		{http.MethodGet, channel, ""}, {http.MethodPost, channel + "/tune", ""},
+		{http.MethodGet, session, ""}, {http.MethodPost, session + "/heartbeat", `{"is_paused":false}`},
+	} {
+		if status := f.call(request[0], request[1], request[2], nil); status != http.StatusNotFound {
+			t.Errorf("%s %s: %d, want 404", request[0], request[1], status)
+		}
+	}
+	if status := f.start("friend's TV", uuid.NewString(), nil); status != http.StatusNotFound {
+		t.Errorf("a start on the hidden channel: %d, want 404", status)
+	}
+	// Stopping what is not the profile's answers as if it were gone, and
+	// stops nothing.
+	if status := f.call(http.MethodDelete, session, "", nil); status != http.StatusNoContent {
+		t.Errorf("a stop of the parent's session: %d", status)
+	}
+	if got := f.get(http.MethodGet, parents.MasterURL); got.status != http.StatusOK {
+		t.Errorf("the parent's session after the handoff's stop: %d", got.status)
+	}
+	f.profile = parent
+	if status := f.start("friend's TV", uuid.NewString(), nil); status != http.StatusForbidden {
+		t.Errorf("a start as the parent: %d, want 403", status)
+	}
+
+	f.profile, f.channelID = child, allowed
+	out := f.startSession("friend's TV")
+	if got := f.get(http.MethodGet, f.segmentOf(out.MasterURL)); got.status != http.StatusOK {
+		t.Fatalf("a segment: %d", got.status)
+	}
+	if status := f.call(http.MethodPost, "/auth/logout", "", nil); status != http.StatusNoContent && status != http.StatusOK {
+		t.Fatalf("logout: %d", status)
+	}
+	if got := f.get(http.MethodGet, out.MasterURL); got.status != http.StatusGone {
+		t.Errorf("the first fetch after the handoff signed out: %d, want 410", got.status)
+	}
+
+	// The sign-in that approved it goes on.
+	f.token, f.profile = signedIn, parent
+	var still apiv2.TVLiveSession
+	if status := f.call(http.MethodGet, session, "", &still); status != http.StatusOK || still.State != "ready" {
+		t.Errorf("the parent's session: %d %+v", status, still)
 	}
 }
 

@@ -109,7 +109,7 @@ account, its configuration revision and the events socket, and the response
 carries `max_connection_seconds` (14400). The handshake is the same as for a
 login session.
 
-A key connection may subscribe to `sessions`, `catalog` and `downloads` only; the
+A key connection may subscribe to `sessions`, `catalog`, `downloads` and `tv_admin` only; the
 hello frame's `available_channels` lists exactly those, and other declared
 channels come back rejected. Jobs and scans carry artifact URLs, request payloads
 and library paths, which the monitoring scope never reads. The admin log stream,
@@ -206,6 +206,25 @@ interval. Read the current rows from the Home sections API. Socket delivery is
 best effort, so clients should also re-read when they reconnect or return to
 Home after being away.
 
+A change that covers more than one title, or has no single title, sends the same
+`user_state.changed` event with only `profile_id` and `"change":"progress"`. Webhooks,
+watch provider syncs, history imports, restored backups, Jellyfin favorites and stops,
+and a play that finishes without a stop send it once per change or run. It has no
+`content_id`, so read Home and any open watch state again.
+
+When a profile login socket subscribes to `user_state`, the `subscribed` frame may
+include a `user_state_marker` JSON string. This opaque value is tied to the server
+process, account, profile, and viewer access. Compare it for equality only. On the
+first subscription, if `user_state_marker` is nonempty and matches
+`X-Silo-User-State-Marker` from `GET /api/v2/home/layout` (`include_items > 0`), this
+process saw no `user_state` event for that profile, no `catalog` event, and no change
+to the viewer's access (libraries, maturity limits) between the two reads. Clients,
+including Web, can then keep their fresh opening layout and row requests. This additive
+performance hint needs no new credentials or parameters. A mismatch, eviction, new
+process, or missing value does not show what changed, so keep ordinary cached Home
+catch-up when values are missing or differ, on reconnects, or after missed events.
+Events remain best effort.
+
 ### Catalog item changes
 
 On the `catalog` channel, `catalog.item.changed` reports a change to one item.
@@ -223,6 +242,11 @@ listing (`listAdminCatalogItems`, see
 ```json
 {"type":"event","channel":"catalog","event":"catalog.item.changed","event_id":"01J…","timestamp":"2026-10-27T20:00:00Z","data":{"library_id":"3","content_id":"movie-tmdb-949","change":"added"}}
 ```
+
+When a library metadata refresh ends, including after a failure or cancel,
+clients receive one `metadata_updated` change with the library's `library_id`
+and an empty `content_id`. Any item in the library may have changed, so reload
+what is shown from it.
 
 `library_id` is a string, like every native API identifier, on this event and on the
 other `catalog` events (`catalog.library.changed`, `library.changed`,
@@ -404,12 +428,12 @@ covers them: it reloads the lists when the revision differs.
 
 `tv` requires a connection bound to a profile, as `notifications` does; an
 unbound connection is refused the channel with `profile_required`. It is
-offered to every signed-in account and to no API key or remote-playback
-handoff. The subscribe snapshot is `{"lineup_revision": "…"}`, the profile's
-revision when the subscription began, or `null` when the server could not read
-it; reload on `null`, and on a revision other than yours. After a `null`
-snapshot the connection keeps trying, and sends `tv.guide_changed` with the
-revision once it can be read.
+offered to every signed-in account and to a remote-playback handoff for its
+bound profile, not to an API key. The subscribe snapshot is
+`{"lineup_revision": "…"}`, the profile's revision when the subscription
+began, or `null` when the server could not read it; reload on `null`, and on
+a revision other than yours. After a `null` snapshot the connection keeps
+trying, and sends `tv.guide_changed` with the revision once it can be read.
 
 The snapshot does not say whether a schedule changed while you were not
 subscribed: the revision does not follow the schedule. On every snapshot,
@@ -485,15 +509,17 @@ event learns the same from its next fetch or heartbeat. It is sent with TV
 channels turned off too, since turning them off is one of its causes.
 
 `tv_admin` is admin-only, as `downloads` is, and refused to every other
-connection as `forbidden`. Its subscribe snapshot is `null`. It carries three
-events, none of which holds an address, a credential or an error's text:
+connection as `forbidden`. A [monitoring key](#api-key-handshake) may subscribe to
+it. Its subscribe snapshot is `null`. It carries three events, none of which holds an address, a credential or an error's text:
 
 - `tv.source_updated`: a live source or a guide source was created, edited or
   deleted, or a refresh of it finished. The body is
   `{"kind": "source" | "guide_source", "id": "…"}`, with `"deleted": true`
-  for one that no longer exists. Read the source again.
-- `tv.capacity_changed`: the streams in use changed. The body is `null`; read
-  `GET /api/v2/admin/tv/streams`. At most one is sent a second.
+  for one that no longer exists. Read the source again; a monitoring key cannot
+  read sources and ignores this event.
+- `tv.capacity_changed`: a stream started or ended, or a viewer joined or left.
+  The body is `null`; read `GET /api/v2/admin/tv/streams`. At most one is sent a
+  second.
 - `tv.admin_lineup_changed`: a channel or a collection changed while TV
   channels are turned off. No viewer is told of anything then; this tells the
   other servers that their copy of the admin channel list is behind. The body
@@ -739,7 +765,7 @@ The actual web code-entry and invite auto-join/retry actions copy input and capt
 
 ### Select room content as the host
 
-`PUT /api/v2/watch-together/rooms/{room_id}/selection` (`selectWatchTogetherRoomItem`) requires authenticated profile authority, the demo guard and both the host account and profile. The body requires `content_id`; optional `file_id` and `library_id` are positive string IDs. Host selection does not require guest room proof. The existing resolver retains playable-content and access checks. Vote rooms reject direct selection with `409`; non-host authority returns `403`, missing room `404`, invalid selection `422`, closed room `409`, and unavailable service/token configuration `503`.
+`PUT /api/v2/watch-together/rooms/{room_id}/selection` (`selectWatchTogetherRoomItem`) requires authenticated profile authority, the demo guard and both the host account and profile. The body requires `content_id`; optional `file_id` and `library_id` are positive string IDs. Host selection does not require guest room proof. The existing resolver retains playable-content and access checks. A `library_id` that does not hold the title, or that the host cannot open, is ignored: the title is selected as if no `library_id` were sent, and the room's `selected_library_id` is absent. An episode counts as held only when the library holds the episode itself, not just its series. Vote rooms reject direct selection with `409`; non-host authority returns `403`, missing room `404`, invalid selection `422`, closed room `409`, and unavailable service/token configuration `503`.
 
 A changed selection retains the existing service behavior: reset playback anchor to zero and paused, enter waiting with resume-on-ready, advance selection revision and generation, clear prior member playback-session/readiness/buffering/ignore-wait state, and broadcast the room snapshot across connected API servers. The writer locks the authoritative database row and compares resolved content, file and library identity before any reset. An identical current selection preserves anchor, revision, generation, member readiness, waiting timer and broadcasts. That no-op applies only while the room is playing: selecting the item a lobby has merely staged starts it, because staging is not playback. This is a current-state no-op, not a historical replay receipt: after a different intervening selection, the old request can select its content again. The operation remains non-retryable. A competing generation writer can cause the service to return its refreshed winning snapshot without replaying the failed selection. Clients must use the returned snapshot.
 
@@ -747,7 +773,7 @@ The actual web action captures input and authority, sends once without authentic
 
 ### Stage room content without starting it
 
-`PUT /api/v2/watch-together/rooms/{room_id}/staged-selection` (`stageWatchTogetherRoomItem`) requires authenticated profile authority, the demo guard and both the host account and profile. The body requires `content_id`; optional `file_id` and `library_id` are positive string IDs, resolved by the same playable-content and access checks as a direct selection. Vote rooms refuse staging with `409` (suggest instead); a room that is already playing refuses with `409`; non-host authority returns `403`, missing room `404`, invalid selection `422`, closed room `409`, and unavailable service/token configuration `503`.
+`PUT /api/v2/watch-together/rooms/{room_id}/staged-selection` (`stageWatchTogetherRoomItem`) requires authenticated profile authority, the demo guard and both the host account and profile. The body requires `content_id`; optional `file_id` and `library_id` are positive string IDs, resolved by the same playable-content, access and `library_id` rules as a direct selection. Vote rooms refuse staging with `409` (suggest instead); a room that is already playing refuses with `409`; non-host authority returns `403`, missing room `404`, invalid selection `422`, closed room `409`, and unavailable service/token configuration `503`.
 
 A staged item is a lobby room whose `selected_content_id` is set. A changed selection keeps the room in the lobby, advances the room generation, refreshes the idle timestamp so the janitor leaves an active lobby alone, and broadcasts the snapshot across API servers. It never advances the selection revision, because that revision is the playback epoch and nothing has started. Staging different content clears every member's lobby ready state; re-staging the same content keeps it. The row update is guarded in SQL on generation, lobby phase and host-pick mode, so a stale node cannot stage into a room another node has started or switched. The operation is naturally idempotent: repeating the same resolved content, file, and library preserves the generation, idle timestamp, readiness, and broadcasts.
 

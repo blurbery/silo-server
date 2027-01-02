@@ -43,11 +43,12 @@ func NewRouter(deps Dependencies) chi.Router {
 	// native listener's does. A handler's panic is answered by the innermost one.
 	r.Use(middleware.Recoverer)
 	r.Use(observeCompatRequest)
-	if deps.ClientIPResolver != nil {
-		r.Use(clientip.Middleware(deps.ClientIPResolver))
-	}
+	// Before client IP resolution, which trusts a provider's forwarding headers.
 	if deps.IngressTokens != nil {
 		r.Use(netaccess.Middleware(deps.IngressTokens))
+	}
+	if deps.ClientIPResolver != nil {
+		r.Use(clientip.Middleware(deps.ClientIPResolver))
 	}
 	// After client IP resolution and ingress-token stripping, before auth, so
 	// failed sign-ins are recorded too. Matches the native base middleware.
@@ -206,6 +207,7 @@ func NewRouter(deps Dependencies) chi.Router {
 	playbackHandler.StreamTokens = deps.StreamTokens
 	playbackHandler.NodeKeys = deps.NodeKeys
 	playbackHandler.SettingsRepo = deps.SettingsRepo
+	playbackHandler.AdminDefaults = deps.AdminDefaults
 	if deps.SourceGrants != nil {
 		playbackHandler.SourceGrants = deps.SourceGrants
 	}
@@ -224,6 +226,7 @@ func NewRouter(deps Dependencies) chi.Router {
 	if deps.RecWorker != nil {
 		playbackHandler.signalsNotifier = deps.RecWorker
 	}
+	playbackHandler.events = deps.UserStateEvents
 	playbackHandler.completionObserver = deps.WatchCompletionObserver
 	playbackHandler.ratings = shownRatings
 	playbackHandler.RecipeNodeStore = deps.RecipeNodeStore
@@ -301,12 +304,16 @@ func NewRouter(deps Dependencies) chi.Router {
 	userImage.Get(compatUserImageQueryRoute, imagesHandler.HandleUserImage)
 	userImage.Method(http.MethodHead, compatUserImageQueryRoute, http.HandlerFunc(imagesHandler.HandleUserImage))
 	webHandler := http.StripPrefix("/web", newDynamicCompatWebHandler(deps))
-	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
+	// Jellyfin redirects HEAD here as well as GET. The Jellyfin Xbox app sends
+	// HEAD to the address a person typed and takes the API base from where the
+	// redirect ends, so a plain 200 makes it reject the server.
+	redirectToWeb := func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/web/", http.StatusFound)
-	})
-	r.Get("/web", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/web/", http.StatusFound)
-	})
+	}
+	for _, path := range []string{"/", "/web"} {
+		r.Get(path, redirectToWeb)
+		r.Head(path, redirectToWeb)
+	}
 	r.Handle(compatWebAssetsRoute, webHandler)
 
 	if deps.Authenticator != nil {
@@ -464,6 +471,10 @@ func NewRouter(deps Dependencies) chi.Router {
 		r.Get("/Videos/{id}/remux-dv-v1/master.m3u8", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{id}/remux-dv-v1/master.m3u8", playbackHandler.HandleRemuxDVV1MasterManifest))
 		r.Get("/Videos/{id}/remux-dv-v1/hls/{playlistId}/stream.m3u8", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{id}/remux-dv-v1/hls/{playlistId}/stream.m3u8", playbackHandler.HandleRemuxDVV1HLSManifest))
 		r.Get("/Videos/{id}/remux-dv-v1/hls/{playlistId}/{segmentId}.{segmentContainer}", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{id}/remux-dv-v1/hls/{playlistId}/{segmentId}.{segmentContainer}", playbackHandler.HandleRemuxDVV1HLSSegment))
+		r.Method(http.MethodHead, "/Videos/{id}/remux-hvc1-v1/master.m3u8", observeCompat(deps.StreamTelemetry, http.MethodHead, "/Videos/{id}/remux-hvc1-v1/master.m3u8", playbackHandler.HandleRemuxHVC1V1MasterManifest))
+		r.Get("/Videos/{id}/remux-hvc1-v1/master.m3u8", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{id}/remux-hvc1-v1/master.m3u8", playbackHandler.HandleRemuxHVC1V1MasterManifest))
+		r.Get("/Videos/{id}/remux-hvc1-v1/hls/{playlistId}/stream.m3u8", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{id}/remux-hvc1-v1/hls/{playlistId}/stream.m3u8", playbackHandler.HandleRemuxHVC1V1HLSManifest))
+		r.Get("/Videos/{id}/remux-hvc1-v1/hls/{playlistId}/{segmentId}.{segmentContainer}", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{id}/remux-hvc1-v1/hls/{playlistId}/{segmentId}.{segmentContainer}", playbackHandler.HandleRemuxHVC1V1HLSSegment))
 		r.Get("/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/stream.{routeFormat}", observeCompat(deps.StreamTelemetry, http.MethodGet, "/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/stream.{routeFormat}", playbackHandler.HandleSubtitleStream))
 		// Sheet URLs in a trickplay playlist carry a PlaySessionId, not a token.
 		r.Get(compatTrickplaySheetRoute, playbackHandler.HandleTrickplaySheet)
@@ -475,7 +486,6 @@ func NewRouter(deps Dependencies) chi.Router {
 
 	r.Method(http.MethodHead, "/System/Info/Public", http.HandlerFunc(systemHandler.HandlePublicInfo))
 	r.Method(http.MethodHead, "/System/Ping", http.HandlerFunc(systemHandler.HandlePing))
-	r.Head("/", systemHandler.HandlePing)
 	r.NotFound(handleCompatNotFound)
 
 	return r
@@ -539,7 +549,7 @@ func skipCompatMediaCompression(r *http.Request) bool {
 	case len(p) == 5 && p[0] == videosSegment && p[1] != "" && p[2] == compatHLSPathSegment && p[3] != "" && p[4] != "":
 		return p[4] != hlsManifest && strings.Contains(p[4], ".")
 	case len(p) == 6 && p[0] == videosSegment && p[1] != "" &&
-		(p[2] == compatAudioV2PathSegment || p[2] == compatRemuxV1PathSegment || p[2] == compatRemuxTSV1PathSegment || p[2] == compatRemuxDVV1PathSegment) &&
+		(p[2] == compatAudioV2PathSegment || p[2] == compatRemuxV1PathSegment || p[2] == compatRemuxTSV1PathSegment || p[2] == compatRemuxDVV1PathSegment || p[2] == compatRemuxHVC1V1PathSegment) &&
 		p[3] == compatHLSPathSegment && p[4] != "" && p[5] != "":
 		return p[5] != hlsManifest && strings.Contains(p[5], ".")
 	case len(p) == 3 && p[0] == "Items" && p[1] != "" && p[2] == "Download":
