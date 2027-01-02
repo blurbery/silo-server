@@ -265,7 +265,8 @@ func (h *PlaybackHandler) compatDVStripRouting(
 }
 
 // compatCopyVideoRecipe returns the sample entry and bitstream filter for a
-// copy-video HLS session: the HDR10 strip tags the base layer hvc1, and an
+// copy-video HLS session: the HDR10 strip tags the base layer hvc1, an
+// ordinary HEVC copy is tagged hvc1 when the client requires it, and an
 // unstripped Dolby Vision copy keeps its dvh1 entry. An AV1 profile 10 copy
 // for a client that asked for Dolby Vision (DOVIVariant, whose master
 // advertises dav1.10.LL) keeps its dvvC record: FFmpeg writes it into a dav1
@@ -274,6 +275,9 @@ func (h *PlaybackHandler) compatDVStripRouting(
 func compatCopyVideoRecipe(source PlaybackMediaSource, file *models.MediaFile) (sampleEntry, bitstreamFilter string) {
 	if source.DVStripToHDR10 {
 		return playback.VideoSampleEntryHVC1, playback.DV7ToHDR10BitstreamFilter
+	}
+	if source.HLSRemuxHVC1 {
+		return playback.VideoSampleEntryHVC1, ""
 	}
 	dvProfile := file.PrimaryDVProfile()
 	if source.DOVIVariant && dvProfile == 10 {

@@ -1890,6 +1890,7 @@ func (h *PlaybackHandler) startRemoteTranscodeWithToneMapMode(
 		if current, ok := h.playbackStore.Get(playSessionID); ok && current.TranscodeStarted && current.Recipe != nil && current.Recipe.TranscodeNodeURL != "" &&
 			current.Recipe.MediaFileID == source.FileID &&
 			compatRecipeTargetVideoMatchesSource(current.Recipe, source) &&
+			compatSampleEntryMatches(current.Recipe.VideoSampleEntry, source) &&
 			current.Recipe.SourceAudioChannels == expectedSourceAudioChannels &&
 			current.Recipe.AudioTrackIndex == expectedAudioTrackIndex &&
 			current.Recipe.RequireAudioTrack == compatRequiresAudioTrack(source) &&
@@ -3186,6 +3187,9 @@ func (h *PlaybackHandler) buildPlaybackSource(
 		if source.hlsRemuxInTS {
 			container = compatContainerTS
 		}
+		if source.HLSRemuxHVC1 {
+			profile.hlsRemuxSampleEntry = playback.VideoSampleEntryHVC1
+		}
 		source.HLSRemuxAudioStreamIndexes = supportedHLSRemuxAudioStreamIndexes(version, profile, source.SelectedAudioStreamIndex, container)
 	}
 	return source
@@ -3219,6 +3223,14 @@ func (p *audioRoutePlanner) plan(index *int) PlaybackMediaSource {
 	source.SupportsDirectPlay = canCopy && boolDefault(p.req.EnableDirectPlay, true) && p.profile.SupportsDirectPlayForAudioStream(version, index)
 	if !source.SupportsDirectPlay && p.allowHLS && !p.bitrateRequiresEncode && allowVideoCopy {
 		p.planHLSRemux(&source, allowCopy && canCopy, allowStream)
+		if !source.HLSRemux && p.profile.hlsRemuxSampleEntry == "" && compatOrdinaryHEVC(version) {
+			// Default copies are tagged hev1. A client that requires hvc1, as
+			// Apple players do, gets the same copy tagged that way.
+			hvc1 := *p
+			hvc1.profile.hlsRemuxSampleEntry = playback.VideoSampleEntryHVC1
+			hvc1.planHLSRemux(&source, allowCopy && canCopy, allowStream)
+			source.HLSRemuxHVC1 = source.HLSRemux
+		}
 	}
 	source.SupportsTranscoding = source.HLSRemux || source.CanBurnSubtitle
 	source.DOVIVariant = source.HLSRemux && compatDOVIVariantEligible(version) && p.profile.declaresVideoRangeType(compatPrimaryVideoTrack(version).Codec, compatRangeDOVI)
@@ -3234,6 +3246,20 @@ func (p *audioRoutePlanner) plan(index *int) PlaybackMediaSource {
 	source.SupportsDirectStream = allowCopy && source.SupportsDirectPlay ||
 		!source.SupportsTranscoding && source.progressiveRemuxFallback
 	return source
+}
+
+// compatOrdinaryHEVC reports whether a version's primary video is HEVC without
+// Dolby Vision, whose copies pick their own sample entry.
+func compatOrdinaryHEVC(version catalog.FileVersion) bool {
+	video := compatPrimaryVideoTrack(version)
+	switch strings.ToLower(strings.TrimSpace(cmp.Or(video.Codec, version.CodecVideo))) {
+	case compatVideoCodecHEVC, compatVideoCodecH265:
+		// Older scans can hold a Dolby Vision range type without its profile.
+		return compatDolbyVisionProfile(video) == 0 &&
+			!strings.HasPrefix(compatVideoRangeType(video, version.HDR), compatRangeDOVI)
+	default:
+		return false
+	}
 }
 
 func (p *audioRoutePlanner) planHLSRemux(source *PlaybackMediaSource, canCopyAudio, allowStream bool) {
@@ -3623,6 +3649,11 @@ func compatNegotiationVariant(sources []PlaybackMediaSource) string {
 			source.TranscodeAudio,
 			source.DVStripToHDR10,
 		)
+		// Written only when set, so every other negotiation keeps the variant
+		// older servers stored.
+		if source.HLSRemuxHVC1 {
+			variant.WriteString("hvc1;")
+		}
 	}
 	return variant.String()
 }
@@ -4802,6 +4833,7 @@ func applyCompatSubtitleDelivery(source *PlaybackMediaSource, profile DeviceProf
 			source.TranscodeAudio = false
 			source.HLSRemuxAudioStreamIndexes = nil
 			source.HLSRemuxMPEGTS = false
+			source.HLSRemuxHVC1 = false
 			source.DVStripToHDR10 = false
 			if source.SupportsTranscoding {
 				ordinal := 0
