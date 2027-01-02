@@ -111,7 +111,7 @@ type Options struct {
 	// with neither deletes no backup.
 	ActiveRestore func(ctx context.Context) (*RestoreRequest, error)
 	// FindTools overrides tool discovery for tests.
-	FindTools func(context.Context) (Tools, error)
+	FindTools func(ctx context.Context, serverMajor int) (Tools, error)
 	// UploadCheckTimeout overrides how long a completion may read an
 	// upload's parts.
 	UploadCheckTimeout time.Duration
@@ -128,9 +128,6 @@ type Service struct {
 	opts    Options
 	stores  blobStores
 	starter TaskStarter
-
-	toolsMu sync.Mutex
-	tools   *Tools
 
 	pendingMu sync.Mutex
 	pending   *pendingRun
@@ -455,8 +452,15 @@ func (p *publishedOperation) end(ctx context.Context, last *LastRun) {
 
 func (s *Service) backup(ctx context.Context, prep backupPrep, kind Kind, started time.Time, progress func(float64, string), pinned map[string]bool) (RunResult, error) {
 	serverID, id := prep.serverID, prep.id
-	tools, err := s.findTools(ctx)
+	major, err := ServerMajor(ctx, s.opts.Pool)
 	if err != nil {
+		return RunResult{}, err
+	}
+	tools, err := s.opts.FindTools(ctx, major)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if err := CheckToolsFor(tools, major); err != nil {
 		return RunResult{}, err
 	}
 	// Sweep before the free-space check: what earlier failed backups left can
@@ -501,9 +505,6 @@ func (s *Service) backup(ctx context.Context, prep backupPrep, kind Kind, starte
 	}
 	facts, err := readSnapshot(ctx, tx, withBlobs, includeSubtitles)
 	if err != nil {
-		return RunResult{}, err
-	}
-	if err := CheckToolsFor(tools, facts.serverMajor); err != nil {
 		return RunResult{}, err
 	}
 
@@ -626,21 +627,6 @@ func (s *Service) serverID(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("server identity %q cannot name a backup folder", id)
 	}
 	return id, nil
-}
-
-// findTools caches a successful discovery for the process.
-func (s *Service) findTools(ctx context.Context) (Tools, error) {
-	s.toolsMu.Lock()
-	defer s.toolsMu.Unlock()
-	if s.tools != nil {
-		return *s.tools, nil
-	}
-	tools, err := s.opts.FindTools(ctx)
-	if err != nil {
-		return Tools{}, err
-	}
-	s.tools = &tools
-	return tools, nil
 }
 
 // checkFreeSpace requires 1.5 times the previous backup plus 1 GB free on a
