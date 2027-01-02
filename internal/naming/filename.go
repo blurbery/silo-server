@@ -151,6 +151,14 @@ func resolvePathContext(filePath string, libraryType string, libraryRoots ...str
 			if (!ctx.SeasonKnown || ctx.SeasonFromTitle) && rootSeasonKnown && path.Dir(normalized) == ctx.RootPath {
 				ctx.SeasonNum, ctx.SeasonKnown, ctx.SeasonFromTitle = rootSeason, true, false
 			}
+			// An episode's own folder inside a season folder names the season its
+			// file leaves out (Show.S02.1080p/Show.S02E02.1080p/E02.mkv).
+			if !ctx.SeasonKnown && numbered {
+				if folder, ok := parseEpisodeToken(parentBase, nil, false, false); ok && folder.seasonKnown &&
+					folder.season == seasonNum && folder.episode == ctx.EpisodeNum {
+					ctx.SeasonNum, ctx.SeasonKnown = seasonNum, true
+				}
+			}
 			folderYear := ctx.Year // the file name can fill in a missing one
 			applyFilenameSeriesIdentity(normalized, episode.seriesTitle, libraryRoot, ctx)
 			if !ctx.SeasonKnown {

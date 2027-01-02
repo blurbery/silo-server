@@ -354,37 +354,64 @@ func setWorkerFolder(h *testHarness, folderType string) {
 func TestQueuedMatchIdentityAlternatesSplitBareYear(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name, title, path string
+		name, title, root string
+		paths             []string // the first is the file the group is matched by
 		want              []MatchIdentityHint
 	}{
 		{
 			name:  "season folder leaves the year out",
 			title: "Undercover 2011",
-			path:  "/tv/Undercover 2011/Undercover.S01.German.720p.BluRay.x264-THEORY/Undercover.S01E01.mkv",
+			paths: []string{"/tv/Undercover 2011/Undercover.S01.German.720p.BluRay.x264-THEORY/Undercover.S01E01.mkv"},
 			want:  []MatchIdentityHint{{Title: "Undercover", Year: 2011, Source: "show_folder"}, {Title: "Undercover", Source: "show_folder"}},
 		},
 		{
 			name:  "file name leaves the year out",
 			title: "Undercover 2011",
-			path:  "/tv/Undercover 2011/S01/Undercover.S01E01.mkv",
+			paths: []string{"/tv/Undercover 2011/S01/Undercover.S01E01.mkv"},
 			want:  []MatchIdentityHint{{Title: "Undercover", Year: 2011, Source: "show_folder"}},
 		},
 		{
 			name:  "dated season pack in the library folder",
 			title: "Undercover 2011",
-			path:  "/tv/Undercover.2011.S01.1080p.BluRay-GRP/Undercover.2011.S01E01.mkv",
+			paths: []string{"/tv/Undercover.2011.S01.1080p.BluRay-GRP/Undercover.2011.S01E01.mkv"},
 			want:  []MatchIdentityHint{{Title: "Undercover", Year: 2011, Source: seriesReleaseYearHintSource}},
 		},
 		{
 			name:  "season folder repeats a number in the title",
 			title: "Space 1999",
-			path:  "/tv/Space 1999/Space.1999.S01.1080p/Space.1999.S01E01.mkv",
+			paths: []string{"/tv/Space 1999/Space.1999.S01.1080p/Space.1999.S01E01.mkv"},
+		},
+		{
+			name:  "only a later season folder leaves the year out",
+			title: "Undercover 2011",
+			paths: []string{
+				"/tv/Undercover 2011/Undercover.2011.S01.1080p-GRP/Undercover.2011.S01E01.mkv",
+				"/tv/Undercover 2011/Undercover.S02.1080p-GRP/Undercover.S02E01.mkv",
+			},
+			want: []MatchIdentityHint{{Title: "Undercover", Year: 2011, Source: "show_folder"}, {Title: "Undercover", Source: "show_folder"}},
+		},
+		{
+			name:  "another show under the same root",
+			title: "Doctor Who 1963",
+			paths: []string{
+				"/tv/Doctor Who/Doctor Who 1963/Season 01/S01E01.mkv",
+				"/tv/Doctor Who/Doctor Who 2005/Season 01/Doctor.Who.S01E01.mkv",
+			},
+		},
+		{
+			name:  "dated season pack sharing its root with another show",
+			title: "Battlestar Galactica 1978",
+			root:  "/tv/Battlestar Galactica",
+			paths: []string{
+				"/tv/Battlestar Galactica/Battlestar.Galactica.1978.S01.1080p-GRP/Battlestar.Galactica.1978.S01E01.mkv",
+				"/tv/Battlestar Galactica/Battlestar.Galactica.S01.1080p-GRP/Battlestar.Galactica.S01E01.mkv",
+			},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := queuedMatchIdentityAlternates(&models.MediaFile{FilePath: tt.path},
-				&skeletonResult{Title: tt.title, Type: matchContentTypeSeries}, "/tv")
+			got := queuedMatchIdentityAlternates(&models.MediaFile{FilePath: tt.paths[0]},
+				&skeletonResult{Title: tt.title, Type: matchContentTypeSeries, ObservedRootPath: tt.root}, tt.paths, "/tv")
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("alternates = %+v, want %+v", got, tt.want)
 			}

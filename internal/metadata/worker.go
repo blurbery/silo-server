@@ -368,7 +368,7 @@ func (w *MatchWorker) buildProcessRequestForGroup(ctx context.Context, represent
 		ImdbID:                    skeleton.ImdbID,
 		TvdbID:                    skeleton.TvdbID,
 		HintSource:                "scanner",
-		AlternateIdentities:       queuedMatchIdentityAlternates(representative, skeleton, libraryRoots...),
+		AlternateIdentities:       queuedMatchIdentityAlternates(representative, skeleton, groupFilePaths, libraryRoots...),
 	}
 	if skeleton.Type == matchContentTypeMovie {
 		hints.DurationSeconds = movieFileDuration(representative)
@@ -389,7 +389,29 @@ const (
 	numericTitleHintSource      = "numeric_title"
 )
 
-func queuedMatchIdentityAlternates(file *models.MediaFile, skeleton *skeletonResult, libraryRoots ...string) []MatchIdentityHint {
+// showFolderReleaseYear looks for a name that confirms the year at the end of
+// title in any of the show's files: one season folder can repeat the year and
+// the next leave it out. Files can share a root with another show, so each has
+// to give the same full title. A season folder is preferred over a file name.
+func showFolderReleaseYear(title string, paths []string, libraryRoots ...string) (showTitle string, year int, bySeasonFolder, ok bool) {
+	if title == "" || title[len(title)-1] < '0' || title[len(title)-1] > '9' {
+		return "", 0, false, false
+	}
+	key := matchIdentityComparisonKey(title, 0)
+	for _, path := range paths {
+		t, y, byFolder, found := naming.ParseShowFolderReleaseYear(path, libraryRoots...)
+		if !found || (ok && !byFolder) || matchIdentityComparisonKey(t+" "+strconv.Itoa(y), 0) != key {
+			continue
+		}
+		showTitle, year, bySeasonFolder, ok = t, y, byFolder, true
+		if byFolder {
+			break
+		}
+	}
+	return showTitle, year, bySeasonFolder, ok
+}
+
+func queuedMatchIdentityAlternates(file *models.MediaFile, skeleton *skeletonResult, groupPaths []string, libraryRoots ...string) []MatchIdentityHint {
 	if file == nil || skeleton == nil {
 		return nil
 	}
@@ -416,7 +438,7 @@ func queuedMatchIdentityAlternates(file *models.MediaFile, skeleton *skeletonRes
 		add(parsed.Title, parsed.Year, "current_path")
 	}
 	if itemType == matchContentTypeSeries {
-		if title, year, bySeasonFolder, ok := naming.ParseShowFolderReleaseYear(file.FilePath, libraryRoots...); ok {
+		if title, year, bySeasonFolder, ok := showFolderReleaseYear(skeleton.Title, groupPaths, libraryRoots...); ok {
 			add(title, year, "show_folder")
 			// The year may be when these seasons aired, not when the show began
 			// (WWE Raw 2012/WWE.Raw.S20). A file name alone is too little to drop
@@ -425,7 +447,7 @@ func queuedMatchIdentityAlternates(file *models.MediaFile, skeleton *skeletonRes
 				add(title, 0, "show_folder")
 			}
 		}
-		if title, year, ok := naming.ParseSeriesReleaseYear(file.FilePath, libraryRoots...); ok {
+		if title, year, ok := naming.ParseSeriesReleaseYear(file.FilePath, skeleton.ObservedRootPath, libraryRoots...); ok {
 			add(title, year, seriesReleaseYearHintSource)
 		}
 	}

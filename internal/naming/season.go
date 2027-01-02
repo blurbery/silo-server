@@ -166,7 +166,8 @@ func seasonDirectoryNumberUnder(segment, parent string, allowNumeric, topLevel, 
 			(parentMayBeShow && titlesDifferByReleaseYear(prefix, parentTitle, parentYear) && ParseFolderIDs(segment) == nil)
 		if !namesShow {
 			if parentTagged && !hasFallback && strings.EqualFold(label, "s") && match[3] == match[4] &&
-				(onlyReleaseDetailsFollow(segment[match[5]:]) || namesSeasonPack(segment, match[4], match[5])) &&
+				(onlyReleaseDetailsFollow(segment[match[5]:]) ||
+					(namesSeasonPack(segment, match[4], match[5]) && !namesOtherYear(prefix, parentTitle, parentYear))) &&
 				!matchTechnicalSuffix(segment[:match[0]]) {
 				fallback, hasFallback = number, true
 			}
@@ -195,6 +196,17 @@ func titlesDifferByReleaseYear(prefix, showTitle string, showYear int) bool {
 	}
 	title, _, ok := splitBareReleaseYear(showTitle)
 	return ok && prefix == title
+}
+
+// namesOtherYear reports whether prefix, the title before a season label, ends
+// in a bare year that isn't the show's. Such a season may belong to a remake
+// (Doctor Who (1963) {tvdb-76107}/Doctor.Who.2005.S01.COMPLETE).
+func namesOtherYear(prefix, showTitle string, showYear int) bool {
+	_, year, ok := splitBareReleaseYear(prefix)
+	if showYear == 0 {
+		_, showYear, _ = splitBareReleaseYear(showTitle)
+	}
+	return ok && year != showYear
 }
 
 // namesSeasonPack reports whether segment, whose season number is

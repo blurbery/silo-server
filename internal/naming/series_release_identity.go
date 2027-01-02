@@ -10,14 +10,16 @@ import (
 // ParseSeriesReleaseYear supplies an alternate identity for loose episodes and
 // season packs whose title ends in a bare release year. The complete title stays
 // primary: a number in names such as Space 1999 must first be searched as part of
-// the title.
-func ParseSeriesReleaseYear(filePath string, libraryRoots ...string) (string, int, bool) {
+// the title. observedRoot is the root the scanner stored for the file. When a
+// season pack shares it with other folders, its year can't speak for them all.
+func ParseSeriesReleaseYear(filePath, observedRoot string, libraryRoots ...string) (string, int, bool) {
 	ctx := ResolvePathContext(filePath, seriesContentType, libraryRoots...)
 	if ctx.Year != 0 || !ctx.HasEpisodePattern || !ctx.SeasonKnown {
 		return "", 0, false
 	}
 	if filepath.Clean(ctx.RootPath) != filepath.Clean(filePath) &&
-		(ctx.HasSeasonStructure || !seasonReleaseDirRe.MatchString(filepath.Base(ctx.RootPath))) {
+		(ctx.HasSeasonStructure || !seasonReleaseDirRe.MatchString(filepath.Base(ctx.RootPath)) ||
+			(observedRoot != "" && filepath.Clean(observedRoot) != filepath.Clean(ctx.RootPath))) {
 		return "", 0, false
 	}
 	return splitBareReleaseYear(ctx.Title)
