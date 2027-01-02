@@ -133,12 +133,16 @@ func TestStorageTransitionJobProjectsSafeProgressAndFailure(t *testing.T) {
 		}
 	}
 	job.Status = adminjob.StatusFailed
-	job.ResultPayload = json.RawMessage(`{"phase":"secret endpoint","verified_objects":19,"failure_category":"target_check_failed"}`)
+	job.ResultPayload = json.RawMessage(`{"phase":"secret endpoint","verified_objects":19,"failure_category":"target_check_failed","failure_reason":"not_writable"}`)
 	response := do(t, h, http.MethodGet, path, "", bearer(adminToken))
 	var failed AdminTaskJob
 	decodeJSON(t, response.Body, &failed)
-	if response.Code != http.StatusOK || failed.StorageTransitionResult == nil || failed.StorageTransitionResult.Phase != "failed" || failed.StorageTransitionResult.FailureCategory != "target_check_failed" || strings.Contains(response.Body.String(), "secret endpoint") {
+	if response.Code != http.StatusOK || failed.StorageTransitionResult == nil || failed.StorageTransitionResult.Phase != "failed" || failed.StorageTransitionResult.FailureCategory != "target_check_failed" || failed.StorageTransitionResult.FailureReason != "not_writable" || strings.Contains(response.Body.String(), "secret endpoint") {
 		t.Fatalf("safe failure projection = %d %s", response.Code, response.Body)
+	}
+	job.ResultPayload = json.RawMessage(`{"phase":"failed","failure_category":"target_check_failed","failure_reason":"secret endpoint"}`)
+	if response = do(t, h, http.MethodGet, path, "", bearer(adminToken)); strings.Contains(response.Body.String(), "failure_reason") {
+		t.Fatalf("unknown failure reason was exposed: %s", response.Body)
 	}
 }
 
@@ -157,5 +161,55 @@ func TestJobPollsFollowActingProfile(t *testing.T) {
 		if rec := do(t, h, http.MethodGet, path, "", primary); rec.Code != http.StatusOK {
 			t.Fatalf("%s as the primary profile: %d %s", path, rec.Code, rec.Body)
 		}
+	}
+}
+
+// Saved history rows keep only the sentence, so rewording it would leave every
+// run already recorded without a stop_reason.
+func TestTaskExecutionReadsMaxRuntimeFromSavedMessage(t *testing.T) {
+	for message, want := range map[string][2]any{
+		"Stopped after reaching the max runtime of 1h30m0.5s":  {"max_runtime", 5_400_500.0},
+		"Stopped after reaching the max runtime of an unknown": {nil, nil},
+	} {
+		body, err := json.Marshal(taskExecutionOf(taskmanager.ExecutionResult{StartedAt: fixedTime(), CompletedAt: fixedTime(), Status: adminjob.StatusCancelled, ErrorMessage: message}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["error_message"] != message || got["stop_reason"] != want[0] || got["max_runtime_ms"] != want[1] {
+			t.Errorf("want stop_reason %v and max_runtime_ms %v: %s", want[0], want[1], body)
+		}
+	}
+}
+
+// A cleanup task's generated schedule shows the interval setting from the last
+// server start, so a restart can change it without a new revision. An editor
+// opened before the restart must get 412 rather than save over the new one.
+func TestTaskScheduleTagCoversShownTriggers(t *testing.T) {
+	tasks := newFakeAdminTasks()
+	deps, _ := libraryDeps(t)
+	deps.AdminTasks = tasks
+	h := newTestHandler(t, deps)
+	path := Prefix + "/admin/tasks/cleanup_operational_log/triggers"
+	opened := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
+
+	tasks.schedule.Triggers = []taskmanager.TriggerConfig{{Type: taskmanager.TriggerTypeInterval, IntervalMs: 3_600_000}}
+	stale := do(t, h, http.MethodPut, path, `{"triggers":[]}`, with(bearer(adminToken), "If-Match", opened))
+	requireProblem(t, stale, TypePreconditionFailed)
+	current := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
+	if tasks.writes != 0 || stale.Header().Get("ETag") != current {
+		t.Fatalf("%d writes and ETag %s; want none and %s", tasks.writes, stale.Header().Get("ETag"), current)
+	}
+
+	// The tag a save returns must match the next read, which drops the fields
+	// the trigger type doesn't use.
+	saved := do(t, h, http.MethodPut, path, `{"triggers":[{"type":"daily","time_of_day":"03:30","day_of_week":2}]}`, with(bearer(adminToken), "If-Match", current))
+	tasks.schedule.Triggers = []taskmanager.TriggerConfig{{Type: taskmanager.TriggerTypeDaily, TimeOfDay: "03:30"}}
+	reread := do(t, h, http.MethodGet, path, "", bearer(adminToken)).Header().Get("ETag")
+	if saved.Code != http.StatusOK || saved.Header().Get("ETag") != reread {
+		t.Fatalf("save answered %d with ETag %s; the next read has %s", saved.Code, saved.Header().Get("ETag"), reread)
 	}
 }

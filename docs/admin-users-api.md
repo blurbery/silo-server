@@ -336,6 +336,11 @@ access on their next request, as for a single account moved between groups.
 A group that a sign-in provider's group mapping uses, as a rule's target or its
 fallback, is not deleted: 409 `conflict` names the plugin. Change the mapping
 first ([Access groups from provider groups](architecture/external-sign-in.md#access-groups-from-provider-groups)).
+A group used by pending, unexpired invitations is not deleted either: 409
+`conflict` gives the count. Revoke them first. Deleting a group also revokes its
+expired invitations in the same transaction, so resending one cannot create an
+account in the default group. Accepted and already revoked invitations do not
+block deletion; they only lose their group reference.
 
 Changing an account's `access_group_id` pins it: a linked sign-in provider's
 group rules leave the account alone until an administrator hands it back with
@@ -565,6 +570,13 @@ any saved row again on a later save, so a section it could not save itself would
 make that save fail. The settings read applies no library-access
 filter: it lists every section the layout orders, including ones the account cannot
 currently see, so the editor can list them and a save keeps their positions.
+
+`PUT` refuses a profile-built row whose config is a query definition (such as a
+smart row's rules) if that definition does not parse. It returns 422
+`validation_failed` with code `invalid` at `body.overrides` and saves nothing. A row
+already saved with the same recipe and config is accepted again, so an older row
+that no longer parses does not block later saves of its page. The profile's own `PUT
+/api/v2/profile/sections` does the same.
 
 A write or reset for a profile other than the caller's acting profile logs the
 same structured audit record as an administrator's setting write (`settings changed

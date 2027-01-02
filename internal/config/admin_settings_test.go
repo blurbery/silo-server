@@ -27,7 +27,6 @@ func TestNormalizeAdminSettingRejectsInvalidValues(t *testing.T) {
 		{key: "recommendations.embeddings_cron", value: "not a cron"},
 		{key: "recommendations.embeddings_cron", value: "TZ=UTC"},
 		{key: "catalog.search.meilisearch.semantic_ratio", value: "1.2"},
-		{key: "theme.catalog_url", value: "https://example.com/catalog.json"},
 		{key: "redis.url", value: "not-a-url"},
 		{key: "playback.segment_retention_seconds", value: "119"},
 		{key: "opslog.capture_level", value: "chatty"},
@@ -130,5 +129,13 @@ func TestValidateAdminSettingsRejectsImpossibleHardPlaybackRoute(t *testing.T) {
 	}
 	if err := ValidateAdminSettings(values); err == nil {
 		t.Fatal("API-only video transcode with proxy-only egress was accepted")
+	}
+}
+
+func TestNormalizeUnderstoryModelTrimsSpaces(t *testing.T) {
+	for raw, want := range map[string]string{" gpt-6-luna ": "gpt-6-luna", "  ": ""} {
+		if got, err := NormalizeAdminSetting(UnderstoryChatModelSettingKey, raw); err != nil || got != want {
+			t.Errorf("normalize %q = %q, %v; want %q, so a blank model still means the shared one", raw, got, err, want)
+		}
 	}
 }

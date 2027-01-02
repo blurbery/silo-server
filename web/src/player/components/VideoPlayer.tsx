@@ -1,8 +1,10 @@
+import { DiskBuffer, type DiskBufferContents } from "../diskBuffer";
+import { diskBufferLimitBytes } from "../diskBuffer/settings";
 import { PartyActivityCard } from "@/components/watchtogether/PartyActivityCard";
 import { canSeekInParty } from "@/lib/watchTogether";
 import { ChevronDown, X } from "lucide-react";
 import { indexOfEpisodeRow } from "@/lib/episodeRange";
-import { airDateWithTitle, episodeAirDateLabel } from "@/lib/episodeCardLabels";
+import { airDateWithTitle, episodeAirDateLabel, episodeOwnTitle } from "@/lib/episodeCardLabels";
 import "@/styles/player-hud.css";
 import { useMediaSkipHandlers } from "../hooks/useMediaSkipHandlers";
 import {
@@ -105,8 +107,13 @@ import {
 } from "../utils/pendingSeek";
 import { resolveVersionAudioLanguage } from "../utils/effectiveAudioLanguage";
 import { StartupGuard } from "../utils/startupGuard";
-import { isSafariBrowserV3, resolveHLSEngineV3 } from "../utils/hlsEngine";
+import {
+  isSafariBrowserV3,
+  resolveHLSEngineV3,
+  transcodeStreamController,
+} from "../utils/hlsEngine";
 import { isFirefoxUserAgent } from "../utils/browser";
+import { selectNativeAudioTrack } from "../utils/nativeAudioTrack";
 import { normalizeSubtitleMode } from "../utils/subtitleMode";
 import { markerOccurrenceAtTime, resolveMarkerRegions } from "../utils/watchPageMarkers";
 import type {
@@ -291,6 +298,8 @@ interface VideoPlayerProps {
   replanError?: string | null;
   /** Whether the failure in `replanError` may pass by itself. */
   replanErrorTransient?: boolean;
+  /** The server's reason for the refusal in `replanError`. */
+  replanErrorReason?: string | null;
   /** Title for the replan error, used when surfacing the refusal as a toast. */
   replanErrorTitle?: string | null;
   sessionId: string;
@@ -362,6 +371,7 @@ interface VideoPlayerProps {
   /** A seek the player made inside the stream it has, without a replan. */
   onSeek?: (positionSeconds: number) => void;
   preferredSubtitleLanguage?: string | null;
+  fallbackSubtitleLanguage?: string | null;
   preferredSubtitleTrackSignature?: PlayerSubtitleTrackSignature | null;
   subtitleMode?: SubtitleMode;
   showForcedSubtitles?: boolean;
@@ -434,7 +444,8 @@ interface VideoPlayerProps {
   onSubtitleChanged?: (index: number | null, inventoryTrack?: SubtitleInventoryItemV3) => void;
   onExit: (state?: PlaybackExitState) => void | Promise<void>;
   onMinimize?: (state?: PlaybackExitState) => void | Promise<void>;
-  onEnded?: () => void;
+  /** `mediaEndConfirmed` is as in `PlaybackExitState`. */
+  onEnded?: (mediaEndConfirmed: boolean) => void;
   /** Profile rewind/fast-forward intervals; the host resolves contract defaults for old servers. */
   seekIntervals: { back: number; forward: number };
   displayMode?: PlayerDisplayMode;
@@ -459,6 +470,10 @@ interface VideoPlayerProps {
 }
 
 const EXIT_PROGRESS_FLUSH_TIMEOUT_MS = 1_000;
+// How far ahead the disk buffer downloads a transcode, which the server encodes
+// for this viewer only. A remux that copies the video costs it far less, even
+// one that converts the audio, so that one fills the whole limit.
+const TRANSCODE_DISK_AHEAD_SECONDS = 300;
 // MediaError.MEDIA_ERR_NETWORK: the media was usable, then fetching it failed.
 const MEDIA_ERR_NETWORK = 2;
 // hls.js gives up on a stream the moment a request is refused, but keeps what
@@ -635,6 +650,7 @@ export function VideoPlayer({
   replacing = false,
   replanError = null,
   replanErrorTransient = false,
+  replanErrorReason = null,
   replanErrorTitle = null,
   sessionId,
   selectedVersion,
@@ -661,6 +677,7 @@ export function VideoPlayer({
   onReanchorSeek,
   onSeek,
   preferredSubtitleLanguage,
+  fallbackSubtitleLanguage,
   preferredSubtitleTrackSignature,
   subtitleMode,
   showForcedSubtitles,
@@ -758,6 +775,9 @@ export function VideoPlayer({
   const mediaMeterRef = useRef<
     { planRevision: number; meter: MediaDataMeter; segmented: boolean } | undefined
   >(undefined);
+  // The plan the media element last loaded itself: an original file or a remux
+  // it plays directly, and Safari's HLS.
+  const elementLoadsRevisionRef = useRef<number | undefined>(undefined);
   const planRevisionForThroughputRef = useRef(planRevision);
   useEffect(() => {
     planRevisionForThroughputRef.current = planRevision;
@@ -832,6 +852,10 @@ export function VideoPlayer({
   const backendDurationRef = useRef(propDuration ?? 0);
   const autoEnterPictureInPictureAttemptedRef = useRef(false);
   const autoSkippedRecapKeyRef = useRef<string | null>(null);
+  /** Recaps the automatic skip left playing, held for an asked line or refused: they keep their pill. */
+  const [unskippedRecapKeys, setUnskippedRecapKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const lastInputWasKeyboardRef = useRef(false);
   // A seek from the end holds the original finish until the stream changes.
   // Only that seek can restore the finish if the server refuses it.
@@ -839,6 +863,7 @@ export function VideoPlayer({
   const [refusedEndSeek, setRefusedEndSeek] = useState<{ revision: number } | null>(null);
   const [hasEnded, setHasEnded] = useState(false);
   const onEndedRef = useRef(onEnded);
+  const mediaEndConfirmedRef = useRef(false);
   const currentTimeRef = useRef(0);
   const durationRef = useRef(propDuration ?? 0);
   const compatibilityFallbackKeyRef = useRef<string | null>(null);
@@ -901,6 +926,7 @@ export function VideoPlayer({
   }, [pendingSeekTime]);
   const [duration, setDuration] = useState(propDuration ?? 0);
   const [buffered, setBuffered] = useState<TimeRanges | null>(null);
+  const [diskBuffered, setDiskBuffered] = useState<DiskBufferContents | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The browser refused to start this transport without a press, and the
   // retries are spent: the player waits paused. A channel says so.
@@ -1259,6 +1285,7 @@ export function VideoPlayer({
   // with nothing buffered at the playhead, a seek that needs the server, or
   // any further fatal error. One stream at a time, reset with the transport.
   const hlsDrainingRef = useRef(false);
+  const activeDiskBufferRef = useRef<DiskBuffer | null>(null);
   const drainCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopDraining = useCallback(() => {
     hlsDrainingRef.current = false;
@@ -2028,6 +2055,14 @@ export function VideoPlayer({
       };
       if (canSeekAnywhere || isNativePositionInRanges(video.seekable, nativeSeconds)) {
         takeSeek();
+        if (draining && hlsRef.current && activeDiskBufferRef.current?.holds(nativeSeconds)) {
+          // The disk needs no server. hls.js stopped loading when it gave up,
+          // and drains again where the disk runs out.
+          stopDraining();
+          video.currentTime = nativeSeconds;
+          hlsRef.current.startLoad(nativeSeconds, true);
+          return true;
+        }
         if (draining && !hasMediaAhead(video, nativeSeconds)) {
           reconnectFromDrainedStream();
           return true;
@@ -2070,6 +2105,7 @@ export function VideoPlayer({
       rememberPendingSeek,
       resetRoomCatchupRate,
       resumeAfterEnd,
+      stopDraining,
     ],
   );
 
@@ -2223,15 +2259,27 @@ export function VideoPlayer({
     to: number;
     line?: number;
     fileId?: number | null;
+    replay?: boolean;
   } | null>(null);
   // Automatic marker skips call handlePlayerSeek directly: only a viewer's own
   // seek is evidence that someone is still watching, or that Ask's answer is
   // behind them.
   const handleViewerSeek = useCallback(
-    (seconds: number, intent?: "skip_intro" | "skip_recap", line?: number) => {
+    (seconds: number, intent?: "skip_intro" | "skip_recap") => {
       resetStillWatchingStreak();
       const accepted = handlePlayerSeek(seconds, intent);
-      if (accepted !== false) setViewerSeek({ to: seconds, line, fileId: activeFileId });
+      if (accepted !== false) setViewerSeek({ to: seconds, fileId: activeFileId });
+      return accepted;
+    },
+    [activeFileId, handlePlayerSeek],
+  );
+  const handleCompanionReplay = useCallback(
+    (seconds: number, line?: number) => {
+      resetStillWatchingStreak();
+      const accepted = handlePlayerSeek(seconds);
+      if (accepted !== false) {
+        setViewerSeek({ to: seconds, line, fileId: activeFileId, replay: true });
+      }
       return accepted;
     },
     [activeFileId, handlePlayerSeek],
@@ -2941,7 +2989,7 @@ export function VideoPlayer({
     if (endStateRef.current !== refusedEndSeek) return;
     endStateRef.current = "ended";
     setHasEnded(true);
-    onEndedRef.current?.();
+    onEndedRef.current?.(mediaEndConfirmedRef.current);
   }, [refusedEndSeek, replanSeekChangeInFlight, planRevision, resumeAfterEnd]);
 
   const onFirstFrameRef = useRef(onFirstFrame);
@@ -3061,13 +3109,14 @@ export function VideoPlayer({
   const airDateLabel = seriesContext
     ? episodeAirDateLabel(seriesContext.episodeLabels, seriesContext.currentAirDate)
     : null;
+  const ownTitle = episodeOwnTitle(seriesContext?.currentEpisode, title);
   const hudSubtitle = airDateLabel
-    ? airDateWithTitle(airDateLabel, title)
+    ? airDateWithTitle(airDateLabel, ownTitle)
     : seriesContext
-      ? t(title ? "web.player.hud.episodeWithTitle" : "web.player.hud.episode", {
+      ? t(ownTitle ? "web.player.hud.episodeWithTitle" : "web.player.hud.episode", {
           season: codeNumber(seriesContext.currentSeason),
           episode: codeNumber(seriesContext.currentEpisode),
-          title,
+          title: ownTitle,
         })
       : year
         ? numberText(year)
@@ -3093,13 +3142,6 @@ export function VideoPlayer({
   const activeSkipMarker = [activeRecap, activeCredits, activePreview].find(
     (region) => region !== null && currentTime >= region.start && currentTime < region.end,
   );
-  const skipMarker = useCallback(() => {
-    if (activeSkipMarker)
-      handleViewerSeek(
-        activeSkipMarker.end,
-        activeSkipMarker.kind === "recap" ? "skip_recap" : undefined,
-      );
-  }, [activeSkipMarker, handleViewerSeek]);
 
   const introPromptCanSeek =
     !roomPlaybackActive ||
@@ -3137,6 +3179,42 @@ export function VideoPlayer({
     onAutoSkip: (seconds) => handlePlayerSeek(seconds, "skip_intro"),
   });
 
+  // Recap, credits and preview pills follow the intro's `ask` rules whatever
+  // the intro mode is. The intro pill and the Next Up screen cover this pill
+  // and hold its timer without ending its range.
+  const segmentCovered = displayMode === "postroll" || activeIntroPrompt !== null;
+  const segmentKey = activeSkipMarker
+    ? `${sessionId}:${activeFileId ?? selectedVersion?.file_id ?? "unknown"}:${activeSkipMarker.kind}:${activeSkipMarker.start}:${activeSkipMarker.end}`
+    : null;
+  // The automatic skip answers for a recap it takes. Rooms never skip one.
+  const recapSkipsItself =
+    autoSkipRecap &&
+    !roomPlaybackActive &&
+    activeSkipMarker?.kind === "recap" &&
+    !unskippedRecapKeys.has(segmentKey ?? "");
+  const {
+    prompt: activeSegmentPrompt,
+    select: selectActiveSegmentPrompt,
+    dismiss: dismissActiveSegmentPrompt,
+  } = useIntroSkipPrompt({
+    mode: "ask",
+    intro: activeSkipMarker ?? null,
+    introKey: segmentKey,
+    currentTime,
+    playing: playing && !segmentCovered,
+    covered: segmentCovered,
+    controlsVisible,
+    enabled:
+      (displayMode === "foreground" || displayMode === "postroll") &&
+      isPlayerReady &&
+      !awaitingFirstFrame &&
+      introPromptCanSeek &&
+      !recapSkipsItself,
+    onSeek: (seconds) =>
+      handleViewerSeek(seconds, activeSkipMarker?.kind === "recap" ? "skip_recap" : undefined),
+    skipLabel: activeSkipMarker ? skipMarkerLabel(t, activeSkipMarker.kind) : undefined,
+  });
+
   useEffect(() => {
     if (!autoSkipRecap || !activeRecap || !isPlayerReady || awaitingFirstFrame) {
       return;
@@ -3146,17 +3224,26 @@ export function VideoPlayer({
     }
     if (roomPlaybackActive) return;
 
-    const recapKey = `${sessionId}:${activeFileId ?? "unknown"}:${activeRecap.start}:${activeRecap.end}`;
-    if (autoSkippedRecapKeyRef.current === recapKey) {
+    // Inside a recap, the segment is that recap.
+    if (segmentKey === null || autoSkippedRecapKeyRef.current === segmentKey) {
       return;
     }
-    autoSkippedRecapKeyRef.current = recapKey;
+    autoSkippedRecapKeyRef.current = segmentKey;
     // The recap that holds an asked line stays: the key is spent, as a skip
     // would spend it, so it is not skipped later either.
-    if (recapHeld) return;
-    handlePlayerSeek(activeRecap.end);
+    const settle = (skipped: boolean) =>
+      setUnskippedRecapKeys((keys) => {
+        const next = new Set(keys);
+        if (skipped) next.delete(segmentKey);
+        else next.add(segmentKey);
+        return next;
+      });
+    if (recapHeld) {
+      settle(false);
+      return;
+    }
+    void Promise.resolve(handlePlayerSeek(activeRecap.end)).then(settle, () => settle(false));
   }, [
-    activeFileId,
     autoSkipRecap,
     awaitingFirstFrame,
     currentTime,
@@ -3165,7 +3252,7 @@ export function VideoPlayer({
     activeRecap,
     recapHeld,
     roomPlaybackActive,
-    sessionId,
+    segmentKey,
   ]);
 
   // Only the bitrate matters for buffer sizing, and the plan states what is
@@ -3178,8 +3265,32 @@ export function VideoPlayer({
   const originalRouteInputRef = useRef({ plan, browserEngine, nativeOriginalSupport, audioTracks });
   originalRouteInputRef.current = { plan, browserEngine, nativeOriginalSupport, audioTracks };
 
+  // The last transport's disk buffer. The next transport takes it when the
+  // stream is the same one, as after a subtitle change; otherwise it goes.
+  const parkedDiskBufferRef = useRef<{ stream: string; buffer: DiskBuffer } | null>(null);
+  // The address as the server issued it, which it repeats only for the stream
+  // already playing. The player's own adds the login token, which changes.
+  const diskBufferStream = JSON.stringify([
+    plan.session_id,
+    plan.effective_media_file_id,
+    plan.stream.url,
+    plan.selected_tracks.audio?.index,
+    // A signed address changes with these. One that names only the session
+    // does not, and a new encode numbers its segments like the old.
+    plan.delivery,
+    plan.effective_recipe,
+    plan.transformations,
+    plan.timeline.stream_origin_seconds,
+    plan.subtitle.mode === "burn_in" ? plan.selected_tracks.subtitle?.index : null,
+  ]);
+  const isLiveChannel = live !== undefined;
+
   // -- hls.js lifecycle --
   useEffect(() => {
+    if (parkedDiskBufferRef.current && parkedDiskBufferRef.current.stream !== diskBufferStream) {
+      parkedDiskBufferRef.current.buffer.destroy();
+      parkedDiskBufferRef.current = null;
+    }
     // "Played" belongs to one transport. A replacement that has not shown a
     // frame yet may be a route this browser cannot reach, so its network
     // failures go through startup recovery rather than the reconnect.
@@ -3197,7 +3308,9 @@ export function VideoPlayer({
     let hls: HlsType | null = null;
     let engineSession: BrowserEngineSession | null = null;
     let engineFailureReported = false;
+    let diskBuffer: DiskBuffer | null = null;
     let destroyed = false;
+    mediaEndConfirmedRef.current = false;
     // Set when startup recovery loads a failed manifest again, so the reload's
     // own failure is not swallowed by the recovery cooldown.
     let manifestReloadPending = false;
@@ -3207,6 +3320,7 @@ export function VideoPlayer({
     let autoplayRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let nativeHLSMetadataHandler: (() => void) | null = null;
     let directPlayMetadataHandler: (() => void) | null = null;
+    let stopNativeAudioTrack: (() => void) | undefined;
     // The plan's meter. A transport rebuilt for the same plan measures into
     // the same one.
     const meterMedia = (segmented: boolean) => {
@@ -3414,6 +3528,7 @@ export function VideoPlayer({
     };
 
     const attachNativeHLS = () => {
+      elementLoadsRevisionRef.current = planRevision;
       video.src = effectiveStreamUrl;
       nativeHLSMetadataHandler = () => {
         video.currentTime = streamStartPosition();
@@ -3458,7 +3573,19 @@ export function VideoPlayer({
               errorRetry: { maxNumRetry: 3, retryDelayMs: 500, maxRetryDelayMs: 3000 },
             };
 
+            const meter = meterMedia(true);
+            diskBuffer = parkedDiskBufferRef.current?.buffer ?? null;
+            parkedDiskBufferRef.current = null;
+            if (!diskBuffer) {
+              const limitBytes = isLiveChannel ? 0 : diskBufferLimitBytes();
+              if (limitBytes > 0) diskBuffer = new DiskBuffer(limitBytes);
+            }
+
             hls = new Hls({
+              streamController: transcodeStreamController(Hls, () => {
+                mediaEndConfirmedRef.current = true;
+              }),
+              ...(diskBuffer ? { fLoader: diskBuffer.fragmentLoader() } : {}),
               lowLatencyMode: false,
               backBufferLength: Infinity,
               maxBufferLength,
@@ -3627,18 +3754,18 @@ export function VideoPlayer({
             });
             // Each load gets its own stats object, which hls.js fills in as
             // the fragment arrives. Subtitles are not the plan's media.
-            const meter = meterMedia(true);
             hls.on(Hls.Events.FRAG_LOADING, (_event, { frag }) => {
               if (destroyed || frag.type === "subtitle") return;
               const stats = frag.stats;
               meter.watch(stats, () => ({
-                bytes: stats.loaded,
+                bytes: diskBuffer?.servedFromDisk(stats) ? 0 : stats.loaded,
                 first: stats.loading.first,
                 done: stats.aborted || stats.loading.end > 0 || failedLoads.has(stats),
               }));
             });
             hls.on(Hls.Events.FRAG_LOADED, (_event, { frag }) => {
               if (destroyed || frag.type === "subtitle") return;
+              if (diskBuffer?.servedFromDisk(frag.stats)) return;
               const { loaded, loading, aborted } = frag.stats;
               meter.received(frag.stats, loaded, loading.first, loading.end);
               if (!aborted) meter.completedSegment(loaded, loading.first, loading.end);
@@ -3663,6 +3790,20 @@ export function VideoPlayer({
             hls.loadSource(effectiveStreamUrl);
             hls.attachMedia(video);
             hlsRef.current = hls;
+            activeDiskBufferRef.current = diskBuffer;
+            diskBuffer?.attach({
+              hls,
+              video,
+              maxAheadSeconds: isCopyOriginalHLS ? Infinity : TRANSCODE_DISK_AHEAD_SECONDS,
+              onChange: (contents) => {
+                if (!destroyed) setDiskBuffered(contents.bytes > 0 ? contents : null);
+              },
+              onDownload: (request, bytes, first, last) => {
+                if (destroyed) return;
+                meter.received(request, bytes, first, last);
+                meter.completedSegment(bytes, first, last);
+              },
+            });
           } else {
             if (
               !reportCurrentPlanFailure({
@@ -3797,8 +3938,13 @@ export function VideoPlayer({
         // src that has not loaded yet: a play issued at HAVE_NOTHING is racing
         // the load algorithm that is about to seek to the resume position, and
         // the spec has that algorithm reject it.
+        elementLoadsRevisionRef.current = planRevision;
         video.src = effectiveStreamUrl;
         if (playsOriginalFile) {
+          stopNativeAudioTrack = selectNativeAudioTrack(
+            video,
+            routeInput.plan.selected_tracks.audio?.index,
+          );
           // The original file's clock can start at the container's start time
           // instead of zero. Load without a start position so currentTime at
           // loadedmetadata reports where the clock starts, fold that into the
@@ -3838,6 +3984,7 @@ export function VideoPlayer({
       cleanupStartupListeners();
       video.removeEventListener("suspend", endHoldOnceLoaded);
       video.removeEventListener("canplay", endHoldOnceLoaded);
+      stopNativeAudioTrack?.();
       stopDraining();
       if (engineSession) {
         // Restores the element's own media pipeline before it is reset below.
@@ -3851,6 +3998,12 @@ export function VideoPlayer({
         hls.destroy();
         hlsRef.current = null;
       }
+      if (diskBuffer) {
+        diskBuffer.detach();
+        activeDiskBufferRef.current = null;
+        parkedDiskBufferRef.current = { stream: diskBufferStream, buffer: diskBuffer };
+      }
+      setDiskBuffered(null);
       // Flush the video element's internal buffers so pre-downloaded
       // segments from a previous quality level don't play through
       // before the new quality takes effect.
@@ -3865,9 +4018,12 @@ export function VideoPlayer({
     // can share a stream URL and still differ in protocol, timeline, or recipe.
   }, [
     applyElementDuration,
+    diskBufferStream,
     effectiveStreamUrl,
     effectiveInitialPosition,
+    isCopyOriginalHLS,
     isHlsStream,
+    isLiveChannel,
     isPlayerReady,
     planRevision,
     playsOriginalFile,
@@ -3879,6 +4035,15 @@ export function VideoPlayer({
     shouldAutoPlay,
     stopDraining,
   ]);
+
+  // After the lifecycle effect, whose cleanup parks the buffer first.
+  useEffect(
+    () => () => {
+      parkedDiskBufferRef.current?.buffer.destroy();
+      parkedDiskBufferRef.current = null;
+    },
+    [],
+  );
 
   // -- Video event listeners --
   useEffect(() => {
@@ -4098,11 +4263,13 @@ export function VideoPlayer({
       if (endStateRef.current !== "playing") return;
       endStateRef.current = "ended";
       setHasEnded(true);
+      // The setting promises this. Seeking back plays from the server.
+      activeDiskBufferRef.current?.clear();
       // Flush progress so the server records the final position.
       flushWatchProgressRef.current().catch(() => {});
       // Use ref to get the latest callback, avoiding stale closure issues
       // since this effect's dependency array is intentionally minimal.
-      onEndedRef.current?.();
+      onEndedRef.current?.(mediaEndConfirmedRef.current);
     };
 
     video.addEventListener("play", onPlay);
@@ -4289,27 +4456,29 @@ export function VideoPlayer({
     }, 0);
   }, [resetControlsTimer]);
 
-  const selectIntroPrompt = useCallback(() => {
-    if (!selectActiveIntroPrompt()) return false;
+  // The intro prompt answers first: it covers a segment prompt under it.
+  const selectSkipPrompt = useCallback(() => {
+    if (!selectActiveIntroPrompt() && !selectActiveSegmentPrompt()) return false;
     focusTransport();
     return true;
-  }, [focusTransport, selectActiveIntroPrompt]);
+  }, [focusTransport, selectActiveIntroPrompt, selectActiveSegmentPrompt]);
 
-  const dismissIntroPrompt = useCallback(() => {
-    if (!dismissActiveIntroPrompt()) return false;
+  const dismissSkipPrompt = useCallback(() => {
+    if (!dismissActiveIntroPrompt() && !dismissActiveSegmentPrompt()) return false;
     focusTransport();
     return true;
-  }, [dismissActiveIntroPrompt, focusTransport]);
+  }, [dismissActiveIntroPrompt, dismissActiveSegmentPrompt, focusTransport]);
 
-  const introPromptVisible = activeIntroPrompt !== null;
+  const visibleSkipPrompt = activeIntroPrompt ?? activeSegmentPrompt;
+  const skipPromptVisible = visibleSkipPrompt !== null;
   // Only a timed prompt takes focus and claims Enter/Space/Escape from the rest
   // of the player. The untimed offer that returns with the controls answers
   // Enter/Space only while it has focus, or Space with nothing focused would
-  // skip the intro instead of resuming.
-  const introPromptTimed = activeIntroPrompt?.timer != null;
+  // skip the range instead of resuming.
+  const skipPromptTimed = visibleSkipPrompt?.timer != null;
 
   useEffect(() => {
-    if (!introPromptVisible || displayMode !== "foreground") return;
+    if (!skipPromptVisible || displayMode !== "foreground") return;
 
     const promptSelector = '[data-intro-skip-prompt="true"]';
 
@@ -4317,12 +4486,12 @@ export function VideoPlayer({
       if (event.defaultPrevented) return;
       const key = pillKey(event, promptSelector, containerRef.current);
       if (!key) return;
-      if (!introPromptTimed) {
+      if (!skipPromptTimed) {
         const target = event.target instanceof HTMLElement ? event.target : null;
         if (key !== "select" || target?.closest(promptSelector) == null) return;
       }
 
-      const handled = key === "select" ? selectIntroPrompt() : dismissIntroPrompt();
+      const handled = key === "select" ? selectSkipPrompt() : dismissSkipPrompt();
       if (!handled) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -4330,7 +4499,7 @@ export function VideoPlayer({
 
     document.addEventListener("keydown", handlePromptKeyDown, true);
     return () => document.removeEventListener("keydown", handlePromptKeyDown, true);
-  }, [dismissIntroPrompt, displayMode, introPromptTimed, introPromptVisible, selectIntroPrompt]);
+  }, [dismissSkipPrompt, displayMode, selectSkipPrompt, skipPromptTimed, skipPromptVisible]);
 
   // A pill takes focus only after keyboard input, and never from a scrub, an
   // open menu or a text field.
@@ -4345,7 +4514,7 @@ export function VideoPlayer({
         null;
     return !interactionInProgress;
   };
-  const focusIntroPromptOnMount = introPromptTimed && pillMayTakeFocus();
+  const focusSkipPromptOnMount = skipPromptTimed && pillMayTakeFocus();
 
   // -- Marker editing --
   const currentMarkers = useMemo<MarkerDraft>(
@@ -4780,6 +4949,7 @@ export function VideoPlayer({
       mode: effectiveMode,
       tracks: candidateTracks,
       preferredLanguage: preferredSubtitleLanguage ?? null,
+      fallbackLanguage: fallbackSubtitleLanguage,
       preferredTrackSignature: preferredSubtitleTrackSignature ?? null,
       // The track this session's plan started, not one a previous file's
       // session left behind.
@@ -4798,6 +4968,7 @@ export function VideoPlayer({
   }, [
     activeSubtitleIndex,
     preferredSubtitleLanguage,
+    fallbackSubtitleLanguage,
     preferredSubtitleTrackSignature,
     effectiveSubtitleTracks,
     subtitleMode,
@@ -5570,10 +5741,10 @@ export function VideoPlayer({
     }),
     [plan, activeQualityId],
   );
-  // Intro skip and the other segment skips take priority; a
-  // buffering pill waits behind them with its timer frozen. A minimized
+  // A skip pill on screen, timed or back with the controls, takes priority; a
+  // buffering pill waits behind it with its timer frozen. A minimized
   // player shows no pill either, so the pill waits for it to come back.
-  const higherPriorityPillActive = activeIntroPrompt !== null || activeSkipMarker !== undefined;
+  const higherPriorityPillActive = visibleSkipPrompt !== null;
   const bufferingQuality = useAutoQualityDownshift({
     videoRef,
     planRevision,
@@ -5598,10 +5769,14 @@ export function VideoPlayer({
         : undefined;
     },
     throughputKbps: () => planThroughputKbps(String(planRevision)),
+    unmeasurable: () =>
+      elementLoadsRevisionRef.current === planRevision &&
+      networkChangedInRevisionRef.current !== planRevision,
     onReplan: (request, onAdopt) => {
-      // A lowering also says what this plan's media arrived at: the server
-      // plans with the lower figure, so one lowering reaches a link far
-      // below the stalled stream instead of stepping down title by title.
+      // A lowering with slow-link evidence also says what this plan's media
+      // arrived at: the server plans with the lower figure, so one lowering
+      // reaches a link far below the stalled stream instead of stepping down
+      // title by title.
       const observed =
         request.bandwidth_estimate_source === "observed_rebuffer"
           ? planThroughputKbps(String(planRevision))
@@ -6092,15 +6267,19 @@ export function VideoPlayer({
     onReturnFromPostRoll?.();
   }, [onReturnFromPostRoll]);
 
-  const handleCopyWatchTogetherInvite = useCallback(async () => {
-    const copied = await copyWatchTogetherInvite(
-      watchTogether.room?.invite_path,
-      watchTogether.room?.code,
-    );
-    if (!copied) {
-      showWatchTogetherNotice(tRef.current("web.player.room.inviteNotReady"), "info");
-    }
-  }, [showWatchTogetherNotice, watchTogether.room]);
+  const handleCopyWatchTogetherInvite = useCallback(
+    async (origin: string | undefined) => {
+      const copied = await copyWatchTogetherInvite(
+        watchTogether.room?.invite_path,
+        watchTogether.room?.code,
+        origin,
+      );
+      if (!copied) {
+        showWatchTogetherNotice(tRef.current("web.player.room.inviteNotReady"), "info");
+      }
+    },
+    [showWatchTogetherNotice, watchTogether.room],
+  );
 
   const handleToggleGuestControl = useCallback(
     async (policy: "host_only" | "guest_play_pause") => {
@@ -6149,6 +6328,8 @@ export function VideoPlayer({
   // pass, and the host backs off between tries.
   const liveFailureFromReplan = liveFailure === "error" && error === replanError;
   const liveFailureTransient = liveFailureFromReplan ? replanErrorTransient : true;
+  const liveFailureMessage = liveFailureFromReplan ? (replanError ?? undefined) : undefined;
+  const liveFailureReason = liveFailureFromReplan ? (replanErrorReason ?? undefined) : undefined;
   // The host shows its own card for those; this one is for a library title,
   // and for a channel only while it still reconnects.
   const showConnectionCard =
@@ -6160,8 +6341,10 @@ export function VideoPlayer({
     if (liveFailure === null) return;
     liveRef.current?.onPlaybackFailed?.({
       transient: liveFailureTransient,
+      reason: liveFailureReason,
+      message: liveFailureMessage,
     });
-  }, [liveFailure, liveFailureTransient]);
+  }, [liveFailure, liveFailureMessage, liveFailureReason, liveFailureTransient]);
 
   // -- Watch Companion --
   const isPostrollVisible = displayMode === "postroll" && !hasEnded;
@@ -6176,7 +6359,7 @@ export function VideoPlayer({
     currentTime: roomHeldSeek ?? currentTime,
     subtitleLanguage: canonicalLanguageWireValue(activeSubtitle?.language) ?? undefined,
     canReplay: !watchTogether.room || canSeekInParty(watchTogether.room),
-    onReplay: (seconds, line) => handleViewerSeek(seconds, undefined, line),
+    onReplay: handleCompanionReplay,
     seek: viewerSeek,
     enabled: !isDetached,
     attemptId: playbackAttemptId,
@@ -6184,6 +6367,7 @@ export function VideoPlayer({
     overlayShowing: higherPriorityPillActive || markerEditor.editing || isPostrollVisible,
     paused: !playing,
     pauseId: companionPlay.pauseId,
+    ended: hasEnded,
     pauseReceipt: companionPlay.pauseReceipt,
     splitFilm: (companionVersion?.presentation_part_total ?? 0) > 1,
     laterPart:
@@ -6192,6 +6376,7 @@ export function VideoPlayer({
     profileId: playerConfig.getProfileId() ?? "",
     reportCurrentProgress,
     inRoom: Boolean(watchTogetherRoomId) || watchTogetherRoomActive,
+    roomWaiting: roomSyncWaiting,
     earlier: onStartPlayback && {
       place: seriesContext
         ? { season: seriesContext.currentSeason, episode: seriesContext.currentEpisode }
@@ -6332,11 +6517,11 @@ export function VideoPlayer({
                 <span>
                   {airDateLabel
                     ? hudSubtitle
-                    : title
+                    : ownTitle
                       ? t("web.player.episode.codeWithTitle", {
                           season: codeNumber(seriesContext.currentSeason),
                           episode: codeNumber(seriesContext.currentEpisode),
-                          title,
+                          title: ownTitle,
                         })
                       : t("web.player.episode.code", {
                           season: codeNumber(seriesContext.currentSeason),
@@ -6360,7 +6545,7 @@ export function VideoPlayer({
           sendRoomMessage={watchTogether.partyUpgrades ? watchTogether.sendRoomMessage : undefined}
           connectionState={watchTogether.connectionState}
           visible={controlsVisible && !companion.open}
-          onCopyInvite={() => void handleCopyWatchTogetherInvite()}
+          onCopyInvite={(origin) => void handleCopyWatchTogetherInvite(origin)}
           onToggleGuestControl={(policy) => void handleToggleGuestControl(policy)}
           onEndRoom={() => void handleEndRoom()}
           onStopPlayback={() => void handleStopRoomPlayback()}
@@ -6627,7 +6812,9 @@ export function VideoPlayer({
               <span
                 key={i}
                 className="inline-block rounded px-3 py-1 text-center leading-snug"
-                style={{ ...scaledCueStyle, whiteSpace: "pre-line" }}
+                // Each line takes its direction from its own text, so a Hebrew or
+                // Arabic line keeps its full stop at its left end.
+                style={{ ...scaledCueStyle, whiteSpace: "pre-line", unicodeBidi: "plaintext" }}
               >
                 {text}
               </span>
@@ -6638,25 +6825,30 @@ export function VideoPlayer({
       {/* Intro skip / undo prompt */}
       {!isDetached && activeIntroPrompt && (
         <IntroSkipButton
-          onSkip={selectIntroPrompt}
+          key={introKey}
+          onSkip={selectSkipPrompt}
           label={activeIntroPrompt.label}
           caption={activeIntroPrompt.caption}
           timer={activeIntroPrompt.timer ?? undefined}
           introPrompt
           controlsVisible={controlsVisible}
           dockHeight={dockClearance}
-          focusOnMount={focusIntroPromptOnMount}
+          focusOnMount={focusSkipPromptOnMount}
           provenance={activeIntro}
           showConfidence={showMarkerConfidence}
           showSource={showMarkerSource}
         />
       )}
-      {!isDetached && introPromptCanSeek && !activeIntroPrompt && activeSkipMarker && (
+      {!isDetached && !activeIntroPrompt && activeSegmentPrompt && (
         <IntroSkipButton
-          onSkip={skipMarker}
-          label={skipMarkerLabel(t, activeSkipMarker.kind)}
+          key={segmentKey}
+          onSkip={selectSkipPrompt}
+          label={activeSegmentPrompt.label}
+          timer={activeSegmentPrompt.timer ?? undefined}
+          introPrompt
           controlsVisible={controlsVisible}
           dockHeight={dockClearance}
+          focusOnMount={focusSkipPromptOnMount}
           provenance={activeSkipMarker}
           showConfidence={showMarkerConfidence}
           showSource={showMarkerSource}
@@ -6690,6 +6882,8 @@ export function VideoPlayer({
           currentTime={roomHeldSeek ?? currentTime}
           duration={duration}
           buffered={buffered}
+          diskRanges={diskBuffered?.ranges}
+          bufferOffset={timelineOffsetRef.current}
           chapters={chapters}
           trickplay={trickplay}
           trickplayUpdatedAt={trickplayUpdatedAt}
@@ -6744,8 +6938,7 @@ export function VideoPlayer({
           versions={
             !live && versions.length > 1
               ? versions.map((v) => ({
-                  fileId: v.file_id,
-                  label: `${v.resolution} ${v.codec_video.toUpperCase()}${v.hdr ? " HDR" : ""}`,
+                  file: v,
                   // The server names the file it actually planned against; a
                   // fallback to an alternate version shows up here.
                   isCurrentSource: v.file_id === plan.effective_media_file_id,
@@ -6824,6 +7017,7 @@ export function VideoPlayer({
           requestedVersion={selectedVersion}
           browserEngine={browserEngineActive}
           browserOutput={browserOutput}
+          diskBuffered={diskBuffered}
           onClose={() => setShowPlaybackInfo(false)}
         />
       )}

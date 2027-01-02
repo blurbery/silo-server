@@ -24,7 +24,7 @@ type MediaFolder struct {
 	AutoTranslateMetadata    bool   // AI-translate descriptions when providers lack this language
 	ChapterThumbnailsEnabled bool
 	IntroDetectionEnabled    bool
-	// DialogueProcessingEnabled opts the library into Watch Companion: its
+	// DialogueProcessingEnabled opts the library into Understory: its
 	// subtitle dialogue may be sent to the server's AI provider to write
 	// recaps and answer viewers' questions. Off by default.
 	DialogueProcessingEnabled bool
@@ -62,13 +62,16 @@ type MediaFolder struct {
 
 // MediaFile represents a row in the media_files table.
 type MediaFile struct {
-	ID                           int
-	ContentID                    string // Sonyflake ID (nullable until matched)
-	EpisodeID                    string // FK to episodes.content_id (nullable)
-	ExtraID                      string // FK to media_extras.content_id (nullable); set only for local extras files, which keep ContentID/EpisodeID empty
-	SeasonNumber                 int    // parsed from filename (nullable)
-	EpisodeNumber                int    // parsed from filename (nullable)
-	MediaFolderID                int
+	ID            int
+	ContentID     string // Sonyflake ID (nullable until matched)
+	EpisodeID     string // FK to episodes.content_id (nullable)
+	ExtraID       string // FK to media_extras.content_id (nullable); set only for local extras files, which keep ContentID/EpisodeID empty
+	SeasonNumber  int    // parsed from filename (nullable)
+	EpisodeNumber int    // parsed from filename (nullable)
+	MediaFolderID int
+	// SharedLibraryIDs are the other libraries that scanned this file, when
+	// library folders overlap. MediaFolderID is the last one to scan it.
+	SharedLibraryIDs             []int
 	CanonicalRootPath            string
 	ObservedRootPath             string
 	ContentGroupKey              string
@@ -725,10 +728,14 @@ type MediaItem struct {
 	Title                   string
 	SortTitle               string
 	DefaultMetadataLanguage string
-	OriginalTitle           string
-	Year                    int
-	Genres                  []string
-	ContentRating           string // PG-13, TV-MA
+	// OverviewLanguage and TaglineLanguage are set when the text is not in
+	// DefaultMetadataLanguage; see OverviewTextLanguage.
+	OverviewLanguage string
+	TaglineLanguage  string
+	OriginalTitle    string
+	Year             int
+	Genres           []string
+	ContentRating    string // PG-13, TV-MA
 	// AdvisoryAge is a recommended minimum viewer age from an advisory service
 	// (Common Sense Media), distinct from the certification in ContentRating.
 	// It never feeds ContentRating or content_rating_age; a profile's
@@ -814,6 +821,11 @@ type MediaItem struct {
 	// signing, set by the query that loads the card. nil when no such query
 	// loaded the item. json:"-" for the same frozen v1 responses.
 	ParentArtwork *EpisodeParentArtwork `json:"-"`
+	// PosterSeries is transient: the series whose poster an episode card shows
+	// in place of its season's, so localization picks the poster the series' own
+	// card shows the viewer. nil on every other card. json:"-" for the same
+	// frozen v1 responses.
+	PosterSeries *MediaItem `json:"-"`
 	// Banner, thumb (landscape), clear art and disc art follow the poster,
 	// backdrop and logo slots. Clear art and disc art are cut-outs and, like
 	// the logo, carry no thumbhash. json:"-" for the same frozen v1 responses.
@@ -871,6 +883,7 @@ type Season struct {
 	Title                   string
 	DefaultMetadataLanguage string
 	Overview                string
+	OverviewLanguage        string // see OverviewTextLanguage
 	AirDate                 *time.Time
 	PosterPath              string
 	PosterSourcePath        string

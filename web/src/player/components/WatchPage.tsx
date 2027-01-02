@@ -93,6 +93,7 @@ function WatchPagePlayer({
   initialSubtitleTrackIndexByFileId,
   initialBitmapSubtitleTrackIndexByFileId,
   preferredSubtitleLanguage,
+  fallbackSubtitleLanguage,
   preferredSubtitleTrackSignature,
   subtitleMode,
   showForcedSubtitles,
@@ -158,7 +159,7 @@ function WatchPagePlayer({
     explicitAudioTrackIndex,
     initialSubtitleTrackIndexByFileId,
     initialBitmapSubtitleTrackIndexByFileId,
-    !watchTogetherRoomId && !live,
+    !watchTogetherRoomId,
     bufferingMode,
     versionPicked,
     networkTier,
@@ -310,26 +311,30 @@ function WatchPagePlayer({
   }, [refetchTrickplay, session.mediaFileId, trickplayQuery.isError]);
 
   const versionPinned = session.versionPinned;
-  const handleEnded = useCallback(() => {
-    const version = resumeVersion ?? activePlaybackVersion;
-    onEnded?.({
-      positionSeconds: session.durationSeconds ?? 0,
-      durationSeconds: session.durationSeconds ?? undefined,
-      lastFileId: resumeVersion?.file_id ?? session.mediaFileId,
-      lastResolution: version?.resolution,
-      lastHDR: version?.hdr,
-      lastCodecVideo: version?.codec_video,
-      lastEditionKey: version?.edition_key,
-      versionPinned: versionPinned(),
-    });
-  }, [
-    activePlaybackVersion,
-    onEnded,
-    resumeVersion,
-    session.durationSeconds,
-    session.mediaFileId,
-    versionPinned,
-  ]);
+  const handleEnded = useCallback(
+    (mediaEndConfirmed: boolean) => {
+      const version = resumeVersion ?? activePlaybackVersion;
+      onEnded?.({
+        positionSeconds: session.durationSeconds ?? 0,
+        durationSeconds: session.durationSeconds ?? undefined,
+        lastFileId: resumeVersion?.file_id ?? session.mediaFileId,
+        lastResolution: version?.resolution,
+        lastHDR: version?.hdr,
+        lastCodecVideo: version?.codec_video,
+        lastEditionKey: version?.edition_key,
+        versionPinned: versionPinned(),
+        mediaEndConfirmed,
+      });
+    },
+    [
+      activePlaybackVersion,
+      onEnded,
+      resumeVersion,
+      session.durationSeconds,
+      session.mediaFileId,
+      versionPinned,
+    ],
+  );
 
   const { saveAudioChoice, saveSubtitleChoice } = useTrackChoicePersistence({
     seriesId: seriesContext?.seriesId ?? contentId,
@@ -407,13 +412,24 @@ function WatchPagePlayer({
   const onStartFailed = live?.onStartFailed;
   const failureTransient = session.errorTransient === true;
   const failureRetryAfter = session.errorRetryAfterSeconds;
+  const failureReason = session.errorReason ?? undefined;
+  const failureMessage = session.error ?? undefined;
   useEffect(() => {
     if (!startFailed) return;
     onStartFailed?.({
       transient: failureTransient,
+      reason: failureReason,
+      message: failureMessage,
       ...(failureRetryAfter === undefined ? {} : { retryAfterSeconds: failureRetryAfter }),
     });
-  }, [failureRetryAfter, failureTransient, onStartFailed, startFailed]);
+  }, [
+    failureMessage,
+    failureReason,
+    failureRetryAfter,
+    failureTransient,
+    onStartFailed,
+    startFailed,
+  ]);
 
   const applyMarkerChange = useMarkerChangeGuard({
     contentId,
@@ -604,7 +620,8 @@ function WatchPagePlayer({
       replacing={session.replacing}
       replanError={fallingBack ? null : session.error}
       replanErrorTitle={session.errorTitle}
-      replanErrorTransient={session.errorTransient === true}
+      replanErrorTransient={failureTransient}
+      replanErrorReason={session.errorReason}
       sessionId={session.sessionId}
       selectedVersion={selectedVersion}
       resumeVersion={resumeVersion}
@@ -631,6 +648,7 @@ function WatchPagePlayer({
       onSeek={session.reportSeek}
       onApplySubtitleTrack={session.applySubtitleTrack}
       preferredSubtitleLanguage={preferredSubtitleLanguage}
+      fallbackSubtitleLanguage={fallbackSubtitleLanguage}
       preferredSubtitleTrackSignature={preferredSubtitleTrackSignature}
       subtitleMode={session.initialSubtitleError ? "off" : subtitleMode}
       showForcedSubtitles={session.initialSubtitleError ? false : showForcedSubtitles}

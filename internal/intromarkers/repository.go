@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/mediaartifact"
 	"github.com/Silo-Server/silo-server/internal/mediasample"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -171,7 +172,7 @@ func (page *episodeCandidatePage) read(ctx context.Context, tx pgx.Tx, seasonIDs
 	if err != nil {
 		return fmt.Errorf("listing intro marker candidates: %w", err)
 	}
-	if page.candidates, err = scanCandidates(rows); err != nil {
+	if page.candidates, err = appendCandidates(page.candidates, rows); err != nil {
 		return err
 	}
 	groupUntaggedAudio(page.candidates, page.candidates)
@@ -518,9 +519,8 @@ func (r *Repository) IsFileInEnabledLibrary(ctx context.Context, fileID int) (bo
 	err := r.pool.QueryRow(ctx, `
 		SELECT mf.id
 		FROM media_files mf
-		JOIN media_folders folders ON folders.id = mf.media_folder_id
 		WHERE mf.id = $1
-		  AND folders.enabled = true
+		  AND `+catalog.FileInEnabledLibrarySQL("mf")+`
 		  AND mf.missing_since IS NULL`, fileID).Scan(&id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -650,11 +650,12 @@ func decodeReused[T any](raw []byte, values *[]T) error {
 // columns after the candidate columns passes their destinations as extra;
 // after the scan they hold the last row's values.
 func scanCandidates(rows pgx.Rows, extra ...any) ([]Candidate, error) {
+	return appendCandidates(nil, rows, extra...)
+}
+
+func appendCandidates(candidates []Candidate, rows pgx.Rows, extra ...any) ([]Candidate, error) {
 	defer rows.Close()
-	var (
-		candidates []Candidate
-		row        candidateRow
-	)
+	var row candidateRow
 	destinations := append(row.destinations(), extra...)
 	for rows.Next() {
 		row.candidate = Candidate{}

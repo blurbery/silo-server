@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -331,6 +332,16 @@ func buildView(v viewer, base *lineupBase, rated map[string]string) lineup {
 	}
 	slices.Sort(l.favorites)
 	l.revision = l.computeRevision()
+	l.told = l.hideable
+	if v.reach != nil {
+		l.told = maps.Clone(l.hideable)
+		for id := range v.reach.collections {
+			if slices.ContainsFunc(base.members[id], l.sees) {
+				l.told[id] = struct{}{}
+			}
+		}
+		l.setBytes += setBytes(l.told)
+	}
 	// Reach only decides the visible places above. The maps can contain
 	// hundreds of long group labels; a view needs only their fingerprint.
 	l.viewer.reach = nil
@@ -486,7 +497,6 @@ const viewEntryBytes = 4 << 10
 func (l lineup) computeRevision() string {
 	type collection struct {
 		ID, Name       string
-		SortOrder      int
 		ChannelOrder   ChannelOrder
 		DefaultVisible bool
 		Channels       []string
@@ -513,8 +523,10 @@ func (l lineup) computeRevision() string {
 		DisabledLibraries: slices.Sorted(slices.Values(v.filter.DisabledLibraryIDs)),
 		Quality:           v.filter.MaxPlaybackQuality,
 	}
+	// Offered in order, so a collection's place is hashed without its stored
+	// position, which moves when a collection the profile is not offered does.
 	for _, c := range l.offered {
-		input.Collections = append(input.Collections, collection{c.ID, c.Name, c.SortOrder, c.ChannelOrder, c.DefaultVisible, c.ChannelIDs, c.Hidden, c.Groups})
+		input.Collections = append(input.Collections, collection{c.ID, c.Name, c.ChannelOrder, c.DefaultVisible, c.ChannelIDs, c.Hidden, c.Groups})
 	}
 	// Marshal cannot fail: the input holds only strings, numbers and booleans.
 	data, _ := json.Marshal(input)
@@ -528,11 +540,6 @@ func (l lineup) computeRevision() string {
 		_, favorite := v.favorites[id]
 		_, _ = h.Write(l.base.digests[place][:]) // a hash's Write never fails
 		h.bool(favorite, l.lists(place), granted)
-	}
-	// A profile that may not use TV is told when that changes, even at no
-	// channel seen either way; an allowed one's revision is as it was.
-	if !l.allowed() {
-		h.bytes([]byte("not allowed"))
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }

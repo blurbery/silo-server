@@ -26,6 +26,8 @@ type pool struct {
 	seriesID     string
 	seasonNumber int
 	hasSeason    bool
+	// A season also plays the later episodes kept separate by the catalog.
+	seasonSpanIDs []string
 	// Collection members: movies play as themselves, a series plays its
 	// episodes, an episode plays itself.
 	movieIDs   []string
@@ -43,6 +45,7 @@ type scopeInfo struct {
 // querier is the slice of pgx a pick needs, so it runs in or out of a
 // transaction.
 type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
@@ -134,6 +137,10 @@ func resolveSeason(ctx context.Context, q querier, id string, access catalog.Acc
 	if err != nil {
 		return scopeInfo{}, err
 	}
+	spanIDs, err := catalog.SeasonSpanRows(ctx, q, seriesID, number, access)
+	if err != nil {
+		return scopeInfo{}, err
+	}
 	if strings.TrimSpace(title) == "" {
 		title = "Season " + strconv.Itoa(number)
 		if number == 0 {
@@ -141,7 +148,7 @@ func resolveSeason(ctx context.Context, q querier, id string, access catalog.Acc
 		}
 	}
 	return scopeInfo{
-		pool:        pool{episodes: true, seriesID: seriesID, seasonNumber: number, hasSeason: true},
+		pool:        pool{episodes: true, seriesID: seriesID, seasonNumber: number, hasSeason: true, seasonSpanIDs: spanIDs},
 		title:       title,
 		parentTitle: seriesTitle,
 	}, nil
@@ -265,25 +272,27 @@ func pickFrom(ctx context.Context, q querier, p pool, access catalog.AccessFilte
 // sampled, and a uniform pick among the sampled items in the pool is a
 // uniform pick from the pool.
 func sampleCTE(libraryID, draws int, args *[]any) string {
+	drawn, library := bind(args, draws), "ARRAY["+bind(args, libraryID)+"]::int[]"
+	inLibrary, lowerInLibrary := catalog.FileInLibrariesSQL("mf", library), catalog.FileInLibrariesSQL("lower_file", library)
 	return fmt.Sprintf(`WITH shuffle_sample AS MATERIALIZED (
 		SELECT COALESCE(mf.episode_id, mf.content_id) AS content_id
 		FROM (
 			SELECT bounds.lo + floor(random() * (bounds.hi - bounds.lo + 1))::bigint AS id
-			FROM (%s) bounds, generate_series(1, %s)
+			FROM (%[1]s) bounds, generate_series(1, %[2]s)
 		) draw
 		JOIN media_files mf ON mf.id = draw.id
-		WHERE mf.media_folder_id = %s AND mf.missing_since IS NULL AND (
+		WHERE %[3]s AND mf.missing_since IS NULL AND (
 			(mf.episode_id IS NOT NULL AND NOT EXISTS (
 				SELECT 1 FROM media_files lower_file
-				WHERE lower_file.episode_id = mf.episode_id AND lower_file.media_folder_id = mf.media_folder_id
+				WHERE lower_file.episode_id = mf.episode_id AND %[4]s
 					AND lower_file.missing_since IS NULL AND lower_file.id < mf.id))
 			OR (mf.episode_id IS NULL AND NOT EXISTS (
 				SELECT 1 FROM media_files lower_file
 				WHERE lower_file.content_id = mf.content_id AND lower_file.episode_id IS NULL
-					AND lower_file.media_folder_id = mf.media_folder_id
+					AND %[4]s
 					AND lower_file.missing_since IS NULL AND lower_file.id < mf.id))
 		)
-	) `, sampleIDRange, bind(args, draws), bind(args, libraryID))
+	) `, sampleIDRange, drawn, inLibrary, lowerInLibrary)
 }
 
 // playable reports whether contentID is still in the pool for this viewer:
@@ -326,7 +335,7 @@ func movieCandidates(p pool, access catalog.AccessFilter, sampled bool, args *[]
 		conditions = append(conditions, "mi.content_id IN (SELECT content_id FROM shuffle_sample)")
 	}
 	conditions = appendItemAccess("mi", "mi.content_id", access, conditions, args)
-	conditions = append(conditions, playableFile("mi.content_id", "mf.content_id", p.libraryID, sampled, access, args))
+	conditions = append(conditions, playableFile("mi.content_id", "mf.content_id", p.libraryID, nil, sampled, access, args))
 	return `SELECT mi.content_id FROM media_items mi WHERE ` + strings.Join(conditions, " AND ")
 }
 
@@ -356,7 +365,7 @@ func episodeCandidates(p pool, access catalog.AccessFilter, sampled bool, args *
 		conditions = append(conditions, "("+strings.Join(members, " OR ")+")")
 	}
 	conditions = appendItemAccess("si", "e.series_id", access, conditions, args)
-	conditions = append(conditions, playableFile("e.content_id", "mf.episode_id", p.libraryID, sampled, access, args))
+	conditions = append(conditions, playableFile("e.content_id", "mf.episode_id", p.libraryID, p.seasonSpanIDs, sampled, access, args))
 	return `SELECT e.content_id FROM episodes e JOIN media_items si ON si.content_id = e.series_id AND si.type = 'series' WHERE ` +
 		strings.Join(conditions, " AND ")
 }
@@ -385,19 +394,32 @@ func appendItemAccess(alias, libraryKey string, access catalog.AccessFilter, con
 // in the library's playable files, so the planner can start from a small
 // library's files instead of testing every movie or episode on the server.
 // Otherwise it is a probe per item.
-func playableFile(key, fileKey string, libraryID int, sampled bool, access catalog.AccessFilter, args *[]any) string {
-	conditions := []string{"mf.missing_since IS NULL", "pf.enabled = TRUE"}
+func playableFile(key, fileKey string, libraryID int, spanIDs []string, sampled bool, access catalog.AccessFilter, args *[]any) string {
+	var requested []int
 	if libraryID > 0 {
-		conditions = append(conditions, fmt.Sprintf("mf.media_folder_id = %s", bind(args, libraryID)))
+		requested = []int{libraryID}
 	}
+	conditions := []string{"mf.missing_since IS NULL", catalog.FileInEnabledScopeSQL("mf", access, requested, func(value any) int {
+		*args = append(*args, value)
+		return len(*args)
+	})}
 	var fileAccess []string
 	fileAccess, *args = catalog.MediaFileAccessSQL("mf", access, *args)
 	conditions = append(conditions, fileAccess...)
-	files := ` FROM media_files mf JOIN media_folders pf ON pf.id = mf.media_folder_id WHERE ` + strings.Join(conditions, " AND ")
+	files := ` FROM media_files mf WHERE ` + strings.Join(conditions, " AND ")
 	if libraryID > 0 && !sampled {
 		return key + ` IN (SELECT ` + fileKey + files + `)`
 	}
-	return `EXISTS (SELECT 1` + files + ` AND ` + fileKey + ` = ` + key + `)`
+	direct := `EXISTS (SELECT 1` + files + ` AND ` + fileKey + ` = ` + key
+	if len(spanIDs) == 0 {
+		return direct + `)`
+	}
+	// Recheck the spanning version at pick time under the same file rules
+	// as a direct link. A new version can have arrived since scope resolution.
+	// OFFSET 0 keeps the direct check a probe per episode: under an OR,
+	// PostgreSQL may otherwise hash every file on the server.
+	spanning := `EXISTS (SELECT 1` + files + ` AND mf.id IN (` + catalog.SpanningFilesSQL(key) + `))`
+	return "(" + direct + " OFFSET 0) OR (" + key + " = ANY(" + bind(args, spanIDs) + ") AND " + spanning + "))"
 }
 
 // bind appends value to args and returns its placeholder.

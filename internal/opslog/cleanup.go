@@ -14,17 +14,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/database/pglock"
+	"github.com/Silo-Server/silo-server/internal/partman"
 )
 
 const (
-	keyEnabled                = "opslog.enabled"
 	keyCaptureLevel           = "opslog.capture_level"
 	keyRetentionDays          = "opslog.retention_days"
 	keyCleanupInterval        = "opslog.cleanup_interval_minutes"
 	keyMaxRows                = "opslog.max_rows"
 	keyMaxSizeMB              = "opslog.max_size_mb"
 	keyBucketPolicies         = "opslog.bucket_policies"
-	defaultEnabled            = "true"
 	defaultCaptureLevel       = "info"
 	defaultRetentionStr       = "7"
 	defaultRetention          = 7
@@ -64,6 +63,7 @@ type PartitionManager interface {
 	EnsureFuturePartitions(ctx context.Context) error
 	DropExpiredPartitions(ctx context.Context, cutoff time.Time) ([]string, error)
 	DeleteExpiredRowsFromDefault(ctx context.Context, cutoff time.Time) (int64, error)
+	ReplaceIndexes(ctx context.Context, indexes []partman.IndexReplacement) error
 }
 
 type RetentionLimit struct {
@@ -90,7 +90,6 @@ func SeedDefaults(ctx context.Context, store SettingsStore) error {
 	}
 
 	defaults := map[string]string{
-		keyEnabled:         defaultEnabled,
 		keyCaptureLevel:    defaultCaptureLevel,
 		keyRetentionDays:   defaultRetentionStr,
 		keyCleanupInterval: defaultCleanupIntervalStr,
@@ -176,7 +175,8 @@ func LoadCleanupInterval(ctx context.Context, store SettingsStore) time.Duration
 	}
 	if raw, err := store.Get(ctx, keyCleanupInterval); err == nil && raw != "" {
 		if parsed := parseInt(raw); parsed > 0 {
-			minutes = parsed
+			// The setting accepts values that overflow a time.Duration.
+			minutes = min(parsed, int(math.MaxInt64/time.Minute))
 		}
 	}
 	return time.Duration(minutes) * time.Minute

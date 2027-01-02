@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/librarykind"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 const (
@@ -32,9 +33,12 @@ const (
 // rows.
 type RecentTVTarget struct {
 	ContentID string
-	EventID   string
-	Type      string
-	AddedAt   time.Time
+	// SeriesID is the show the event belongs to: ContentID itself on a series
+	// target.
+	SeriesID string
+	EventID  string
+	Type     string
+	AddedAt  time.Time
 	// PlayContentID is a profile-INDEPENDENT anchor hint: the episode this
 	// availability event is about. It ignores progress and other per-profile
 	// state. (Events form only from arrivals within the playback-quality
@@ -280,7 +284,7 @@ func (r *RecentTVRepository) List(ctx context.Context, q RecentTVQuery) ([]Recen
 		}
 	}
 
-	c := buildRecentTVConditions(q)
+	c := buildRecentTVConditions(q, true)
 	args, argIdx := c.args, c.argIdx
 	episodeRowConditions, eventWhere, eventKeyFilter, seriesConditions := c.episodeRows, c.eventWhere, c.eventKeyFilter, c.series
 
@@ -691,7 +695,7 @@ const (
 // before cutoff, or at floor when that is later (nil: no floor). floor must not
 // be after cutoff, or arrivals between them would go unread.
 func buildRecentTVNewestQuery(q RecentTVQuery, cutoff time.Time, floor *time.Time) (string, []any) {
-	c := buildRecentTVConditions(q)
+	c := buildRecentTVConditions(q, false)
 	args := append(c.args, cutoff, q.Limit+1, 0, floor)
 	cutoffIdx, limitIdx, offsetIdx, floorIdx := c.argIdx, c.argIdx+1, c.argIdx+2, c.argIdx+3
 	// GREATEST ignores a NULL floor.
@@ -785,7 +789,15 @@ type recentTVConditions struct {
 	series               string // conditions over mil/mi for series without episode events
 }
 
-func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
+// buildRecentTVConditions renders the conditions of q. wholeLibrary tells that
+// the query reads every episode of its libraries, not only the newest: owned and
+// shared files are then read apart, because an OR over both reads every file on
+// the server.
+func buildRecentTVConditions(q RecentTVQuery, wholeLibrary bool) recentTVConditions {
+	eventFiles, inEventLibrary := "media_files", FileInLibrarySQL("mf_event", "el.media_folder_id")
+	if wholeLibrary {
+		eventFiles, inEventLibrary = FilesByLibrarySQL, "mf_event.library_id = el.media_folder_id"
+	}
 	args := []any{sortedUniqueInts(q.LibraryIDs)}
 	argIdx := 2
 	// episodeRows reads availability rows whose arrival brought a present
@@ -793,9 +805,9 @@ func buildRecentTVConditions(q RecentTVQuery) recentTVConditions {
 	var episodeRowScope []string
 	episodeRows := func(fileCondition string) string {
 		return strings.Join(append([]string{"el.media_folder_id = ANY($1)", `EXISTS (
-			SELECT 1 FROM media_files mf_event
+			SELECT 1 FROM ` + eventFiles + ` mf_event
 			WHERE mf_event.episode_id = el.episode_id
-			  AND mf_event.media_folder_id = el.media_folder_id
+			  AND ` + inEventLibrary + `
 			  AND mf_event.missing_since IS NULL` + fileCondition + `
 		)`}, episodeRowScope...), " AND ")
 	}
@@ -904,9 +916,9 @@ type recentTVTargetRows struct {
 }
 
 func (p *recentTVTargetRows) scan(rows pgx.Rows) error {
-	var contentID, targetType, playContentID, eventID *string
+	var contentID, targetType, seriesID, playContentID, eventID *string
 	var addedAt *time.Time
-	scanArgs := []any{&contentID, &targetType, &addedAt, &playContentID, &eventID}
+	scanArgs := []any{&contentID, &targetType, &addedAt, &seriesID, &playContentID, &eventID}
 	if p.withTotal {
 		scanArgs = append(scanArgs, &p.total)
 	}
@@ -915,6 +927,9 @@ func (p *recentTVTargetRows) scan(rows pgx.Rows) error {
 	}
 	if contentID != nil && targetType != nil && addedAt != nil {
 		target := RecentTVTarget{ContentID: *contentID, Type: *targetType, AddedAt: *addedAt}
+		if seriesID != nil {
+			target.SeriesID = *seriesID
+		}
 		if eventID != nil {
 			target.EventID = *eventID
 		}
@@ -1081,7 +1096,7 @@ func recentTVEventIDSQL(eventStart string) string {
 // query shape has produced the same page columns.
 func buildRecentTVResultQuery(totalColumn, fromClause string) string {
 	return fmt.Sprintf(`
-	SELECT page.target_id, page.target_type, page.added_at,
+	SELECT page.target_id, page.target_type, page.added_at, page.series_id,
 	       COALESCE(page.single_episode_id, play_target.content_id) AS play_content_id, %[3]s AS event_id%[1]s
 	%[2]s
 	-- Anchor hint only: profile-independent by design, so this page can be
@@ -1102,7 +1117,7 @@ func buildRecentTVResultQuery(totalColumn, fromClause string) string {
 			  AND EXISTS (
 				SELECT 1 FROM media_files mf_play
 				WHERE mf_play.episode_id = el_play.episode_id
-				  AND mf_play.media_folder_id = el_play.media_folder_id
+				  AND `+FileInLibrarySQL("mf_play", "el_play.media_folder_id")+`
 				  AND mf_play.missing_since IS NULL
 			  )
 		  )
@@ -1111,6 +1126,18 @@ func buildRecentTVResultQuery(totalColumn, fromClause string) string {
 	) play_target ON true
 	ORDER BY page.added_at DESC, page.target_type ASC, page.target_id ASC, page.event_start ASC NULLS FIRST
 	`, totalColumn, fromClause, recentTVEventIDSQL("page.event_start"))
+}
+
+// UseSeriesPoster puts the series poster on the card of a single-episode
+// arrival, so it matches the series cards beside it in an arrival-grouped
+// Recently Added list. An episode card's own poster is its season's first; it
+// stays when the series has none. Episode-scoped rows are not grouped and keep
+// it too. The thumbhash moves with the path so the placeholder matches the image.
+func UseSeriesPoster(item *models.MediaItem, path, thumbhash string) {
+	if path == "" {
+		return
+	}
+	item.PosterPath, item.PosterThumbhash = path, thumbhash
 }
 
 func appendAllowedContentCondition(column string, allowed []string, conditions *[]string, args *[]any, argIdx *int) {
