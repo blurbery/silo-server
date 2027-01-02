@@ -233,11 +233,13 @@ parses to the same title as the new path (content group, filename hints such
 as season, episode, and air date, the episode range, and every provider ID tag
 on the path) is the file, but only when exactly one does; otherwise the file
 gets a new row, since picking between equal claims could hand one file's
-state to another. A copy whose original is still in place, a file under an
-offline or suspect-empty root, and a file whose bytes match no vanished row
-also get a new row, and so does a file whose only matching rows describe a
-file without video (see above). Each library root is probed once per lookup, same-title
-rows are probed first, and probing stops once the pick is settled.
+state to another. A copy whose original is still in place, a file whose old
+path runs through a dangling symlink or a folder that cannot be listed, a file
+under an offline or suspect-empty root, and a file whose bytes match no
+vanished row also get a new row, and so does a file whose only matching rows
+describe a file without video (see above). A later scan does not join the two
+rows. Each library root is probed once per lookup, same-title rows are probed
+first, and probing stops once the pick is settled.
 
 What the new path says about the title decides the row's links:
 
@@ -362,10 +364,10 @@ What the new path says about the title decides the row's links:
   stand-in's row (other bytes or modification time, or a copy whose original
   is still in place) is written onto the stand-in like any file appearing at a
   missing row's path, and the stand-in stops being one. When the scan cannot
-  tell (a database error, an old path under an unreachable or empty root, or a
-  row that changes under the fence twice), it fails that file and leaves both
-  rows for a later scan, since writing onto the stand-in would leave the row
-  missing for good. `stand_in_for_file_id` is a plain column, not a
+  tell (a database error, an old path under an unreachable or empty root or
+  behind a dangling symlink, or a row that changes under the fence twice), it
+  fails that file and leaves both rows for a later scan, since writing onto the
+  stand-in would leave the row missing for good. `stand_in_for_file_id` is a plain column, not a
   foreign key: ids are never reused, so a stand-in whose row was deleted only
   declines the reclaim, since the moved-file lookup cannot return that row.
 
@@ -413,6 +415,9 @@ one must finish. They need no migration.
 
 A full video scan defers its missing pass until every root is walked, so a
 file restored meanwhile needs a newer sighting than the scan's inventory time.
+Both the missing pass and confirmed empty-root deletion check the file's owner
+when they write. A transfer can take its timestamp before the inventory starts
+and commit after the walk has read the previous owner.
 The full scan holds a shared advisory lock for its library
 (`FileRepository.holdFullScanInventory`) from before it reads that time until
 its last cleanup, on a session outside the query pool so that a
@@ -423,6 +428,17 @@ single-file scan writes an unchanged file's
 sighting (`ConfirmPresent`) only while some full scan holds the lock, and
 otherwise only checks that the row is still present. Rewriting every
 unchanged row on each subtree scan would update every index on `media_files`.
+
+When library folders overlap, a path still has one `media_files` row, owned by
+the last library to scan it (`media_folder_id`). `shared_library_ids` keeps the
+other libraries that scanned it, and file access accepts either
+(`catalog.FileInLibraries` and its SQL form). Only the owner marks the file
+missing. Before it does, a file its walk did not see but that is still on disk,
+as after a new ignore rule, goes to a library that shares and admits it
+(`catalog.HandOffSharedFiles`). A library's full scan drops its claim on files that are gone from disk
+or that its folders or ignore rules no longer admit, except under a root it could
+not reach or that is empty, as a dropped mount leaves it. A moved file keeps only the claims of libraries whose folders contain
+the new path.
 
 During a rolling upgrade an older node ignores these keys. Its scans behave
 as before this change: its trash sweep can delete a held source, and the move

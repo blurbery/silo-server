@@ -42,10 +42,11 @@ func (r *FileRepository) destinationInOtherLibrary(ctx context.Context, folderID
 }
 
 // movedFileFence is the WHERE clause, after "id = $1", that applies a relink
-// only while the row is still the one the caller verified: same path, bytes,
+// only while the row is still the one the caller verified: same library, path, bytes,
 // modification time, links, group and recovery state, and not an extra.
 // Its arguments follow identityArgs ($1 to $24) and the new path ($25).
 const movedFileFence = `
+		  AND media_folder_id = $2
 		  AND file_path = $26
 		  AND file_hash = $27
 		  AND file_size = $28
@@ -55,6 +56,17 @@ const movedFileFence = `
 		  AND group_key_version = $32 AND content_group_key = $33
 		  AND identity_json = $34::jsonb
 		  AND extra_id IS NULL`
+
+// sharedAfterMoveTo keeps, for a file moved to path, a text SQL expression, the
+// claims of the libraries whose folders contain it. Every write of file_path
+// must apply it, or viewers of the folder the file left could still open it.
+func sharedAfterMoveTo(path string) string {
+	return `shared_library_ids = ARRAY(
+			SELECT DISTINCT p.media_folder_id FROM media_folder_paths p
+			WHERE p.media_folder_id = ANY(media_files.shared_library_ids)
+			  AND p.path NOT IN ('', '.')
+			  AND (` + path + ` = p.path OR starts_with(` + path + `, rtrim(p.path, '/') || '/')))`
+}
 
 // movedFileArgs returns the arguments for a relink write: identityArgs, the
 // new path ($25), and the fence ($26 to $34).
@@ -100,6 +112,7 @@ func (r *FileRepository) RelinkMovedFile(ctx context.Context, moved *scanStateFi
 	// dropped every one before.
 	tag, err := r.pool.Exec(ctx, `UPDATE media_files SET `+identityAssignments+`,
 		file_path = $25,
+		`+sharedAfterMoveTo("$25::text")+`,
 		missing_since = NULL,
 		marker_thumbnails = CASE WHEN marker_thumbnails = $35::jsonb THEN $36::jsonb ELSE '[]'::jsonb END,
 		updated_at = NOW()
@@ -301,6 +314,7 @@ func moveRowToTitle(ctx context.Context, tx pgx.Tx, moved *scanStateFile, mf mod
 			episode_number = COALESCE($38::int, $13::int),
 			`+identityVariantColumns+`,
 			file_path = $25,
+			`+sharedAfterMoveTo("$25::text")+`,
 			missing_since = NULL,
 			content_id = $35::text,
 			episode_id = $36::text,

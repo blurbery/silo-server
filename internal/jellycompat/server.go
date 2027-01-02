@@ -186,8 +186,10 @@ type Dependencies struct {
 	Downloads         DownloadServer         // serves /Items/{id}/Download; nil refuses every download
 	UserStoreProvider userstore.UserStoreProvider
 	// AdminDefaults supplies the administrator's defaults for settings that
-	// declare admin_default, such as Next Up ordering (the node's shared
-	// *config.AdminDefaults). Nil uses the contract defaults.
+	// declare admin_default, such as Next Up ordering, and cached server-wide
+	// settings such as playback progress thresholds (the node's shared
+	// *config.AdminDefaults). Nil uses the contract defaults and falls back to
+	// SettingsRepo for progress thresholds.
 	AdminDefaults          settingsresolve.ServerSettings
 	WatchScrobbler         PlaybackWatchScrobbler
 	StableIdentityResolver watchsync.ScrobbleIdentityResolver
@@ -296,7 +298,7 @@ func (s *Server) SessionStore() *SessionStore {
 func (s *Server) StartBackgroundTasks(ctx context.Context, queues *workpoll.Poller) <-chan struct{} {
 	if s.deps.DB != nil {
 		repo := NewSessionRepository(s.deps.DB, s.deps.SecretCipher)
-		StartSessionCleanupWithPlaybackStore(ctx, repo, s.deps.PlaybackStore, s.deps.DeviceProfiles, 1*time.Hour)
+		StartSessionCleanupWithPlaybackStore(ctx, repo, s.deps.PlaybackStore, s.deps.DeviceProfiles, s.cfg.JellyfinCompat.SessionTTL, 1*time.Hour)
 	}
 	if durable, ok := s.deps.PlaybackStore.(*DurableCompatPlaybackStore); !ok || durable.pool == nil {
 		queues = nil // The pending stops are in memory, not in the database.

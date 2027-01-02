@@ -23,6 +23,10 @@ disabled or incomplete, so features treat email as an optional transport and
 degrade gracefully. The SMTP implementation (`mail.NewSMTPSender`) is backed by
 `github.com/wneessen/go-mail`.
 
+`Send` returns nil once the mail server has accepted the message for every
+recipient. A failure while ending the SMTP session after that is only logged, so
+a caller that retries errors does not send the same message again.
+
 ## Configuration
 
 Live server settings (no restart required; read on every send — volume is
@@ -35,7 +39,7 @@ low):
 | `email.smtp_port` | `587` | |
 | `email.smtp_security` | `starttls` | `starttls` \| `tls` (implicit, port 465) \| `none` |
 | `email.smtp_username` | — | empty = no auth |
-| `email.smtp_password` | — | encrypted at rest (`SensitiveSettingKeys`) |
+| `email.smtp_password` | — | encrypted at rest (`SensitiveSettingKeys`); sent with leading and trailing spaces kept and surrounding CR/LF line breaks removed |
 | `email.from_address` | — | required |
 | `email.from_name` | `Silo` | |
 

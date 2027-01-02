@@ -456,11 +456,19 @@ func (s *MetadataService) freeTakenEpisodeIDs(ctx context.Context, episodes []*m
 
 // renumberSeriesEpisodes moves the series' stored episode rows to the
 // numbers targets give them (planEpisodeRenumber, applyEpisodeRenumber), in
-// one transaction.
+// one transaction. A scan recording the same episodes' availability can
+// deadlock with it, and a failed renumber waits for the next refresh, so it is
+// retried.
 func (s *MetadataService) renumberSeriesEpisodes(ctx context.Context, seriesID string, seasons []SeasonResult, targets []EpisodeResult, structureKey string) error {
 	if s.dbPool == nil {
 		return nil
 	}
+	return catalog.RetryOnDeadlock(ctx, func() error {
+		return s.renumberSeriesEpisodesOnce(ctx, seriesID, seasons, targets, structureKey)
+	})
+}
+
+func (s *MetadataService) renumberSeriesEpisodesOnce(ctx context.Context, seriesID string, seasons []SeasonResult, targets []EpisodeResult, structureKey string) error {
 	tx, err := s.dbPool.BeginTx(ctx, episodeOrderTxOptions)
 	if err != nil {
 		return fmt.Errorf("renumber: begin: %w", err)
@@ -767,8 +775,9 @@ func applyFileRelinks(ctx context.Context, tx pgx.Tx, seriesID string, relinks [
 		if relink.To != "" {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO episode_libraries (episode_id, media_folder_id, first_seen_at, first_seen_scan_run_id)
-				SELECT episode_id, media_folder_id, created_at, first_seen_scan_run_id
-				FROM media_files WHERE id = $1 AND missing_since IS NULL
+				SELECT mf.episode_id, lib.id, mf.created_at, mf.first_seen_scan_run_id
+				FROM media_files mf`+catalog.JoinFileLibrariesSQL("mf")+`
+				WHERE mf.id = $1 AND mf.missing_since IS NULL
 				ON CONFLICT (episode_id, media_folder_id) DO NOTHING`, relink.FileID); err != nil {
 				return fmt.Errorf("relink file %d: library membership: %w", relink.FileID, err)
 			}

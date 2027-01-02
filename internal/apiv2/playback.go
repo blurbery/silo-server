@@ -369,6 +369,9 @@ func registerPlayback(reg *Registry) {
 		if view.Allowed && reg.deps.PlaybackRemote != nil {
 			if _, p := reg.remoteViewer(ctx); p == nil {
 				body.Features = append(body.Features, "remote_devices_v1", "remote_sample_time_v1", "playback_move_v1", "playback_group_v1", "playback_launch_v1")
+				if reg.remoteChannels(ctx) {
+					body.Features = append(body.Features, "remote_channels_v1")
+				}
 			}
 		}
 		if playback.HasFeatureV3(view.Features, playback.FeatureConnectionSpeedV1) {
@@ -426,7 +429,7 @@ func registerPlayback(reg *Registry) {
 			return nil, p
 		}
 		view, err := reg.deps.Playback.ApplyProgressV2(ctx, caller, string(in.SessionID), handlers.PlaybackProgressCommand{Sequence: in.Body.Sequence, Position: in.Body.Position, IsPaused: in.Body.IsPaused})
-		return playbackMutation(view, err)
+		return playbackMutation(ctx, in.SessionID, view, err)
 	})
 	registerPlaybackReplan(reg, op)
 	registerPlaybackRouteEvents(reg, op)
@@ -442,7 +445,7 @@ func registerPlayback(reg *Registry) {
 			return nil, validationProblem("body", "invalid", "A final sample requires sequence and position together.")
 		}
 		view, err := reg.deps.Playback.StopPlaybackV2(ctx, caller, string(in.SessionID), handlers.PlaybackStopCommand{StopID: string(in.Body.StopID), Sequence: in.Body.Sequence, Position: in.Body.Position, IsPaused: in.Body.IsPaused})
-		return playbackMutation(view, err)
+		return playbackMutation(ctx, in.SessionID, view, err)
 	})
 }
 func registerPlaybackReplan(reg *Registry, op func(method, path, id string) Operation) {
@@ -468,6 +471,7 @@ func registerPlaybackReplan(reg *Registry, op func(method, path, id string) Oper
 		if err != nil {
 			return nil, playbackProblem(err)
 		}
+		notePlaybackSession(ctx, in.SessionID)
 		return &PlaybackReplanOutput{Body: playbackDecision(response)}, nil
 	})
 }
@@ -545,10 +549,11 @@ func playbackProblemType(status int, code string) ProblemType {
 	}
 	return kind
 }
-func playbackMutation(view handlers.PlaybackMutationView, err error) (*PlaybackMutationOutput, error) {
+func playbackMutation(ctx context.Context, sessionID ID, view handlers.PlaybackMutationView, err error) (*PlaybackMutationOutput, error) {
 	if err != nil {
 		return nil, playbackProblem(err)
 	}
+	notePlaybackSession(ctx, sessionID)
 	body := PlaybackMutation{Outcome: view.Outcome, StopID: ID(view.StopID), HistoryID: ID(view.HistoryID)}
 	if view.Accepted != nil {
 		body.Accepted = &PlaybackAccepted{Sequence: view.Accepted.Sequence, Position: view.Accepted.Position, IsPaused: view.Accepted.IsPaused}

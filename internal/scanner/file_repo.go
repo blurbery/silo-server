@@ -7,7 +7,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -71,7 +70,7 @@ func NewFileRepository(pool *pgxpool.Pool) *FileRepository {
 
 // fileColumns is the list of columns returned by all SELECT queries.
 const fileColumns = `id, content_id, episode_id, extra_id, season_number, episode_number,
-	media_folder_id, canonical_root_path, observed_root_path, content_group_key, group_key_version,
+	media_folder_id, shared_library_ids, canonical_root_path, observed_root_path, content_group_key, group_key_version,
 	base_title, base_year, base_type, identity_confidence, identity_json,
 	file_path, file_size, file_modified_at, file_hash,
 	codec_video, codec_audio, resolution, audio_channels, hdr, container,
@@ -89,12 +88,12 @@ const fileColumns = `id, content_id, episode_id, extra_id, season_number, episod
 	probe_source, probe_updated_at, probe_failed_at, match_attempted_at, missing_since,
 	first_seen_scan_run_id, created_at, updated_at`
 
-const overlayFileColumns = `content_id, episode_id, media_folder_id, file_path,
+const overlayFileColumns = `content_id, episode_id, media_folder_id, shared_library_ids, file_path,
 	codec_video, codec_audio, resolution, audio_channels, hdr, container,
 	video_tracks, audio_tracks, subtitle_tracks, external_subtitles, edition_key`
 
 // mfOverlayFileColumns is overlayFileColumns qualified with the "mf" alias.
-const mfOverlayFileColumns = `mf.content_id, mf.episode_id, mf.media_folder_id, mf.file_path,
+const mfOverlayFileColumns = `mf.content_id, mf.episode_id, mf.media_folder_id, mf.shared_library_ids, mf.file_path,
 	mf.codec_video, mf.codec_audio, mf.resolution, mf.audio_channels, mf.hdr, mf.container,
 	mf.video_tracks, mf.audio_tracks, mf.subtitle_tracks, mf.external_subtitles, mf.edition_key`
 
@@ -109,7 +108,7 @@ const mfEpisodeListFileColumns = mfOverlayFileColumns + `,
 // mfFileColumns qualifies every column with the "mf" alias for use in JOIN queries
 // where unqualified "id" would be ambiguous.
 const mfFileColumns = `mf.id, mf.content_id, mf.episode_id, mf.extra_id, mf.season_number, mf.episode_number,
-	mf.media_folder_id, mf.canonical_root_path, mf.observed_root_path, mf.content_group_key, mf.group_key_version,
+	mf.media_folder_id, mf.shared_library_ids, mf.canonical_root_path, mf.observed_root_path, mf.content_group_key, mf.group_key_version,
 	mf.base_title, mf.base_year, mf.base_type, mf.identity_confidence, mf.identity_json,
 	mf.file_path, mf.file_size, mf.file_modified_at, mf.file_hash,
 	mf.codec_video, mf.codec_audio, mf.resolution, mf.audio_channels, mf.hdr, mf.container,
@@ -165,7 +164,7 @@ type mediaFileRowScan struct {
 func (s *mediaFileRowScan) dests(f *models.MediaFile) []any {
 	return []any{
 		&f.ID, &s.contentID, &s.episodeID, &s.extraID, &s.seasonNumber, &s.episodeNumber,
-		&f.MediaFolderID, &s.canonicalRootPath, &s.observedRootPath, &s.contentGroupKey, &s.groupKeyVersion,
+		&f.MediaFolderID, &f.SharedLibraryIDs, &s.canonicalRootPath, &s.observedRootPath, &s.contentGroupKey, &s.groupKeyVersion,
 		&s.baseTitle, &s.baseYear, &s.baseType, &s.identityConfidence, &s.identityJSON,
 		&f.FilePath, &f.FileSize, &f.FileModifiedAt, &s.fileHash,
 		&s.codecVideo, &s.codecAudio, &s.resolution, &s.audioChannels, &s.hdr, &s.container,
@@ -350,6 +349,7 @@ func scanOverlayMediaFilesWith(rows pgx.Rows, extra func(*models.MediaFile) []an
 			&contentID,
 			&episodeID,
 			&f.MediaFolderID,
+			&f.SharedLibraryIDs,
 			&filePath,
 			&codecVideo,
 			&codecAudio,
@@ -634,7 +634,19 @@ const fileUpsertValues = ` VALUES (
 		$54, $55, $56
 	)`
 
-const fileUpsertConflict = `
+// sharedAfterScanBy is the shared_library_ids value for a scan that takes a
+// file into library, an integer SQL expression. The previous owner keeps its
+// claim unless it had marked the file missing. media_files.* are the row's
+// values before the update.
+func sharedAfterScanBy(library string) string {
+	return `CASE
+			WHEN media_files.media_folder_id = ` + library + ` THEN media_files.shared_library_ids
+			WHEN media_files.missing_since IS NOT NULL THEN array_remove(media_files.shared_library_ids, ` + library + `)
+			ELSE array_append(array_remove(media_files.shared_library_ids, ` + library + `), media_files.media_folder_id)
+		END`
+}
+
+var fileUpsertConflict = `
 	ON CONFLICT (file_path) DO UPDATE SET
 		content_id = CASE
 			WHEN EXCLUDED.extra_id IS NOT NULL THEN NULL
@@ -654,6 +666,7 @@ const fileUpsertConflict = `
 			ELSE COALESCE(EXCLUDED.episode_number, media_files.episode_number)
 		END,
 		media_folder_id = EXCLUDED.media_folder_id,
+		shared_library_ids = ` + sharedAfterScanBy("EXCLUDED.media_folder_id") + `,
 		canonical_root_path = EXCLUDED.canonical_root_path,
 		observed_root_path = EXCLUDED.observed_root_path,
 		content_group_key = EXCLUDED.content_group_key,
@@ -736,7 +749,7 @@ const fileUpsertConflict = `
 		stand_in_for_file_id = NULL,
 		updated_at = NOW()`
 
-const fileUpsertSQL = fileUpsertInsert + fileUpsertValues + fileUpsertConflict
+var fileUpsertSQL = fileUpsertInsert + fileUpsertValues + fileUpsertConflict
 
 // scanFileUpsertSQL shares the normal conflict handling and returns only the
 // file fields the scanner uses for queue entries and markers.
@@ -848,6 +861,7 @@ func (*scanRevisionChangedError) Unwrap() error { return errScanIdentityChanged 
 
 func (r *FileRepository) updateIdentity(ctx context.Context, previous *scanStateFile, mf models.MediaFile, externalSubtitlesJSON []byte) (int, error) {
 	query := `UPDATE media_files SET ` + identityAssignments + `,
+		shared_library_ids = ` + sharedAfterScanBy("$2::int") + `,
 		match_suppressed_at = NULL,
 		updated_at = NOW()
 	WHERE file_path = $1 AND id = $25 AND group_key_version = $26
@@ -3146,45 +3160,28 @@ func claimRepresentativeWindow(limit int) int {
 	return window
 }
 
-// MarkMissing hides a file confirmed absent at this path, even if a pending
-// move still protects its row from cleanup. A relink or deletion that won
-// the race returns ErrFileNotFound.
-func (r *FileRepository) MarkMissing(ctx context.Context, id int, filePath string, since time.Time) error {
-	return r.markMissing(ctx, id, filePath, since, false)
+// MarkMissing hides a file confirmed absent in this library, even if a pending
+// move still protects its row from cleanup. A transfer, relink or deletion
+// that won the race returns ErrFileNotFound.
+func (r *FileRepository) MarkMissing(ctx context.Context, folderID, id int, filePath string, since time.Time) error {
+	return r.markMissing(ctx, folderID, id, filePath, since, nil, false)
 }
 
-// A subtree walk can miss a move to another directory. Check for its hold
-// in the update itself, since the move can start while this write waits.
-func (r *FileRepository) markMissing(ctx context.Context, id int, filePath string, since time.Time, protectMoves bool) error {
+// MarkMissingWrittenBefore leaves a file alone if a later scan has seen it
+// since this inventory began. As with a transfer, it returns ErrFileNotFound.
+func (r *FileRepository) MarkMissingWrittenBefore(ctx context.Context, folderID, id int, filePath string, since, before time.Time) error {
+	return r.markMissing(ctx, folderID, id, filePath, since, &before, false)
+}
+
+// A transfer can keep the path and take its timestamp before the scan,
+// yet commit after the walk reads the old owner. Check ownership at write time.
+func (r *FileRepository) markMissing(ctx context.Context, folderID, id int, filePath string, since time.Time, before *time.Time, protectMoves bool) error {
 	tag, err := r.pool.Exec(ctx,
 		`UPDATE media_files SET missing_since = $1, updated_at = GREATEST(updated_at, NOW())
-		 WHERE id = $2 AND file_path = $3 AND NOT ($4 AND identity_json ? 'pending_move')`,
-		since, id, filePath, protectMoves,
-	)
-	if err != nil {
-		return fmt.Errorf("marking file missing: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrFileNotFound
-	}
-	return nil
-}
-
-// MarkMissingWrittenBefore is MarkMissing for a row last written before
-// before. A row another scan wrote since then is left alone and reported as
-// ErrFileNotFound, so a scan cannot hide a file a later scan just indexed.
-func (r *FileRepository) MarkMissingWrittenBefore(ctx context.Context, id int, filePath string, since, before time.Time) error {
-	return r.markMissingWrittenBefore(ctx, id, filePath, since, before, false)
-}
-
-// An incomplete inventory may have missed the destination of an earlier
-// move, even when the source's root was fully readable.
-func (r *FileRepository) markMissingWrittenBefore(ctx context.Context, id int, filePath string, since, before time.Time, protectMoves bool) error {
-	tag, err := r.pool.Exec(ctx,
-		`UPDATE media_files SET missing_since = $1, updated_at = NOW()
-		 WHERE id = $2 AND file_path = $3 AND updated_at < $4
-		   AND NOT ($5 AND identity_json ? 'pending_move')`,
-		since, id, filePath, before, protectMoves,
+		 WHERE id = $2 AND file_path = $3 AND media_folder_id = $4
+		   AND ($5::timestamptz IS NULL OR updated_at < $5)
+		   AND NOT ($6 AND identity_json ? 'pending_move')`,
+		since, id, filePath, folderID, before, protectMoves,
 	)
 	if err != nil {
 		return fmt.Errorf("marking file missing: %w", err)
@@ -3379,46 +3376,23 @@ func (r *FileRepository) ListRootsWithOnlyMissingFiles(ctx context.Context, fold
 	return suspect, nil
 }
 
-// DeleteByIDs removes specific media file rows by primary key, clearing the
-// image of any local extra left without a file
-// (catalog.ClearEmptiedExtraStillsCTE). Like the trash sweep, it keeps a row
-// that still records an unfinished departure.
-func (r *FileRepository) DeleteByIDs(ctx context.Context, ids []int) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-
-	var deleted int
-	err := r.pool.QueryRow(ctx, `WITH deleted AS (
-		DELETE FROM media_files WHERE id = ANY($1) AND NOT (identity_json ? 'pending_departure')
-		RETURNING id, extra_id
-	)`+catalog.ClearEmptiedExtraStillsCTE+`
-	SELECT count(*) FROM deleted`,
-		ids,
-	).Scan(&deleted)
-	if err != nil {
-		return 0, fmt.Errorf("deleting media files by id: %w", err)
-	}
-	return deleted, nil
-}
-
 // Confirming an empty root allows cleanup there. It cannot confirm that a
 // move was abandoned when the walk could not see every destination.
 // Count newly missing files from the same rows the database actually deleted.
-func (r *FileRepository) deleteEmptyRootFiles(ctx context.Context, ids []int, inventoryAt time.Time, protectMoves bool) (deleted, missing int, contentIDs []string, err error) {
+func (r *FileRepository) deleteEmptyRootFiles(ctx context.Context, folderID int, ids []int, inventoryAt time.Time, protectMoves bool) (deleted, missing int, contentIDs []string, err error) {
 	if len(ids) == 0 {
 		return 0, 0, nil, nil
 	}
 	err = r.pool.QueryRow(ctx, `WITH deleted AS (
-		DELETE FROM media_files WHERE id = ANY($1) AND updated_at < $2
-		  AND NOT ($3 AND identity_json ? 'pending_move')
+		DELETE FROM media_files WHERE media_folder_id = $1 AND id = ANY($2) AND updated_at < $3
+		  AND NOT ($4 AND identity_json ? 'pending_move')
 		  AND NOT (identity_json ? 'pending_departure')
 		RETURNING id, extra_id, missing_since, content_id
 	)`+catalog.ClearEmptiedExtraStillsCTE+`
 	SELECT count(*), count(*) FILTER (WHERE missing_since IS NULL),
 	       array_agg(DISTINCT content_id) FILTER (WHERE content_id IS NOT NULL AND missing_since IS NOT NULL)
 	FROM deleted`,
-		ids, inventoryAt, protectMoves,
+		folderID, ids, inventoryAt, protectMoves,
 	).Scan(&deleted, &missing, &contentIDs)
 	return deleted, missing, contentIDs, err
 }
@@ -3426,24 +3400,24 @@ func (r *FileRepository) deleteEmptyRootFiles(ctx context.Context, ids []int, in
 // outsideRootsFilter matches the folder's files that no configured root covers,
 // while loadedPaths are still the library's paths (loadedPathsCurrentSQL). roots
 // is never empty: an empty list would put every file outside it.
-func outsideRootsFilter(folderID int, roots, loadedPaths []string) (string, []any, error) {
+func outsideRootsFilter(roots, loadedPaths []string) (string, []any, error) {
 	if len(roots) == 0 {
 		return "", nil, errors.New("no configured roots")
 	}
 	clauses, rootArgs := rootCoverageClauses(roots, 3)
-	args := append([]any{folderID, loadedPathsArg(loadedPaths)}, rootArgs...)
-	return "media_folder_id = $1 AND " + loadedPathsCurrentSQL + " AND NOT (" + strings.Join(clauses, " OR ") + ")", args, nil
+	args := append([]any{loadedPathsArg(loadedPaths)}, rootArgs...)
+	return " AND " + loadedPathsCurrentSQL + " AND NOT (" + strings.Join(clauses, " OR ") + ")", args, nil
 }
 
 // listIDsOutsideRoots returns file row ids for a folder whose paths are no
 // longer covered by any configured root, or none once an edit has replaced
 // loadedPaths, the library paths the scan loaded.
 func (r *FileRepository) listIDsOutsideRoots(ctx context.Context, folderID int, roots, loadedPaths []string) ([]int, error) {
-	filter, args, err := outsideRootsFilter(folderID, roots, loadedPaths)
+	filter, args, err := outsideRootsFilter(roots, loadedPaths)
 	if err != nil {
 		return nil, fmt.Errorf("listing file ids outside roots: %w", err)
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id FROM media_files WHERE `+filter, args...)
+	rows, err := r.pool.Query(ctx, `SELECT id FROM media_files WHERE media_folder_id = $1`+filter, append([]any{folderID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("querying file ids outside roots: %w", err)
 	}
@@ -3454,28 +3428,20 @@ func (r *FileRepository) listIDsOutsideRoots(ctx context.Context, folderID int, 
 	return ids, nil
 }
 
-// deleteOutsideRoots deletes the rows listIDsOutsideRoots returned, like
-// DeleteByIDs. It repeats the listing's conditions, because by now an edit may
+// deleteOutsideRoots transfers or deletes the rows listIDsOutsideRoots returned.
+// It repeats the listing's conditions, because by now an edit may
 // have added the path that holds a row, or a scan may have moved the row to a
 // file inside roots.
 func (r *FileRepository) deleteOutsideRoots(ctx context.Context, folderID int, ids []int, roots, loadedPaths []string) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	filter, args, err := outsideRootsFilter(folderID, roots, loadedPaths)
+	filter, args, err := outsideRootsFilter(roots, loadedPaths)
 	if err != nil {
 		return 0, fmt.Errorf("deleting files outside roots: %w", err)
 	}
-	args = append(args, ids)
-	var deleted int
-	err = r.pool.QueryRow(ctx, `WITH deleted AS (
-		DELETE FROM media_files WHERE id = ANY($`+strconv.Itoa(len(args))+`) AND `+filter+`
-		  AND NOT (identity_json ? 'pending_departure')
-		RETURNING id, extra_id
-	)`+catalog.ClearEmptiedExtraStillsCTE+`
-	SELECT count(*) FROM deleted`,
-		args...,
-	).Scan(&deleted)
+	filter += ` AND NOT (identity_json ? 'pending_departure')`
+	deleted, err := catalog.RemoveLibraryFiles(ctx, r.pool, folderID, ids, filter, args...)
 	if err != nil {
 		return 0, fmt.Errorf("deleting files outside roots: %w", err)
 	}
@@ -3499,11 +3465,17 @@ func (r *FileRepository) GetByFolderAndPathPrefix(ctx context.Context, folderID 
 // pathPrefix. The range bounds let the (media_folder_id, file_path
 // text_pattern_ops) index narrow the subtree even under a generic plan, which
 // a parameterized LIKE cannot do.
+//
+// Rows come back in bytewise path order, the order a walk is sorted in. The
+// database's own collation compares paths by language rules, which makes sorting
+// a large library many times slower. The index could supply this order, but it
+// would then read the table a row at a time all over the disk, so the sort uses
+// COLLATE "C", which that index doesn't serve.
 func folderPathPrefixQuery(columns string, folderID int, pathPrefix string) (string, []any) {
 	clauses, args := pathscope.RangeCoverageClauses("file_path", []string{pathPrefix}, 2)
 	query := `SELECT ` + columns + ` FROM media_files
 		WHERE media_folder_id = $1 AND (` + strings.Join(clauses, " OR ") + `)
-		ORDER BY file_path ASC`
+		ORDER BY file_path COLLATE "C"`
 	return query, append([]any{folderID}, args...)
 }
 
@@ -3694,7 +3666,7 @@ const extraParentID = `COALESCE(e.series_id, CASE WHEN NOT EXISTS (
 	WHERE q.media_file_id = mf.id AND q.state IN ('pending', 'parked')
 	  AND (lower(trim(mi.status)) = 'pending'
 	       OR (lower(trim(mi.status)) IN ('unmatched', 'ambiguous')
-	           AND NOT COALESCE($4 = ANY(q.deferred_extra_paths), false)))
+	           AND NOT COALESCE(x.extra_path = ANY(q.deferred_extra_paths), false)))
 ) THEN NULLIF(mf.content_id, '') END)`
 
 // The movie queue stops claiming a job beneath a root the matcher skipped as
@@ -3713,33 +3685,51 @@ type extraParent struct {
 const extraParentSelection = `CASE WHEN count(owner) = count(*) AND min(owner) = max(owner) THEN min(owner) ELSE '' END,
 		       COALESCE(min(owner) <> max(owner), false)`
 
-// Prefer an exact filename stem to dotted variants such as Movie.1080p.mkv.
-// Within the winning group every primary must agree, including pending files.
-func findExtraParentForStem(ctx context.Context, db fileQueryer, folderID int, dir, stem, extraPath string, excludePaths []string) (*extraParent, error) {
-	base := filepath.Join(dir, stem)
-	var parent extraParent
-	err := db.QueryRow(ctx, `
-		WITH candidates AS (
-			SELECT `+extraParentID+` AS owner,
-			       substr(mf.file_path, length($3::text) + 2) AS suffix
-			FROM media_files mf LEFT JOIN episodes e ON e.content_id = mf.episode_id
-			WHERE mf.media_folder_id = $1 AND mf.file_path LIKE $2 ESCAPE '\'
-			  AND mf.extra_id IS NULL AND mf.file_path <> ALL($5::text[])
-			  AND (mf.missing_since IS NULL OR mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL)
-		)
-		SELECT `+extraParentSelection+`
-		FROM candidates WHERE strpos(suffix, '/') = 0
-		GROUP BY strpos(suffix, '.') = 0
-		ORDER BY (strpos(suffix, '.') = 0) DESC LIMIT 1`, folderID, pathscope.EscapeLike(base)+".%", base, extraPath, stemExclusions(excludePaths, base)).Scan(&parent.id, &parent.ambiguous)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("finding parent by stem: %w", err)
-	}
-	return &parent, nil
+type rowsQueryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// findExtraParentsForStem looks up the owner of each extra by its base, the
+// path of the video it is named after without the extension. An extra whose
+// base no video has is absent from the result, which is keyed by extra path.
+//
+// Prefer an exact filename stem to dotted variants such as Movie.1080p.mkv.
+// Within the winning group every primary must agree, including pending files.
+//
+// The bounds are bytewise so that the path index serves each extra: a LIKE
+// pattern taken from a row cannot become an index condition.
+func findExtraParentsForStem(ctx context.Context, db rowsQueryer, folderID int, extraPaths, bases, excludePaths []string) (map[string]extraParent, error) {
+	lower, upper := make([]string, len(bases)), make([]string, len(bases))
+	for i, base := range bases {
+		lower[i], upper[i] = base+".", base+string('.'+1)
+	}
+	parents, err := queryExtraParents(ctx, db, `
+		SELECT x.extra_path, owners.*
+		FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS x(extra_path, base, lower_bound, upper_bound)
+		CROSS JOIN LATERAL (
+			WITH candidates AS (
+				SELECT `+extraParentID+` AS owner,
+				       substr(mf.file_path, length(x.base) + 2) AS suffix
+				FROM media_files mf LEFT JOIN episodes e ON e.content_id = mf.episode_id
+				WHERE mf.media_folder_id = $1
+				  AND mf.file_path ~>=~ x.lower_bound AND mf.file_path ~<~ x.upper_bound
+				  AND mf.extra_id IS NULL AND mf.file_path <> ALL($6::text[])
+				  AND (mf.missing_since IS NULL OR mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL)
+			)
+			SELECT `+extraParentSelection+`
+			FROM candidates WHERE strpos(suffix, '/') = 0
+			GROUP BY strpos(suffix, '.') = 0
+			ORDER BY (strpos(suffix, '.') = 0) DESC LIMIT 1
+		) owners`, folderID, extraPaths, bases, lower, upper, excludePaths)
+	if err != nil {
+		return nil, fmt.Errorf("finding extra parents by stem: %w", err)
+	}
+	return parents, nil
+}
+
+// findExtraParentsForDir looks up the owner of each extra by the title folder
+// it belongs to. The result is keyed by extra path.
+//
 // Rows marked missing still count: dropping them could leave a sibling as the sole
 // owner and bind the extra to the wrong item. A movie library queues each
 // movie file as it writes it, so there an unlinked file counts only while a
@@ -3749,33 +3739,53 @@ func findExtraParentForStem(ctx context.Context, db fileQueryer, folderID int, d
 // movie's own trailer waits for its match. Rows at excludePaths are ignored:
 // they are extras still carrying a primary link from before they were
 // classified.
-func findExtraParentForDir(ctx context.Context, db fileQueryer, folderID int, dir, extraPath string, excludePaths []string) (extraParent, error) {
-	if excludePaths == nil {
-		excludePaths = []string{}
+func findExtraParentsForDir(ctx context.Context, db rowsQueryer, folderID int, extraPaths, dirs, excludePaths []string) (map[string]extraParent, error) {
+	lower, upper := make([]string, len(dirs)), make([]string, len(dirs))
+	for i, dir := range dirs {
+		lower[i], upper[i] = pathscope.DescendantRange(dir)
 	}
 	// Three distinct rows suffice for two known owners plus a possible NULL.
-	var parent extraParent
-	err := db.QueryRow(ctx, `
-		WITH candidates AS (
-			SELECT DISTINCT `+extraParentID+` AS owner
-			FROM media_files mf
-			LEFT JOIN episodes e ON e.content_id = mf.episode_id
-			WHERE mf.media_folder_id = $1
-			  AND mf.file_path LIKE $2 ESCAPE '\'
-			  AND mf.file_path <> ALL($3::text[])
-			  AND mf.extra_id IS NULL
-			  AND (mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL OR (mf.missing_since IS NULL AND (
-				NOT EXISTS (SELECT 1 FROM media_folders f WHERE f.id = $1 AND lower(trim(f.type)) IN ('movie', 'movies'))
-				OR EXISTS (SELECT 1 FROM movie_match_queue q
-					WHERE q.media_file_id = mf.id AND q.state IN ('pending', 'parked') AND `+notUnderSkippedSeries+`))))
-			LIMIT 3
-		)
-		SELECT `+extraParentSelection+`
-		FROM candidates`, folderID, pathPrefixLike(dir), excludePaths, extraPath).Scan(&parent.id, &parent.ambiguous)
+	parents, err := queryExtraParents(ctx, db, `
+		SELECT x.extra_path, owners.*
+		FROM unnest($2::text[], $3::text[], $4::text[]) AS x(extra_path, lower_bound, upper_bound)
+		CROSS JOIN LATERAL (
+			WITH candidates AS (
+				SELECT DISTINCT `+extraParentID+` AS owner
+				FROM media_files mf
+				LEFT JOIN episodes e ON e.content_id = mf.episode_id
+				WHERE mf.media_folder_id = $1
+				  AND mf.file_path ~>=~ x.lower_bound AND mf.file_path ~<~ x.upper_bound
+				  AND mf.file_path <> ALL($5::text[])
+				  AND mf.extra_id IS NULL
+				  AND (mf.content_id IS NOT NULL OR mf.episode_id IS NOT NULL OR (mf.missing_since IS NULL AND (
+					NOT EXISTS (SELECT 1 FROM media_folders f WHERE f.id = $1 AND lower(trim(f.type)) IN ('movie', 'movies'))
+					OR EXISTS (SELECT 1 FROM movie_match_queue q
+						WHERE q.media_file_id = mf.id AND q.state IN ('pending', 'parked') AND `+notUnderSkippedSeries+`))))
+				LIMIT 3
+			)
+			SELECT `+extraParentSelection+`
+			FROM candidates
+		) owners`, folderID, extraPaths, lower, upper, excludePaths)
 	if err != nil {
-		return extraParent{}, fmt.Errorf("finding parent by dir: %w", err)
+		return nil, fmt.Errorf("finding extra parents by dir: %w", err)
 	}
-	return parent, nil
+	return parents, nil
+}
+
+func queryExtraParents(ctx context.Context, db rowsQueryer, sql string, args ...any) (map[string]extraParent, error) {
+	//nolint:rowserrcheck // pgx.ForEachRow answers the rows' error
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	parents := make(map[string]extraParent)
+	var path string
+	var parent extraParent
+	_, err = pgx.ForEachRow(rows, []any{&path, &parent.id, &parent.ambiguous}, func() error {
+		parents[path] = parent
+		return nil
+	})
+	return parents, err
 }
 
 // ListByContentIDs returns media files grouped by content ID for the given
@@ -4022,6 +4032,14 @@ func (r *FileRepository) ClearContentLinksByPathPrefix(ctx context.Context, fold
 // links. Lock files in the same order as Match Item. The snapshot also keeps
 // a newly scanned file out of the later UPDATE if it was not checked here.
 func (r *FileRepository) ClearSeriesForRefresh(ctx context.Context, folderID int, pathPrefix, root, seriesID, jobID string) error {
+	// A concurrent membership restore can invalidate the snapshot. Check
+	// ownership again in the same transaction as each unlink attempt.
+	return catalog.RetryOnDeadlock(ctx, func() error {
+		return r.clearSeriesForRefreshOnce(ctx, folderID, pathPrefix, root, seriesID, jobID)
+	})
+}
+
+func (r *FileRepository) clearSeriesForRefreshOnce(ctx context.Context, folderID int, pathPrefix, root, seriesID, jobID string) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
@@ -4111,10 +4129,9 @@ func clearContentLinksByPathPrefix(ctx context.Context, tx pgx.Tx, folderID int,
 	if len(oldEpisodeIDs) > 0 {
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM episode_libraries el
-			WHERE el.media_folder_id = $1
-			  AND el.episode_id IN `+catalog.SpanReachSQL("$2::text[]")+`
+			WHERE el.episode_id IN `+catalog.SpanReachSQL("$1::text[]")+`
 			  AND `+catalog.NoServingEpisodeFileSQL+`
-		`, folderID, oldEpisodeIDs); err != nil {
+		`, oldEpisodeIDs); err != nil {
 			return 0, fmt.Errorf("deleting stale episode library links by path prefix: %w", err)
 		}
 		if err := catalog.RecomputeSeriesEpisodeMembershipDenorms(ctx, tx, affectedSeriesIDs); err != nil {
@@ -4135,15 +4152,15 @@ func (r *FileRepository) UpdateEpisodeLink(ctx context.Context, fileID int, file
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	var folderID int
+	var folderIDs []int
 	var oldEpisodeID *string
 	var currentPath string
 	if err := tx.QueryRow(ctx, `
-		SELECT media_folder_id, episode_id, file_path
+		SELECT media_folder_id || shared_library_ids, episode_id, file_path
 		FROM media_files
 		WHERE id = $1
 		FOR UPDATE
-	`, fileID).Scan(&folderID, &oldEpisodeID, &currentPath); err != nil {
+	`, fileID).Scan(&folderIDs, &oldEpisodeID, &currentPath); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -4165,15 +4182,16 @@ func (r *FileRepository) UpdateEpisodeLink(ctx context.Context, fileID int, file
 				episode_number = $3,
 				updated_at = NOW()
 			WHERE id = $4
-			RETURNING episode_id, media_folder_id, created_at, missing_since, first_seen_scan_run_id
+			RETURNING episode_id, media_folder_id, shared_library_ids, created_at, missing_since, first_seen_scan_run_id
 		)
 		INSERT INTO episode_libraries (
 			episode_id, media_folder_id, first_seen_at, first_seen_scan_run_id
 		)
-		SELECT episode_id, media_folder_id, created_at, first_seen_scan_run_id
-		FROM updated
+		SELECT updated.episode_id, lib.id, updated.created_at, updated.first_seen_scan_run_id
+		FROM updated`+catalog.JoinFileLibrariesSQL("updated")+`
 		WHERE episode_id IS NOT NULL
 		  AND missing_since IS NULL
+		ORDER BY lib.id
 		ON CONFLICT (episode_id, media_folder_id) DO NOTHING
 	`, episodeID, seasonNum, episodeNum, fileID); err != nil {
 		return fmt.Errorf("updating episode link: %w", err)
@@ -4184,10 +4202,10 @@ func (r *FileRepository) UpdateEpisodeLink(ctx context.Context, fileID int, file
 		affectedEpisodeIDs = append(affectedEpisodeIDs, *oldEpisodeID)
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM episode_libraries el
-			WHERE el.media_folder_id = $1
+			WHERE el.media_folder_id = ANY($1::int[])
 			  AND el.episode_id IN `+catalog.SpanReachSQL("ARRAY[$2]::text[]")+`
 			  AND `+catalog.NoServingEpisodeFileSQL+`
-		`, folderID, *oldEpisodeID); err != nil {
+		`, folderIDs, *oldEpisodeID); err != nil {
 			return fmt.Errorf("deleting old episode library link: %w", err)
 		}
 	}
@@ -4248,18 +4266,19 @@ func (r *FileRepository) BulkLinkEpisodesBySeries(ctx context.Context, seriesCon
 			  AND mf.episode_number IS NOT NULL
 			  AND e.series_id = $1
 			  AND `+catalog.EpisodeNamedByFileSQL("e", "mf", "$1")+`
-			RETURNING mf.id, mf.episode_id, mf.media_folder_id, mf.created_at, mf.first_seen_scan_run_id
+			RETURNING mf.id, mf.episode_id, mf.media_folder_id, mf.shared_library_ids, mf.created_at, mf.first_seen_scan_run_id
 		),
 		inserted AS (
 			INSERT INTO episode_libraries (
 				episode_id, media_folder_id, first_seen_at, first_seen_scan_run_id
 			)
-			SELECT episode_id,
-			       media_folder_id,
-			       MIN(created_at),
-			       (array_agg(first_seen_scan_run_id ORDER BY created_at ASC, id ASC))[1]
-			FROM updated
-			GROUP BY episode_id, media_folder_id
+			SELECT updated.episode_id,
+			       lib.id,
+			       MIN(updated.created_at),
+			       (array_agg(updated.first_seen_scan_run_id ORDER BY updated.created_at ASC, updated.id ASC))[1]
+			FROM updated`+catalog.JoinFileLibrariesSQL("updated")+`
+			GROUP BY updated.episode_id, lib.id
+			ORDER BY updated.episode_id, lib.id
 			ON CONFLICT (episode_id, media_folder_id) DO NOTHING
 			RETURNING episode_id
 		)

@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/Silo-Server/silo-server/internal/catalog"
 	"github.com/Silo-Server/silo-server/internal/database/pglock"
+	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/pathscope"
 )
 
@@ -45,12 +47,13 @@ func retryPresentState(ctx context.Context, repair func() error) error {
 // target_episode selects the episodes in scope; candidate then re-joins
 // every active file of those episodes so first_seen_at and the scan-run
 // provenance aggregate over the whole episode, not just the scanned path.
-// It returns the parent series of the genuinely new links.
+// Libraries that share a file get its memberships too. It returns the parent
+// series of the genuinely new links.
 func restoreEpisodeMembershipsSQL(filePredicate string) string {
 	return `
 		WITH target_episode AS (
-			SELECT DISTINCT mf.episode_id, mf.media_folder_id
-			FROM media_files mf
+			SELECT DISTINCT mf.episode_id, mf.library_id
+			FROM ` + catalog.FilesByLibrarySQL + ` mf
 			JOIN episodes e ON e.content_id = mf.episode_id
 			WHERE mf.media_folder_id = $1` + filePredicate + `
 			  AND mf.missing_since IS NULL
@@ -58,27 +61,28 @@ func restoreEpisodeMembershipsSQL(filePredicate string) string {
 			  AND NOT EXISTS (
 				SELECT 1 FROM episode_libraries el
 				WHERE el.episode_id = mf.episode_id
-				  AND el.media_folder_id = mf.media_folder_id
+				  AND el.media_folder_id = mf.library_id
 			  )
 		),
 		candidate AS (
 			SELECT target.episode_id,
-			       target.media_folder_id,
+			       target.library_id,
 			       MIN(mf.created_at) AS first_seen_at,
 			       (array_agg(mf.first_seen_scan_run_id ORDER BY mf.created_at ASC, mf.id ASC))[1] AS first_seen_scan_run_id
 			FROM target_episode target
-			JOIN media_files mf
+			JOIN ` + catalog.FilesByLibrarySQL + ` mf
 			  ON mf.episode_id = target.episode_id
-			 AND mf.media_folder_id = target.media_folder_id
+			 AND mf.library_id = target.library_id
 			 AND mf.missing_since IS NULL
-			GROUP BY target.episode_id, target.media_folder_id
+			GROUP BY target.episode_id, target.library_id
 		),
 		inserted AS (
 			INSERT INTO episode_libraries (
 				episode_id, media_folder_id, first_seen_at, first_seen_scan_run_id
 			)
-			SELECT episode_id, media_folder_id, first_seen_at, first_seen_scan_run_id
+			SELECT episode_id, library_id, first_seen_at, first_seen_scan_run_id
 			FROM candidate
+			ORDER BY episode_id, library_id
 			ON CONFLICT (episode_id, media_folder_id) DO NOTHING
 			RETURNING episode_id
 		)
@@ -96,10 +100,14 @@ type scanPresence struct {
 	MissingSince *time.Time
 }
 
+// scanPresenceColumns selects the path as the listings sort it, so a sort holds
+// each path once instead of twice.
+const scanPresenceColumns = `id, file_path COLLATE "C" AS file_path, missing_since`
+
 // ListScanPresenceByFolderAndPathPrefix snapshots the same files as
 // GetScanStateByFolderAndPathPrefix, in the same order.
 func (r *FileRepository) ListScanPresenceByFolderAndPathPrefix(ctx context.Context, folderID int, pathPrefix string) (*scanInventory, error) {
-	query, args := folderPathPrefixQuery(`id, file_path, missing_since`, folderID, pathPrefix)
+	query, args := folderPathPrefixQuery(scanPresenceColumns, folderID, pathPrefix)
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying scan presence by folder and path prefix: %w", err)
@@ -123,13 +131,13 @@ func (s *Scanner) scanInventoryTime(ctx context.Context) (time.Time, error) {
 }
 
 // ListScanPresenceWrittenBefore returns the presence rows of a folder subtree
-// that no write has touched at or after before. A scan passes the database
-// time it began walking, so rows another scan wrote since stay that scan's.
+// that no write has touched at or after before, in no particular order. A scan
+// passes the database time it began walking, so rows another scan wrote since
+// stay that scan's.
 func (r *FileRepository) ListScanPresenceWrittenBefore(ctx context.Context, folderID int, pathPrefix string, before time.Time) ([]scanPresence, error) {
 	clauses, args := pathscope.RangeCoverageClauses("file_path", []string{pathPrefix}, 3)
 	query := `SELECT id, file_path, missing_since FROM media_files
-		WHERE media_folder_id = $1 AND updated_at < $2 AND (` + strings.Join(clauses, " OR ") + `)
-		ORDER BY file_path ASC`
+		WHERE media_folder_id = $1 AND updated_at < $2 AND (` + strings.Join(clauses, " OR ") + `)`
 	rows, err := r.pool.Query(ctx, query, append([]any{folderID, before}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("querying scan presence written before %s: %w", before, err)
@@ -240,10 +248,11 @@ func scanPresenceRows(rows pgx.Rows) (*scanInventory, error) {
 }
 
 // unseenScanPresence consumes the snapshot, preserving its count, and returns
-// cataloged files the walk missed in query order.
-// One root's walk is sorted bytewise. Try the next entry first, then search
-// the entire walk on a mismatch: the database collation can differ from Go's.
-func unseenScanPresence(existing *scanInventory, walkedPaths []string) []scanPresence {
+// cataloged files the walk missed in query order, and the walked paths with no
+// present cataloged file, sorted.
+// Both sides are sorted bytewise, so try the next entry first. Search the
+// entire walk on a mismatch, which a missing or a new file causes.
+func unseenScanPresence(existing *scanInventory, walkedPaths []string) (unseen []scanPresence, added []string) {
 	if !slices.IsSorted(walkedPaths) {
 		// Multiple walk roots are sorted individually. Preserve their
 		// original ordering for file processing.
@@ -251,19 +260,28 @@ func unseenScanPresence(existing *scanInventory, walkedPaths []string) []scanPre
 		slices.Sort(walkedPaths)
 	}
 	var path []byte
-	unseen := make([]scanPresence, 0, max(0, existing.count-len(walkedPaths)))
+	unseen = make([]scanPresence, 0, max(0, existing.count-len(walkedPaths)))
 	next := 0
+	seen := func(i int, missing bool) {
+		if i > next {
+			added = append(added, walkedPaths[next:i]...)
+		}
+		if missing {
+			added = append(added, walkedPaths[i])
+		}
+		next = i + 1
+	}
 	for i, block := range existing.blocks {
 		start := 0
 		for _, row := range block.rows {
 			path = append(path[:row.shared], block.suffixes[start:row.end]...)
 			start = row.end
 			if next < len(walkedPaths) && walkedPaths[next] == string(path) {
-				next++
+				seen(next, row.missingSince != nil)
 				continue
 			}
 			if i, ok := slices.BinarySearchFunc(walkedPaths, path, compareWalkPath); ok {
-				next = i + 1
+				seen(i, row.missingSince != nil)
 				continue
 			}
 			unseen = append(unseen, scanPresence{ID: row.id, FilePath: string(path), MissingSince: row.missingSince})
@@ -273,10 +291,10 @@ func unseenScanPresence(existing *scanInventory, walkedPaths []string) []scanPre
 		existing.blocks[i] = presenceBlock{}
 	}
 	existing.blocks = nil
-	return unseen
+	return unseen, append(added, walkedPaths[next:]...)
 }
 
-// Compare directly so a collation mismatch doesn't allocate a string per row.
+// Compare directly so a mismatch doesn't allocate a string per row.
 func compareWalkPath(name string, path []byte) int {
 	if name < string(path) {
 		return -1
@@ -314,6 +332,48 @@ func (s *Scanner) confirmUnchangedFilesAt(ctx context.Context, folderID int, pat
 		return true
 	}
 	return s.confirmSightings(ctx, folderID, paths, observedAt, observedAt == nil || s.fullScanInProgress(ctx, folderID))
+}
+
+// confirmLeftAlone records that a scoped scan saw files whose rows it left as
+// they are: a probe failed, or an extra needed no write. A full scan that missed
+// such a file earlier would otherwise mark it missing. Getting here can have
+// taken a while, so look at the files again: an older sighting would hide a
+// deletion.
+func (s *Scanner) confirmLeftAlone(ctx context.Context, folderID int, files []*scanStateFile) {
+	if scoped, _ := ctx.Value(scopedScanKey{}).(bool); !scoped || len(files) == 0 || ctx.Err() != nil {
+		return
+	}
+	// Take the time before checking for a full scan, so that one starting in
+	// between, which walks the files itself, has a later inventory time.
+	observedAt, err := s.scanInventoryTime(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "scanner: recording files a scan left alone failed", "component", "scanner", "folder_id", folderID, "files", len(files), "error", err)
+		return
+	}
+	if !s.fullScanInProgress(ctx, folderID) {
+		return
+	}
+	// The storage may be why a probe failed, so a stat that hangs must not hold
+	// up a canceled scan. StatContext could join a stat from before a deletion.
+	unchanged := make(chan []string, 1)
+	go func() {
+		var paths []string
+		for _, file := range files {
+			if ctx.Err() != nil {
+				break
+			}
+			info, err := fspath.Stat(file.FilePath)
+			if err == nil && info.Size() == file.FileSize && sameFileModifiedAt(file.FileModifiedAt, info.ModTime()) {
+				paths = append(paths, file.FilePath)
+			}
+		}
+		unchanged <- paths
+	}()
+	select {
+	case <-ctx.Done():
+	case paths := <-unchanged:
+		s.confirmSightings(ctx, folderID, paths, &observedAt, true)
+	}
 }
 
 // confirmSightings writes the scoped sighting when record is set and
