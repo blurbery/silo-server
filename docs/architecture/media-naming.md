@@ -56,12 +56,22 @@ to a show folder above it, or to a folder inside it with the owner's own title a
 version folder such as `Alien (1979)/1080p/`, or a wrapper such as `Show/Show/`). A category
 folder such as `Kids/` holds shows that resolve to their own folders under other titles, so
 `Kids/Shorts/` and `Documentaries/Interviews/` stay content and keep their own series; so does a
-franchise folder such as `Doctor Who/` holding `Doctor Who (2005)/`. A folder named like an
-extras folder that holds episodes in season folders (`Kids/Shorts/Season 01/Shorts S01E01.mkv`)
-is a show of its own wherever it sits. A full scan, a subtree scan of the extras folder, and a
-single-file event apply the same test; the last two read the filesystem. A show folder with no
-episodes yet owns nothing, so its `trailers/` stays a series of its own until the show has an
-episode in the library; a later scan then turns it into an extra.
+franchise folder such as `Doctor Who/` holding `Doctor Who (2005)/`.
+
+In a real show's extras folder, season folders only sort extras:
+`Show/Extras/Season 01/Season 01 - Making Of.mkv` and, even with an episode code,
+`Show/Extras/Season 01/Show S01E05 Deleted Scene.mkv` are extras of `Show`. When a category
+folder owns extras only because of a loose media file (`Kids/Other Show S01E01.mkv`), an
+extras-named folder with episodes in season folders (`Kids/Shorts/Season 01/Shorts S01E01.mkv`)
+stays its own show. The scanner checks whether files in the owner's subfolders outside its
+extras folders show it belongs to a show; files directly in the owner do not count. A flat show
+with all episodes directly in the show folder looks like a category folder, so season folders
+in its extras folder still become their own series.
+
+A full scan, a subtree scan of the extras folder, and a single-file event apply the same test;
+the last two read the filesystem. A show folder with no episodes yet owns nothing, so its
+`trailers/` stays a series of its own until the show has an episode in the library; a later scan
+then turns it into an extra.
 
 An episode code makes a file in an extras folder an episode only under the show's own `Extras/`
 folder (`Show/Extras/Show S00E01.mkv` is a special). Anywhere else (`other/`,
