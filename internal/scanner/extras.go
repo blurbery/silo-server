@@ -46,6 +46,10 @@ const extrasDirAncestorDepth = 2
 // cover "Show/Season 01/Disc 1/episode.mkv".
 const showEvidenceDepth = 3
 
+// singleShowDepth reaches one folder further, to the episodes of another show
+// kept in a subfolder (Trek/Spin-offs/Next/Season 01/episode.mkv).
+const singleShowDepth = showEvidenceDepth + 1
+
 // extrasClassifier classifies walked paths as local extras using the
 // library's structure. A convention-named directory ("Other", "Trailers",
 // "Extras", ...) only counts as an extras dir when it is owned by a title
@@ -130,11 +134,13 @@ func newWatchExtrasClassifier(folderType string, libraryRoots []string) *extrasC
 func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 	candidate := extraCandidate{Path: path}
 	var pathContext *naming.PathContext
+	var nearestKind models.ExtraKind
 
 	dir := filepath.Dir(path)
 	for depth := 0; depth < extrasDirAncestorDepth; depth++ {
 		label := normalizeScannerDirLabel(filepath.Base(dir))
 		if kind, ok := extrasDirKinds[label]; ok {
+			nearestKind = kind
 			if c.titleDirOwns(dir) {
 				candidate.Kind = kind
 				candidate.SupplementalDir = dir
@@ -156,9 +162,10 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 		root := cleanRoot(pathContext)
 		kind := extrasDirKinds[normalizeScannerDirLabel(filepath.Base(root))]
 		if kind != "" && pathContext.HasSeasonStructure && c.belongsToShow(firstNonSupplementalAncestor(root)) {
-			if candidate.Kind == "" {
-				candidate.Kind = kind
+			if nearestKind != "" {
+				kind = nearestKind
 			}
+			candidate.Kind = kind
 			candidate.SupplementalDir = root
 			return candidate, true
 		}
@@ -275,19 +282,21 @@ func (c *extrasClassifier) belongsToShow(dir string) bool {
 	}
 	belongs := false
 	visit := func(file string) (bool, string) {
-		owns, otherShow := c.showEvidence(file, dir)
-		belongs = otherShow == "" && (belongs || owns)
-		return otherShow != "", ""
+		owns, other := c.fileEvidence(file, dir, singleShowDepth)
+		belongs = other == "" && (belongs || owns)
+		return other != "", ""
 	}
 	if c.probeFS || !pathWithinAnyRoot(dir, c.walkRoots) {
+		earlier := c.probeErr
 		rules, ignored, err := scanRootIgnoreRules(dir, c.libraryRoots)
-		c.probeErr = err
-		if err != nil || ignored {
-			return false
+		if c.probeErr = err; err == nil && !ignored {
+			c.walkMedia(dir, singleShowDepth, rules, visit)
 		}
-		c.walkMedia(dir, showEvidenceDepth, rules, visit)
 		if belongs {
 			c.probeErr = nil
+		} else if c.probeErr == nil {
+			// An earlier probe of this file still needs its retry.
+			c.probeErr = earlier
 		}
 	} else {
 		for _, file := range c.walkedBelow(dir) {
@@ -356,8 +365,19 @@ func (c *extrasClassifier) walkedShowFolder(dir string) bool {
 // file directly in dir that resolves to dir, since a category folder can hold
 // loose episodes.
 func (c *extrasClassifier) showEvidence(file, dir string) (owns bool, skip string) {
+	owns, other := c.fileEvidence(file, dir, showEvidenceDepth)
+	if filepath.Dir(other) == dir && strings.HasPrefix(file, other+string(filepath.Separator)) {
+		return false, other
+	}
+	return owns, ""
+}
+
+// fileEvidence is showEvidence for a file up to depth path components below
+// dir. other names the title of its own, at any level inside dir, that the file
+// resolves to.
+func (c *extrasClassifier) fileEvidence(file, dir string, depth int) (owns bool, other string) {
 	rel, err := filepath.Rel(dir, file)
-	if err != nil || strings.Count(rel, string(filepath.Separator)) >= showEvidenceDepth {
+	if err != nil || strings.Count(rel, string(filepath.Separator)) >= depth {
 		return false, ""
 	}
 	for _, part := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
@@ -383,10 +403,7 @@ func (c *extrasClassifier) showEvidence(file, dir string) (owns bool, skip strin
 	if ctx.Year == dirYear && naming.InferTitlesCoherent(ctx.Title, dirTitle) {
 		return true, ""
 	}
-	if filepath.Dir(root) == dir && strings.HasPrefix(file, root+sep) {
-		return false, root
-	}
-	return false, ""
+	return false, root
 }
 
 // probeOwner reports from the filesystem whether owner holds media of its

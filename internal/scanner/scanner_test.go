@@ -36,6 +36,10 @@ func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 		"Trek/Trek/Season 01/Trek S01E01.mkv":           "",
 		"Trek/Trek Next/Season 01/Trek Next S01E01.mkv": "",
 		"Trek/Shorts/Season 01/Shorts S01E01.mkv":       "",
+
+		"Wars/Wars/Season 01/Wars S01E01.mkv":             "",
+		"Wars/Spin-offs/Rogue/Season 01/Rogue S01E01.mkv": "",
+		"Wars/Shorts/Season 01/Shorts S01E01.mkv":         "",
 	}
 	var paths []string
 	for name := range tests {
