@@ -1879,7 +1879,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 			playback.StartPeriodicOrphanCleanup(deps.AppContext, "api", deps.Config.Playback.TranscodeDir, playbackHandler.CleanupOrphanedTranscodes, playback.OrphanCleanupInterval)
 			cleanupDone := playbackHandler.TranscodeManager().StartShutdownCleanup(deps.AppContext)
 			if deps.RegisterShutdownWork != nil {
-				deps.RegisterShutdownWork(cleanupDone)
+				// Ending the remaining sessions queues their events, so wait for
+				// those to be published too.
+				playbackDone := make(chan struct{})
+				go func() {
+					defer close(playbackDone)
+					<-cleanupDone
+					playbackHandler.DrainLifecyclePublishes()
+				}()
+				deps.RegisterShutdownWork(playbackDone)
 			}
 		}
 		playbackHandler.ProbeEnsurer = deps.ProbeEnsurer

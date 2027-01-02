@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	evt "github.com/Silo-Server/silo-server/internal/events"
@@ -196,4 +198,26 @@ func TestHeartbeatingSessionWithoutProgressIsEnded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// At shutdown the HTTP server waits for running requests, and nothing waits
+// for the queue again, so a request must not end before its event is out.
+func TestLifecycleEventQueuedAfterTheDrainIsPublishedBeforeTheRequestEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var queue lifecyclePublishQueue
+		var published []string
+		publish := func(name string) func() {
+			return func() {
+				time.Sleep(time.Second) //nolint:forbidigo // synctest's clock: the event takes time, the test doesn't
+				published = append(published, name)
+			}
+		}
+		queue.add(publish("before"))
+		queue.drain()
+		queue.add(publish("after"))
+		if want := []string{"before", "after"}; !slices.Equal(published, want) {
+			t.Errorf("published = %v, want %v", published, want)
+		}
+		synctest.Wait()
+	})
 }

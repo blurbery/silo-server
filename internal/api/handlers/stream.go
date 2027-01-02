@@ -835,6 +835,7 @@ func (h *StreamHandler) abortPlaybackSession(ctx context.Context, session *playb
 	if err != nil {
 		return
 	}
+	evictLiveSessionFile(h.sessionMgr, session.ID)
 	// The play ends even if its client hangs up: a teardown without a recorded
 	// end would leave other servers an attempt whose transcode is gone.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pausedTimeoutTeardownTimeout)

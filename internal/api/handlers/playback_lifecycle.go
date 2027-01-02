@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -297,6 +298,90 @@ func (h *PlaybackHandler) lifecycleEventsReady() (playbackLifecycleStore, bool) 
 	return store, ok
 }
 
+// maxQueuedLifecyclePublishes bounds the events waiting while Redis or the
+// database is slow. Past it an event is dropped: the lifecycle row has
+// committed, and monitors read the session again on their next refresh.
+const maxQueuedLifecyclePublishes = 1024
+
+// lifecyclePublishQueue publishes lifecycle events in order, off the request
+// that caused them. Its goroutine lives only while events wait.
+type lifecyclePublishQueue struct {
+	mu       sync.Mutex
+	jobs     []func()
+	idle     chan struct{} // closed when the running goroutine has emptied jobs
+	draining bool
+}
+
+// add queues job and reports whether there was room. Once the queue is
+// draining it also waits for job: the HTTP server waits for its requests at
+// shutdown, but nothing waits for the queue a second time.
+func (q *lifecyclePublishQueue) add(job func()) bool {
+	idle, queued := q.push(job)
+	if idle != nil {
+		<-idle
+	}
+	return queued
+}
+
+func (q *lifecyclePublishQueue) push(job func()) (idle chan struct{}, queued bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.jobs) >= maxQueuedLifecyclePublishes {
+		return nil, false
+	}
+	q.jobs = append(q.jobs, job)
+	if q.idle == nil {
+		q.idle = make(chan struct{})
+		go q.run()
+	}
+	if q.draining {
+		return q.idle, true
+	}
+	return nil, true
+}
+
+func (q *lifecyclePublishQueue) run() {
+	for {
+		q.mu.Lock()
+		if len(q.jobs) == 0 {
+			close(q.idle)
+			q.idle = nil
+			q.mu.Unlock()
+			return
+		}
+		job := q.jobs[0]
+		q.jobs = q.jobs[1:]
+		q.mu.Unlock()
+		job()
+	}
+}
+
+// drain returns once every event queued so far has been published.
+func (q *lifecyclePublishQueue) drain() {
+	q.mu.Lock()
+	q.draining = true
+	idle := q.idle
+	q.mu.Unlock()
+	if idle != nil {
+		<-idle
+	}
+}
+
+func (h *PlaybackHandler) enqueueLifecyclePublish(ctx context.Context, publish func(context.Context)) {
+	base := context.WithoutCancel(ctx)
+	if !h.lifecyclePublishes.add(func() {
+		pubCtx, cancel := lifecycleContext(base)
+		defer cancel()
+		publish(pubCtx)
+	}) {
+		slog.WarnContext(ctx, "dropped a playback lifecycle event: too many are waiting to publish", "component", "api")
+	}
+}
+
+// DrainLifecyclePublishes waits for the events already queued, for shutdown.
+// A request still running afterwards publishes its events before it ends.
+func (h *PlaybackHandler) DrainLifecyclePublishes() { h.lifecyclePublishes.drain() }
+
 // SessionStarted records a session's start and announces it. A session
 // whose id already has a lifecycle row (a reconstruction, or one whose stop
 // arrived first) announces nothing.
@@ -305,16 +390,16 @@ func (h *PlaybackHandler) SessionStarted(ctx context.Context, session *playback.
 	if !ok || session == nil || lifecycleIDParam(session.ID) == nil {
 		return
 	}
-	ctx, cancel := lifecycleContext(ctx)
+	writeCtx, cancel := lifecycleContext(ctx)
 	defer cancel()
-	start := h.lifecycleStart(ctx, session, frontend)
-	t, started, err := store.StartLifecycle(ctx, start)
+	start := h.lifecycleStart(writeCtx, session, frontend)
+	t, started, err := store.StartLifecycle(writeCtx, start)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to record a session start", "component", "api", "session", session.ID, "error", err)
+		slog.WarnContext(writeCtx, "failed to record a session start", "component", "api", "session", session.ID, "error", err)
 		return
 	}
 	if started {
-		h.publishLifecycle(ctx, t, start.LiveRow)
+		h.enqueueLifecyclePublish(ctx, func(ctx context.Context) { h.publishLifecycle(ctx, t, start.LiveRow) })
 	}
 }
 
@@ -350,7 +435,7 @@ func (h *PlaybackHandler) SessionPauseReported(ctx context.Context, sessionID st
 		return
 	}
 	if changed {
-		h.publishLifecycle(ctx, t, nil)
+		h.enqueueLifecyclePublish(ctx, func(ctx context.Context) { h.publishLifecycle(ctx, t, nil) })
 	}
 }
 
@@ -365,15 +450,15 @@ func (h *PlaybackHandler) sessionPauseConfirmed(ctx context.Context, sessionID s
 	if !ok || lifecycleIDParam(sessionID) == nil {
 		return false
 	}
-	ctx, cancel := lifecycleContext(ctx)
+	writeCtx, cancel := lifecycleContext(ctx)
 	defer cancel()
-	t, changed, err := store.ConfirmLifecyclePause(ctx, sessionID, paused, receivedSequence)
+	t, changed, err := store.ConfirmLifecyclePause(writeCtx, sessionID, paused, receivedSequence)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to record a confirmed session pause", "component", "api", "session", sessionID, "error", err)
+		slog.WarnContext(writeCtx, "failed to record a confirmed session pause", "component", "api", "session", sessionID, "error", err)
 		return false
 	}
 	if _, ready := h.lifecycleEventsReady(); changed && ready {
-		h.publishLifecycle(ctx, t, nil)
+		h.enqueueLifecyclePublish(ctx, func(ctx context.Context) { h.publishLifecycle(ctx, t, nil) })
 	}
 	return changed
 }
@@ -388,9 +473,7 @@ func (h *PlaybackHandler) publishSequencedPause(ctx context.Context, sessionID s
 		return
 	}
 	t := LifecycleTransition{SessionID: sessionID, Seq: change.Seq, At: change.At, State: lifecycleState(change.Paused)}
-	ctx, cancel := lifecycleContext(ctx)
-	defer cancel()
-	h.publishLifecycle(ctx, t, nil)
+	h.enqueueLifecyclePublish(ctx, func(ctx context.Context) { h.publishLifecycle(ctx, t, nil) })
 }
 
 // noteProgressReceipt counts an applied report as playback progress, and
@@ -451,13 +534,16 @@ func (h *PlaybackHandler) recordEnd(ctx context.Context, session *playback.Sessi
 	if _, ready := h.lifecycleEventsReady(); !ready {
 		return true, nil
 	}
-	view := PlaybackLifecycleEventView{Transition: t}
-	if history, err := h.LifecycleViews.ReadAdminPlaybackHistoryEntry(ctx, session.ID); err != nil {
-		slog.WarnContext(ctx, "failed to read an ended session's history", "component", "api", "session", session.ID, "error", err)
-	} else {
-		view.History = history
-	}
-	h.publishLifecycleView(ctx, view)
+	sessionID := session.ID
+	h.enqueueLifecyclePublish(ctx, func(ctx context.Context) {
+		view := PlaybackLifecycleEventView{Transition: t}
+		if history, err := h.LifecycleViews.ReadAdminPlaybackHistoryEntry(ctx, sessionID); err != nil {
+			slog.WarnContext(ctx, "failed to read an ended session's history", "component", "api", "session", sessionID, "error", err)
+		} else {
+			view.History = history
+		}
+		h.publishLifecycleView(ctx, view)
+	})
 	return true, nil
 }
 

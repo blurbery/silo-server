@@ -2502,7 +2502,7 @@ func (h *PlaybackHandler) startPlaybackWithRetryV3(r *http.Request, body []byte)
 }
 
 func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byte) (playback.DecisionResponseV3, error) {
-	r = r.WithContext(withDownloadedSubtitlesCacheV3(withPlaybackRoutingPolicySnapshotV3(r.Context(), h.playbackRoutingPolicyV3())))
+	r = r.WithContext(withConnectionRowCacheV3(withAlternateFilesCacheV3(withDownloadedSubtitlesCacheV3(withPlaybackRoutingPolicySnapshotV3(r.Context(), h.playbackRoutingPolicyV3())))))
 	timings := newPlaybackStartTimingsV3()
 	var req playback.StartRequestV3
 	defer func() { timings.log(r.Context(), req.PlaybackAttemptID) }()
@@ -2610,10 +2610,20 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 		warnings = append(warnings, playback.AudioTrackUnavailableWarningV3())
 	}
 	effectiveFile := requestedFile
-	// Wave 2: overlap saved audio preference, filesystem preflight, and saved
-	// resume position reads while preserving exact error precedence.
+	// Wave 2: overlap saved audio preference, filesystem preflight, saved
+	// resume position, downloaded subtitle inventory, connection reading, and
+	// 4K alternate-version candidates while preserving exact error precedence.
 	needAudioPref := req.AudioTrackID == "" && req.AudioTrackIndex == nil
 	needSaved := readsSavedPointV3(req, requestedFile)
+	needSubtitles := h.SubtitleRepo != nil
+	needLowerAlternates := settingsErr == nil && h.FileVersionFetcher != nil &&
+		(!settings.Allow4KTranscode || settings.PreferLowerVersionTranscode) &&
+		settings.TranscodeEnabled && req.AllowsAlternateVersions() && playback.Is4KMediaFileV3(requestedFile)
+	retryState := keyRetryFromContext(r.Context())
+	apiConnKey := ""
+	if h.Connections != nil && (retryState == nil || !retryState.unkeyed) {
+		apiConnKey = h.connectionKeyV3(r.Context(), mediaHostAPI)
+	}
 	var (
 		prefAudioIndex int
 		prefSaved      bool
@@ -2645,6 +2655,27 @@ func (h *PlaybackHandler) startPlaybackApplicationV3(r *http.Request, body []byt
 			defer wave2.Done()
 			defer timeReadV3(&resumeTook)()
 			saved, savedErr = h.savedProgressV3(r.Context(), userID, profileID, requestedFile)
+		}()
+	}
+	if needSubtitles {
+		wave2.Add(1)
+		go func() {
+			defer wave2.Done()
+			_, _ = h.listDownloadedSubtitlesRawV3(r.Context(), requestedFile.ID)
+		}()
+	}
+	if apiConnKey != "" {
+		wave2.Add(1)
+		go func() {
+			defer wave2.Done()
+			h.prefetchConnectionRowV3(r, req, apiConnKey)
+		}()
+	}
+	if needLowerAlternates {
+		wave2.Add(1)
+		go func() {
+			defer wave2.Done()
+			_, _ = h.fetchAlternateCandidateFiles(r.Context(), requestedFile)
 		}()
 	}
 	wave2.Wait()
@@ -3113,6 +3144,7 @@ func (h *PlaybackHandler) startPlannedPlaybackV3(r *http.Request, userID int, pr
 		return playback.DecisionResponseV3{}, &persisted
 	}
 	h.recordSessionRecipeV3(r.Context(), result.Plan.PlanID, &transport)
+	primeLiveSessionFile(h.sessionMgr, session.ID, effectiveFile)
 	if intent.partyRevision != 0 {
 		if err := h.registerPartyPreparation(r.Context(), record); err != nil {
 			return playback.DecisionResponseV3{}, &transportErrorV3{reason: "session_expired", message: err.Error(), retryable: true, attemptPersisted: true}
