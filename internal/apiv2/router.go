@@ -63,9 +63,9 @@ const APIMajor = 2
 // ledger (docs/architecture/api-contract.md, "HTTP representation").
 const MaxJSONBodyBytes int64 = 1 << 20
 
-// BodyReadTimeout is the structured-body read deadline. It mirrors the
-// server's 30 s ReadTimeout baseline rather than Huma's 5 s default.
-// Ratified on #135, 2026-09-02.
+// BodyReadTimeout is the structured-body read deadline of an operation that
+// sets none of its own. It mirrors the server's 30 s ReadTimeout baseline
+// rather than Huma's 5 s default. Ratified on #135, 2026-09-02.
 const BodyReadTimeout = 30 * time.Second
 
 func init() {
@@ -654,6 +654,9 @@ type Dependencies struct {
 	// uploadPartReadTimeout overrides the backup upload part's read
 	// deadline, for the same reason.
 	uploadPartReadTimeout time.Duration
+	// profileImportIdleTimeout overrides how long a profile import may stop
+	// sending, for the same reason.
+	profileImportIdleTimeout time.Duration
 	// Now is the server's clock for an operation that reports it; time.Now
 	// when nil. Tests fix it.
 	Now func() time.Time
