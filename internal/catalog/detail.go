@@ -2155,7 +2155,7 @@ func (s *DetailService) episodeSubtitleDefaults(ctx context.Context, seriesCtx *
 	if seriesID != seriesCtx.series.ContentID {
 		return s.effectiveSubtitleDefaults(ctx, filter, seriesID, files)
 	}
-	libraryID := preferredPlayableLibraryID(files, filter.SelectedFileID)
+	libraryID := preferredPlayableLibraryID(files, filter)
 	if defaults, ok := seriesCtx.subtitleDefaults[libraryID]; ok {
 		return defaults
 	}
@@ -2326,7 +2326,7 @@ func (s *DetailService) GetItemDetailsByIDsWithOptions(ctx context.Context, cont
 		trickplay = s.prefetchTrickplay(ctx, filesByID)
 	}
 
-	sideTables, err := s.prefetchItemSideTables(ctx, visible, opts)
+	sideTables, err := s.prefetchItemSideTables(ctx, visible, filter, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -2434,12 +2434,12 @@ func (s *DetailService) visibleDetailItems(ctx context.Context, contentIDs []str
 
 // fetchItemVideos returns the item's remote videos in API shape, honoring a
 // batch prefetch when present. Lookup failures degrade to an empty section.
-func (s *DetailService) fetchItemVideos(ctx context.Context, contentID string, pf *itemDetailPrefetch) []ItemVideoInfo {
+func (s *DetailService) fetchItemVideos(ctx context.Context, contentID string, filter AccessFilter, pf *itemDetailPrefetch) []ItemVideoInfo {
 	var videos []models.ItemVideo
 	if pf != nil && pf.haveVideos {
 		videos = pf.videos
 	} else if s.videoRepo != nil {
-		fetched, err := s.videoRepo.GetByContentID(ctx, contentID)
+		fetched, err := s.videoRepo.GetByContentID(ctx, contentID, filter)
 		if err != nil {
 			slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelWarn), "failed to fetch item videos", "content_id", contentID, "error", err)
 			return nil
@@ -2686,7 +2686,7 @@ func (s *DetailService) buildMediaItemDetail(ctx context.Context, item *models.M
 
 	// Trailers, extras and per-source ratings apply to movies and series only.
 	if item.Type == "movie" || item.Type == "series" {
-		detail.Videos = s.fetchItemVideos(ctx, contentID, pf)
+		detail.Videos = s.fetchItemVideos(ctx, contentID, filter, pf)
 		detail.RatingSources = s.fetchItemRatingSources(ctx, contentID, pf)
 		detail.Extras = s.fetchItemExtras(ctx, contentID, filter, pf)
 	}
@@ -4231,7 +4231,7 @@ var subtitleSettingKeys = []string{
 // the series (or movie) the preference rows are stored under.
 func subtitleSettingsContext(filter AccessFilter, seriesID string, files []*models.MediaFile) settingsresolve.Context {
 	rc := settingsresolve.Context{ProfileID: filter.ProfileID, DeviceID: filter.DeviceID}
-	if libraryID := preferredPlayableLibraryID(files, filter.SelectedFileID); libraryID > 0 {
+	if libraryID := preferredPlayableLibraryID(files, filter); libraryID > 0 {
 		rc.LibraryIDs = []int{libraryID}
 	}
 	if seriesID != "" {
@@ -4376,6 +4376,7 @@ type audioPrefResolver struct {
 	svc       *DetailService
 	store     userstore.UserStore
 	valid     bool
+	filter    AccessFilter
 	profileID string
 	deviceID  string
 	contentID string
@@ -4395,6 +4396,7 @@ type audioPrefResolver struct {
 func (s *DetailService) newAudioPrefResolver(ctx context.Context, filter AccessFilter, audioPreferenceContentID string) *audioPrefResolver {
 	r := &audioPrefResolver{
 		svc:          s,
+		filter:       filter,
 		profileID:    filter.ProfileID,
 		deviceID:     filter.DeviceID,
 		contentID:    audioPreferenceContentID,
@@ -4535,7 +4537,7 @@ func (s *DetailService) effectiveAudioSelectionWith(
 	preferredLang := ""
 	if r != nil && r.valid {
 		seriesPref = r.audioPreference(ctx)
-		preferredLang = r.audioLanguage(ctx, file.MediaFolderID)
+		preferredLang = r.audioLanguage(ctx, ViewerFileLibrary(file, r.filter))
 	}
 	if seriesPref != nil {
 		// Only a stored language can validate a saved index. The item's
@@ -4570,11 +4572,11 @@ func intPtr(value int) *int {
 	return &value
 }
 
-func preferredPlayableLibraryID(files []*models.MediaFile, selectedFileID int) int {
-	if selectedFileID > 0 {
+func preferredPlayableLibraryID(files []*models.MediaFile, filter AccessFilter) int {
+	if filter.SelectedFileID > 0 {
 		for _, file := range files {
-			if file != nil && file.ID == selectedFileID {
-				return file.MediaFolderID
+			if file != nil && file.ID == filter.SelectedFileID {
+				return ViewerFileLibrary(file, filter)
 			}
 		}
 	}
@@ -4583,7 +4585,7 @@ func preferredPlayableLibraryID(files []*models.MediaFile, selectedFileID int) i
 	if best == nil {
 		return 0
 	}
-	return best.MediaFolderID
+	return ViewerFileLibrary(best, filter)
 }
 
 func bestPlayableFile(files []*models.MediaFile) *models.MediaFile {
@@ -4771,7 +4773,7 @@ func (s *DetailService) buildPlaybackInfoWithOptions(
 		}
 		versions = append(versions, FileVersion{
 			FileID:                   f.ID,
-			LibraryID:                f.MediaFolderID,
+			LibraryID:                ViewerFileLibrary(f, filter),
 			FileName:                 fspath.Display(filepath.Base(f.FilePath)),
 			FilePath:                 f.FilePath,
 			Resolution:               f.Resolution,

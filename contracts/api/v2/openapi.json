@@ -4099,7 +4099,7 @@
             "type": "integer"
           },
           "status": {
-            "description": "complete: manifest written, checksums recorded, table of contents readable; it does not claim a restore was tested. complete_with_warnings: some referenced files were missing when copied, or the restore set left items out (restore_set_omitted). in_progress: being written now. incomplete: no manifest and nothing running; deleted after 24 hours. unverified: this server cannot authenticate the manifest (another SECRET_KEY, none recorded, or changed since it was written); a restore needs confirmation, and one whose manifest names this key but does not verify shows no details and cannot be restored. unreadable: its manifest could not be read just now (the destination failed or the read was cut short); it is kept, and neither rotated nor swept, until it reads",
+            "description": "complete: manifest written, checksums recorded, table of contents readable; it does not claim a restore was tested. complete_with_warnings: some referenced files were missing when copied, or the restore set left items out (restore_set_omitted). in_progress: being written now. incomplete: no backup is writing the folder. The manifest or a listed file is missing, or a file has the wrong size. A later backup may sweep the folder only if a complete listing shows no manifest and every timestamp (folder name and object modification times) is known and over 24 hours old. unverified: this server cannot authenticate the manifest (another SECRET_KEY, none recorded, or changed since it was written); a restore needs confirmation, and one whose manifest names this key but does not verify shows no details and cannot be restored. unreadable: its manifest could not be read just now (the destination failed or the read was cut short); it is kept, and neither rotated nor swept, until it reads",
             "enum": [
               "complete",
               "complete_with_warnings",
@@ -34900,6 +34900,29 @@
         ],
         "type": "object"
       },
+      "AdminTVCollectionOrder": {
+        "additionalProperties": false,
+        "properties": {
+          "collection_ids": {
+            "description": "Every TV collection ID once, in display order",
+            "items": {
+              "description": "Opaque identifier",
+              "examples": [
+                "1"
+              ],
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          }
+        },
+        "required": [
+          "collection_ids"
+        ],
+        "type": "object"
+      },
       "AdminTVCollectionProfiles": {
         "additionalProperties": false,
         "properties": {
@@ -57839,6 +57862,13 @@
             ],
             "type": "boolean"
           },
+          "create_with_enabled": {
+            "description": "This build accepts enabled and auto_translate_metadata in createLibrary; an older build rejects them",
+            "examples": [
+              true
+            ],
+            "type": "boolean"
+          },
           "episode_ordering": {
             "description": "This build supports the library episode_order_provider setting and the series episode order and custom season operations (getAdminEpisodeOrder, getAdminCustomSeasons)",
             "examples": [
@@ -58113,6 +58143,13 @@
       "LibraryCreate": {
         "additionalProperties": false,
         "properties": {
+          "auto_translate_metadata": {
+            "description": "Translate descriptions when providers lack the language; omitted means false",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
           "box_set_min_movies": {
             "description": "The fewest of a collection's movies that form a box set; default 2",
             "examples": [
@@ -58151,6 +58188,13 @@
             ],
             "type": "boolean"
           },
+          "enabled": {
+            "description": "Omitted means true. A library created with false is hidden from browsing and not scanned until it is enabled.",
+            "examples": [
+              true
+            ],
+            "type": "boolean"
+          },
           "intro_detection_enabled": {
             "examples": [
               false
@@ -58173,7 +58217,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "Root directories the library scans",
+            "description": "Root directories the library scans; each must be an absolute path",
             "examples": [
               [
                 "/media/movies"
@@ -58986,6 +59030,7 @@
             "type": "boolean"
           },
           "enabled": {
+            "description": "Turning a library on queues a scan",
             "examples": [
               true
             ],
@@ -59021,7 +59066,7 @@
             "type": "string"
           },
           "paths": {
-            "description": "Replaces every root; a changed set queues a rescan",
+            "description": "Replaces every root. A changed set queues a scan, or is scanned once the library is enabled if it is off. A new path must be absolute; a relative path the library already has is accepted.",
             "examples": [
               [
                 "/media/movies"
@@ -64713,6 +64758,173 @@
         },
         "required": [
           "person_key_id"
+        ],
+        "type": "object"
+      },
+      "PersonMissingTitle": {
+        "additionalProperties": false,
+        "properties": {
+          "availability": {
+            "description": "missing or available in this server's catalog",
+            "examples": [
+              "missing"
+            ],
+            "type": "string"
+          },
+          "backdrop_path": {
+            "description": "TMDB image path",
+            "type": "string"
+          },
+          "in_watchlist": {
+            "description": "Whether the title is on the viewing profile's watchlist, as a watchlist title or through its catalog item",
+            "examples": [
+              false
+            ],
+            "type": "boolean"
+          },
+          "library_content_id": {
+            "description": "The catalog item when the media is available",
+            "examples": [
+              "movie:heat-1995"
+            ],
+            "type": "string"
+          },
+          "media_type": {
+            "description": "movie or series",
+            "examples": [
+              "movie"
+            ],
+            "type": "string"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "popularity": {
+            "format": "double",
+            "type": "number"
+          },
+          "poster_path": {
+            "description": "TMDB image path",
+            "examples": [
+              "/abc.jpg"
+            ],
+            "type": "string"
+          },
+          "release_date": {
+            "description": "Calendar date, YYYY-MM-DD",
+            "examples": [
+              "1995-12-15"
+            ],
+            "format": "date",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/RequestMediaState"
+          },
+          "roles": {
+            "description": "The person's roles on the title as display text in TMDB's wording: characters played, then crew jobs. Empty, never null",
+            "examples": [
+              [
+                "Lead Detective"
+              ]
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "examples": [
+              "Heat"
+            ],
+            "type": "string"
+          },
+          "tmdb_id": {
+            "description": "TMDB identifier (external, not a Silo ID)",
+            "examples": [
+              949
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "vote_average": {
+            "format": "double",
+            "type": "number"
+          },
+          "year": {
+            "examples": [
+              1995
+            ],
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "roles",
+          "media_type",
+          "tmdb_id",
+          "title",
+          "availability",
+          "request",
+          "in_watchlist"
+        ],
+        "type": "object"
+      },
+      "PersonMissingTitles": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Movies and series the library does not have, newest first and undated titles last. A page can be shorter than the limit, or rarely empty, while page.has_more is true. Empty, never null",
+            "items": {
+              "$ref": "#/components/schemas/PersonMissingTitle"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageInfo",
+            "description": "Cursor state"
+          },
+          "tmdb_linked": {
+            "description": "Whether the person has a TMDB ID. A person without one has no filmography to read, so items is empty",
+            "examples": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tmdb_linked",
+          "items",
+          "page"
+        ],
+        "type": "object"
+      },
+      "PersonMissingTitlesCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "description": "Whether the current principal may use the capability",
+            "type": "boolean"
+          },
+          "revision": {
+            "description": "Opaque revision of this document",
+            "type": "string"
+          },
+          "state": {
+            "description": "Support and configuration state, not health",
+            "enum": [
+              "available",
+              "disabled",
+              "not_configured",
+              "unsupported"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "state",
+          "allowed"
         ],
         "type": "object"
       },
@@ -71714,6 +71926,9 @@
           "audio_track_id": {
             "type": "string"
           },
+          "channel_id": {
+            "type": "string"
+          },
           "content_id": {
             "type": "string"
           },
@@ -71782,6 +71997,18 @@
         "properties": {
           "audio_track_id": {
             "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "channel_name": {
+            "type": "string"
+          },
+          "channel_number": {
+            "type": "string"
+          },
+          "channels": {
+            "type": "boolean"
           },
           "content_id": {
             "type": "string"
@@ -71897,6 +72124,7 @@
               "play",
               "pause",
               "seek",
+              "tune",
               "save_group",
               "delete_group"
             ],
@@ -71904,6 +72132,11 @@
           },
           "audio_track_id": {
             "maxLength": 256,
+            "type": "string"
+          },
+          "channel_id": {
+            "description": "The TV channel a launch plays, instead of content_id and file_id, or the one a tune changes to. Requires remote_channels_v1.",
+            "maxLength": 64,
             "type": "string"
           },
           "content_id": {
@@ -71971,6 +72204,14 @@
             "format": "double",
             "minimum": 0,
             "type": "number"
+          },
+          "reason": {
+            "description": "Why a start failed. The operation reports it. Only with failed. Requires remote_channels_v1.",
+            "enum": [
+              "stream_limit_reached",
+              "channel_unavailable"
+            ],
+            "type": "string"
           },
           "result": {
             "enum": [
@@ -72055,6 +72296,11 @@
         "properties": {
           "audio_track_id": {
             "maxLength": 256,
+            "type": "string"
+          },
+          "channel_id": {
+            "description": "The TV channel this device plays. session_id is then the viewing ID, and content_id, position, sampled_at_ms and the tracks are left out. Requires remote_channels_v1.",
+            "maxLength": 64,
             "type": "string"
           },
           "content_id": {
@@ -77229,7 +77475,7 @@
             "description": "Stable links to the contract and to capability documents"
           },
           "request_origin": {
-            "description": "The origin this request reached, scheme://host[:port]: scheme and host in lower case, the scheme's default port omitted, IPv6 hosts in brackets, no path or trailing slash. It is the transport scheme and Host header, replaced by X-Forwarded-Proto and X-Forwarded-Host only when the request came from a configured trusted proxy, derived the same way as the OAuth iss. A client compares it with its configured server origin before sending credentials, to detect a redirect or a proxy that delivered the request elsewhere. Always present on servers that serve it; absent on older servers.",
+            "description": "The origin this request reached, scheme://host[:port]: scheme and host in lower case, the scheme's default port omitted, IPv6 hosts in brackets, no path or trailing slash. It is the transport scheme and Host header. X-Forwarded-Proto replaces the scheme only when the request came from a configured trusted proxy or through a network access provider the server validated; X-Forwarded-Host replaces the host only when it came from a configured trusted proxy. It is derived the same way as the OAuth iss. A client compares it with its configured server origin before sending credentials, to detect a redirect or a proxy that delivered the request elsewhere. Always present on servers that serve it; absent on older servers.",
             "examples": [
               "https://silo.example.com"
             ],
@@ -77588,7 +77834,7 @@
             "type": "boolean"
           },
           "home_rows": {
-            "description": "Whether the acting profile has On Now rows on Home: one of the administrator's it is shown, or one of its own it is shown and has not hidden. False means listTVHomeRows answers none, and a client need not read it. A row it is not shown counts for nothing. False while TV is off or the profile may not use it",
+            "description": "Whether the acting profile has On Now rows on Home: one of the administrator's it is shown, or one of its own it is shown and has not hidden. False means listTVHomeRows answers none, and a client need not read it. A row it is not shown counts for nothing. False when TV is off or the profile cannot use it, and always false for a remote-playback handoff, which cannot call listTVHomeRows",
             "type": "boolean"
           },
           "live_buffer_default_seconds": {
@@ -147136,6 +147382,16 @@
             },
             "description": "Request Timeout"
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "413": {
             "content": {
               "application/problem+json": {
@@ -185130,6 +185386,437 @@
           }
         ],
         "summary": "Give a scheduled channel its schedule rule, replacing the one it has, and rebuild its timeline before the answer, within about 20 seconds. An enabled channel keeps programs that already started, unless replace_program_id ends the one on air. Every later slot follows the new rule. A disabled channel starts a fresh timeline with the new rule. The channel plays the titles of its sources, or of the whole catalog when it names none, that its filter keeps. A rule that names no source, no library and no complete filter rule, or names a library, series or library collection that does not exist, is refused, as is a filter rule on a field that is different for each viewer. shuffle: every file in one fixed order per seed, repeated. shuffle_shows: movies and series shuffled per seed, each series' episodes in order and spread evenly through one pass, so a series comes up one episode at a time; every file plays once a pass. oldest_first: oldest release or air date first. newest_first: newest first. added: newest file first. collection_order: the order of the one manual or synced library collection that is the rule's only source. A rule that matches no file is stored and reported in warnings, as is a rebuild left to a background run. A channel whose rule names a library collection synced from a list is rebuilt within about a minute of each sync; other changes to what a rule matches reach the channel with the hourly run. A channel deleted before its timeline was rebuilt answers 404. If-Match takes the channel's validator. Works while TV channels are turned off; previewAdminTVScheduleRule shows what a rule would schedule without storing it.",
+        "tags": [
+          "tv"
+        ],
+        "x-silo-class": "acting_admin",
+        "x-silo-demo-restricted": true,
+        "x-silo-guarded": true,
+        "x-silo-retry-safety": "natural_idempotent",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/admin/tv/collection-order": {
+      "get": {
+        "operationId": "getAdminTVCollectionOrder",
+        "parameters": [
+          {
+            "description": "Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTVCollectionOrder"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The representation named by If-None-Match is current; no body.",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read all TV collection IDs in display order. The ETag covers membership and order.",
+        "tags": [
+          "tv"
+        ],
+        "x-silo-class": "acting_admin",
+        "x-silo-conditional": true,
+        "x-silo-service-backed": true
+      },
+      "put": {
+        "operationId": "replaceAdminTVCollectionOrder",
+        "parameters": [
+          {
+            "description": "The resource's current ETag, or \"*\" to overwrite deliberately. A missing field is 428 precondition_required; a stale tag is 412 precondition_failed with the current ETag.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional second precondition, evaluated after If-Match succeeds: \"*\" or any tag matching the current representation is 412 precondition_failed with the current ETag.",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminTVCollectionOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTVCollectionOrder"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Timeout"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed",
+            "headers": {
+              "ETag": {
+                "description": "The strong, opaque validator of the representation; send it back in If-Match on a guarded mutation or If-None-Match on a conditional read.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Reorder all TV collections together. A missing, repeated or unknown ID is refused. Channel order inside each collection is preserved.",
         "tags": [
           "tv"
         ],
@@ -223668,7 +224355,7 @@
     },
     "/api/v2/auth/oauth/{install_id}/native/start": {
       "get": {
-        "description": "The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=\u003creason\u003e instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.",
+        "description": "The app opens this start on its saved server base in ASWebAuthenticationSession or a Custom Tab: it appends native_start_path from listAuthProviders to its saved server base URL (an oauth provider without native_start_path offers no native sign-in), adds code_challenge, code_challenge_method=S256 and app_state, and never opens another origin. The server records the start origin, the origin the start arrived on (scheme://host[:port], scheme and host in lower case, default port omitted, IPv6 in brackets, no path or trailing slash), derived from the host a trusted proxy names in X-Forwarded-Host or else the Host header, and the scheme of the connection or the one a trusted proxy or a network access provider the server validated names. A start that arrives on another origin than the public URL is accepted only on the origin of a connected network access provider or on a local address: an IP literal in the loopback, private, link-local or 100.64.0.0/10 range, or a single-label, .local, .lan, .localdomain, .home.arpa or .internal host name; any other origin is a plain-text 400. An accepted start is kept on the server and the browser is sent (302) to this start on the public origin with only flow, the kept start's random single-use ID, valid two minutes; the flow sets its binding cookie there and goes to the provider. The flow ends on org.siloserver.silo:/auth/callback with code, state (the app_state), server (getServerIdentity's server_id) and iss, the start origin; a failure carries error=\u003creason\u003e instead of code. Every app redirect of a sign-in or linking flow carries iss, success or failure. The app accepts the redirect only when iss equals the origin of its saved server base, and redeems the code only at that saved base; a server that redirects its start to another server gets that server's own origin as iss, which the app refuses. The Host header is chosen by whoever sends the start, so iss does not stop a hostile server on a local address that sends the app's start here itself; that is why other origins are refused. A start with a valid code_challenge and app_state whose provider cannot start the flow goes straight to the app redirect with error=provider_unavailable (login_failed for a server error); an unknown, used, expired or foreign link_ticket goes there with error=session_expired. An unknown, used, expired or foreign flow is a plain-text 400, as is a flow presented on another origin than the public URL, which leaves the kept start for the public origin. Redeem the code within 60 seconds with completeOAuthLogin and the code_verifier; a linking flow's code carries link=1 and is redeemed with completeAccountIdentityLink instead. The three starts share the per-address oauth_start rate-limit budget; one over it answers 429 with a Problem document and Retry-After instead of a redirect.",
         "operationId": "startNativeOAuthLogin",
         "parameters": [
           {
@@ -227678,6 +228365,216 @@
         ],
         "x-silo-class": "public",
         "x-silo-conditional": true,
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/capabilities/person-missing-titles": {
+      "get": {
+        "operationId": "getPersonMissingTitlesCapability",
+        "parameters": [
+          {
+            "description": "Optional first precondition, evaluated before If-None-Match: a tag that does not match the current representation is 412 precondition_failed.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMissingTitlesCapability"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The representation named by If-None-Match is current; no body.",
+            "headers": {
+              "ETag": {
+                "description": "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed",
+            "headers": {
+              "ETag": {
+                "description": "The weak, opaque validator of the representation; send it back in If-None-Match to revalidate. If-Match compares strongly and never matches a weak tag, so only If-Match: * passes.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Discover listPersonMissingTitles. state is disabled while requests are turned off, and allowed is false when they are off for this viewer. Hide the list unless state is available and allowed is true.",
+        "tags": [
+          "catalog"
+        ],
+        "x-silo-capability-for": [
+          "listPersonMissingTitles"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-conditional": true,
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "a capability read: what the server offers this caller"
+          }
+        },
         "x-silo-service-backed": true
       }
     },
@@ -232129,12 +233026,12 @@
             }
           },
           {
-            "description": "The library the movie is being viewed in; only its box set is returned. Absent uses the first of the movie's libraries with box sets on",
+            "description": "The library the movie is being viewed in; only its box set is returned. Absent, or a library that does not hold the movie or that the viewer cannot open, uses the first of the movie's libraries with box sets on",
             "explode": false,
             "in": "query",
             "name": "library_id",
             "schema": {
-              "description": "The library the movie is being viewed in; only its box set is returned. Absent uses the first of the movie's libraries with box sets on",
+              "description": "The library the movie is being viewed in; only its box set is returned. Absent, or a library that does not hold the movie or that the viewer cannot open, uses the first of the movie's libraries with box sets on",
               "examples": [
                 "1"
               ],
@@ -232404,12 +233301,12 @@
             }
           },
           {
-            "description": "The library the title is being viewed in. It picks the box set whose synced copy is left out, as getCatalogItemBoxSet does. Absent uses the first of the title's libraries with box sets on",
+            "description": "The library the title is being viewed in. It picks the box set whose synced copy is left out, as getCatalogItemBoxSet does. Absent, or a library that does not hold the title or that the viewer cannot open, uses the first of the title's libraries with box sets on",
             "explode": false,
             "in": "query",
             "name": "library_id",
             "schema": {
-              "description": "The library the title is being viewed in. It picks the box set whose synced copy is left out, as getCatalogItemBoxSet does. Absent uses the first of the title's libraries with box sets on",
+              "description": "The library the title is being viewed in. It picks the box set whose synced copy is left out, as getCatalogItemBoxSet does. Absent, or a library that does not hold the title or that the viewer cannot open, uses the first of the title's libraries with box sets on",
               "examples": [
                 "1"
               ],
@@ -235892,6 +236789,229 @@
           "granted_app": {
             "verdict": "allowed",
             "reason": "reading the catalog; reading a person can queue that person's metadata refresh when one is due"
+          }
+        },
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/catalog/people/{id}/missing-titles": {
+      "get": {
+        "operationId": "listPersonMissingTitles",
+        "parameters": [
+          {
+            "description": "The household profile acting for this request; it must belong to the authenticated account.",
+            "in": "header",
+            "name": "X-Profile-Id",
+            "required": true,
+            "schema": {
+              "examples": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked",
+            "in": "header",
+            "name": "X-Profile-Token",
+            "schema": {
+              "examples": [
+                "pvt_5f3a9c1e7b2d4e8fa0c6"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Person identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Person identifier",
+              "examples": [
+                "7"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Restrict the list to movies or series",
+            "explode": false,
+            "in": "query",
+            "name": "media_type",
+            "schema": {
+              "default": "all",
+              "description": "Restrict the list to movies or series",
+              "enum": [
+                "movie",
+                "series",
+                "all"
+              ],
+              "examples": [
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Most titles to return. A page never holds more than 20, whatever the limit",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "description": "Most titles to return. A page never holds more than 20, whatever the limit",
+              "examples": [
+                20
+              ],
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque cursor from page.next_cursor",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque cursor from page.next_cursor",
+              "examples": [
+                "eyJpIjo1MH0"
+              ],
+              "maxLength": 1024,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMissingTitles"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Acceptable"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "The movies and series a person is credited on at TMDB that no enabled library on the server has, each with its request state. Refused with 409 capability_disabled while requests are turned off, and with 403 when they are off for this viewer.",
+        "tags": [
+          "catalog"
+        ],
+        "x-silo-class": "profile_scoped",
+        "x-silo-origin-decisions": {
+          "granted_app": {
+            "verdict": "allowed",
+            "reason": "finding, requesting and tracking titles under the profile's request rules"
           }
         },
         "x-silo-service-backed": true
@@ -267460,7 +268580,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Create a library, seed its sections and provider chain, and queue its first scan.",
+        "summary": "Create a library, seed its sections and provider chain, and queue its first scan. A library created with enabled false is not scanned until it is enabled.",
         "tags": [
           "libraries"
         ],
@@ -270801,7 +271921,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Update a library; omitted members are unchanged. A changed path set queues a rescan and a changed language a quick metadata refresh.",
+        "summary": "Update a library; omitted members are unchanged. Enabling a library or changing its path set queues a scan; while the library is off, a changed path set waits until it is enabled. A changed language queues a quick metadata refresh.",
         "tags": [
           "libraries"
         ],
@@ -291251,6 +292371,13 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Silo-Last-Segment": {
+                "description": "Zero-based sequence number of the last segment with media for that audio track, included on empty segment responses when FFmpeg reached the end cleanly and wrote media, and omitted for an empty run that established only an upper bound by seeking past the end.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
               }
             }
           },
@@ -292083,6 +293210,13 @@
               "Last-Modified": {
                 "schema": {
                   "type": "string"
+                }
+              },
+              "X-Silo-Last-Segment": {
+                "description": "Zero-based sequence number of the last segment with media for that audio track, included on empty segment responses when FFmpeg reached the end cleanly and wrote media, and omitted for an empty run that established only an upper bound by seeking past the end.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               }
             }

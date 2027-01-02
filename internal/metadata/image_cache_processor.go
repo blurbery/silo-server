@@ -20,9 +20,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/imageutil"
 	"github.com/Silo-Server/silo-server/internal/procgroup"
+	"github.com/Silo-Server/silo-server/internal/procmem"
 
 	"github.com/Silo-Server/silo-server/internal/blobstore"
 	"github.com/Silo-Server/silo-server/internal/models"
@@ -390,6 +392,34 @@ func (p *ImageCacheProcessor) runPage(ctx context.Context, workerID string, clai
 // use it to decide whether to advertise an artwork step at all.
 func (p *ImageCacheProcessor) ArtworkCachingEnabled() bool {
 	return p != nil && p.jobs != nil && p.cacher != nil && p.enabled.Load()
+}
+
+// WireArtworkCaching connects the services that queue artwork to the queue and
+// makes them follow metadata.cache_images. current returns the live config,
+// which must already hold a change when onChange reports it.
+func WireArtworkCaching(
+	onChange func(func(old, updated *config.Config)),
+	current func() *config.Config,
+	service *MetadataService,
+	people *PersonRefreshService,
+	jobs ImageCacheJobEnqueuer,
+	processor *ImageCacheProcessor,
+) {
+	service.SetImageCacheJobEnqueuer(jobs)
+	people.SetPhotoCaching(jobs, processor)
+	// The lock spans the read, so the first apply can't put an older value
+	// back over a change reported while it runs.
+	var mu sync.Mutex
+	apply := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		enabled := current().Metadata.CacheImages
+		service.SetAutoCacheImages(enabled)
+		processor.SetEnabled(enabled)
+	}
+	onChange(func(_, _ *config.Config) { apply() })
+	// After registering, so a change saved during startup isn't missed.
+	apply()
 }
 
 // CacheTargetArtwork processes only the artwork queued for a manually
@@ -1147,7 +1177,12 @@ func (p *ImageCacheProcessor) runUntilIdle(ctx context.Context, workerID string,
 		return total, ctx.Err()
 	case <-p.runGate:
 	}
-	defer func() { p.runGate <- struct{}{} }()
+	defer func() {
+		p.runGate <- struct{}{}
+		if total.Succeeded >= 8 {
+			procmem.NoteBurst()
+		}
+	}()
 	if p.jobs == nil || p.cacher == nil {
 		return total, nil
 	}
@@ -1159,7 +1194,7 @@ func (p *ImageCacheProcessor) runUntilIdle(ctx context.Context, workerID string,
 	if discover && p.storageHeld(ctx) {
 		return total, blobstore.ErrLocationPending
 	}
-	// The backlog counts every queued job; with caching off this run touches
+	// The backlog counts due and running jobs; with caching off this run touches
 	// none of them, so it reports no denominator.
 	if p.enabled.Load() {
 		total.Backlog = p.sampleBacklog(ctx)

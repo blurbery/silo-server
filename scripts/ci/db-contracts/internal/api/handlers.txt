@@ -1,14 +1,30 @@
+# A movie opened from another library loses its box set, or the answer shows what
+# a library the viewer can't open holds.
+./internal/api/handlers TestBoxSetReadsIgnoreLibraryWithoutTheMovieDB
+
 # A paused session its app left behind ends once the device plays something else, and a session still in use stays.
 ./internal/api/handlers TestLeftBehindSweepEndsPausedSessionsDB
 
 # A library's Watch Companion opt-in is off for a new library, create and update save it, an update that leaves it out keeps it, and the library list shows what was saved.
 ./internal/api/handlers TestLibraryDialogueProcessingPersistsDB
 
+# A library created disabled must not be scanned until it is enabled, and enabling it must scan it.
+./internal/api/handlers TestCreateLibraryDisabledDB
+
+# A library turned off and on again must be scanned, even while the scan that turning it off stopped is still ending.
+./internal/api/handlers TestLibraryTurnedOnWhileOldScanStopsDB
+
+# A relative library folder is refused, but a library that already has one can still be edited.
+./internal/api/handlers TestLibraryRelativePathsDB
+
 # A removed title must not come back in progress because History kept it.
 ./internal/api/handlers TestProgressListOmitsRemovedTitlesDB
 
 # Hidden and removed titles must not take up places in Recently Added.
 ./internal/api/handlers TestRecentlyAddedItemsKeepsTheViewersLibrariesDB
+
+# The transcode directory can be saved on top of a library's folders.
+./internal/api/handlers TestTranscodeDirSaveRefusesLibraryFoldersDB
 
 # A scheduled slot follows the catalog's policy for its file (library, rating,
 # unrated content, advisory age, title allowance, quality ceiling, missing
@@ -70,6 +86,7 @@
 ./internal/api/handlers TestTVAdminCollectionAndGrantWritesAreAuditedDB
 ./internal/api/handlers TestTVAdminCollectionChannelsDB
 ./internal/api/handlers TestTVAdminCollectionDeleteCascadesDB
+./internal/api/handlers TestTVAdminCollectionOrderDB
 ./internal/api/handlers TestTVAdminGrantShowsAChildExactlyThatCollectionDB
 ./internal/api/handlers TestTVAdminLineupLimitsDB
 ./internal/api/handlers TestTVAdminReplaceOnAirDB

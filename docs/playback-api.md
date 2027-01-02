@@ -43,10 +43,10 @@ replan requests keep their existing shape. See [delivery capabilities](architect
 
 With `connection_speed_v1` the
 response adds `bandwidth_probe_url`, the media-path probe below, on the origin
-the request arrived on, with `X-Forwarded-Proto` and `X-Forwarded-Host`
-counted only from a trusted proxy. A reverse proxy that rewrites `Host` to a
-bare IP address and names no single client host in `X-Forwarded-Host` as a
-trusted proxy leaves only the address it dialed; then the URL is on
+the request arrived on, with `X-Forwarded-Host` counted only from a trusted
+proxy, and `X-Forwarded-Proto` from one or from a validated network access
+provider. A reverse proxy that rewrites `Host` to a bare IP address and names
+no single client host in `X-Forwarded-Host` as a trusted proxy leaves only the address it dialed; then the URL is on
 `server.public_url` when one is configured. When the origin
 is the server's local-network origin (a local route), clients send the probe with the saved server's credentials and trust,
 as they do for any request to that server. The response also adds the speed
@@ -90,8 +90,8 @@ Each device uses its own ordinary login, bearer credential and profile
 headers. API keys, impersonation, temporary playback sessions, sessions
 opened by another app, and demo visitors cannot participate. A controller
 does not consume a stream. Only native online movie and episode attempts
-with a server resume timeline can move. Keep Watch Party, offline playback,
-and multipart timelines out of this directory.
+with a server resume timeline, and [TV channels](#tv-channels), can move. Keep
+Watch Party, offline playback, and multipart timelines out of this directory.
 
 ### Presence and delivery
 
@@ -274,6 +274,123 @@ A screen stays in its group when a quality change plays another version of
 the same title. Compare `file_id` before correcting drift, because versions
 can have different timelines. A screen whose player restarts on the same
 title within 20 seconds returns as a follower.
+
+### TV channels
+
+`remote_channels_v1` adds scheduled and live channels to the directory. The
+server lists it with `remote_devices_v1` when TV is on and the profile can see
+at least one channel. Send none of the fields or values below to a server
+without it. Where this section differs from the ones above, these rules apply.
+
+A device that can play channels from commands lists `channels` in `features`
+with every sync. In the snapshot, it has `channels: true`. A device that does
+not list `channels` is never a target for a channel, and sees a screen on a
+channel as idle, without `group_id` or `leader`. Its requests to that screen
+end the way a busy TV ends them.
+
+**Viewing ID.** A viewing ID is a lowercase UUID for one channel on one screen,
+kept across the programs of a scheduled channel and new after every channel
+change. The app makes it when the viewer tunes on the device. When a command
+starts the channel, the command's `playback_attempt_id` is the viewing ID. It
+is the `session_id` in syncs, requests, commands and replies. It is not the ID
+of the library or live session behind the picture.
+
+**Sync.** While a channel plays, send `session_id`, `channel_id` and `paused`,
+and list `channels` in `features`. Leave out `content_id`, `position`,
+`sampled_at_ms` and the tracks. With `channel_id`, a non-empty or non-zero
+value in any of them gets a 422, and so does omitting `channels`. Report a
+viewing once its picture shows, until the server has answered the stop of its
+session. Report none after that, or when the app goes to the background. In the
+snapshot, such a device has `session_id`, `channel_id`, `channel_name`,
+`paused` and, if the channel has one, `channel_number`, with `position` 0 and
+no `content_id` or `file_id`.
+
+**Requests.** `launch` takes `channel_id` instead of `content_id` and
+`file_id`, without a position or tracks. `move`, `add`, `remove`, `only`,
+`stop_all`, `play` and `pause` work as they do for a title. `seek` gets a 422.
+A sync or a request gets a 404 if the profile cannot see the `channel_id` it
+carries. Other requests do not check channel visibility again; a receiving
+screen tunes the channel itself and is refused there. A request gets a 409 if
+a target does not list `channels`. `tune`, with `source_id`, `session_id` and
+`channel_id`, changes the channel on every screen of a group.
+
+**Commands.** Each carries `channel_id`. Answer them as for a title, except:
+
+- Answer `start` and `restore` with `started` once the picture shows, using the
+  viewing ID as `session_id`. A channel always opens playing. A `pause` follows
+  if its group is paused.
+- `yield` and `stop` can name a viewing that is still opening. Cancel it and
+  release its session. Report `ended` once the server has answered the stop, or
+  once the opening is canceled and its session released.
+- On `play`, a screen in a group goes live. A screen alone resumes.
+- `failed` can carry `reason` set to `stream_limit_reached` or
+  `channel_unavailable`, which the operation then reports.
+- Every `stop` expires after 15 seconds, even for a viewing still opening.
+
+**Lost replies.** Replies drive every step. Once a command has expired, the
+server uses the screen's latest sync. After a `yield` or `stop`, no viewing
+counts as `ended`, but only if the sync's `revision` is from a snapshot that
+carried the command, so send the last `revision` with every sync. After a
+`start` or `restore`, the viewing ID and `channel_id` from the command count
+as `started`. A screen that reports no viewing after its `start` gets a `stop`
+for that viewing ID. Once that screen lets go, the source of a `move` is
+restored. If that screen left the list or says nothing more, the source stays
+off, because the channel may be playing out of reach.
+
+Syncs can overtake each other. The one with the highest `revision` counts.
+After the server accepts a reply for a channel, a sync with an earlier
+`revision` that names another viewing, or none, is ignored.
+
+**Changing channel.** A `tune` takes three steps, because a playlist can be
+limited to one connection, which the rooms hold until they stop:
+
+1. Every screen but the source gets a `stop`. One that does not confirm it in
+   time leaves the group and is named in `skipped`.
+2. The source gets a `tune` with its current `session_id`, the new `channel_id`
+   and, as `playback_attempt_id`, the next viewing ID. It has 90 seconds to
+   change channel as if its viewer had. Report `started` with the next viewing
+   ID once the picture shows. Report `failed` with the old `session_id` if the
+   screen went back to the old channel, or without `session_id` if it plays
+   nothing.
+3. The others get a `start` for the channel the source now plays, without an
+   `offer`. One that cannot start, is gone or plays something else by then is
+   named in `skipped`. Those that start return under a new `group_id`.
+
+If the source went back to its old channel, so do the others, and the operation
+fails with the source's `reason`. If it plays nothing, the operation fails and
+every screen stays off. If the source's reply is lost, its latest sync decides.
+An older viewing counts only if the sync's `revision` shows that the source had
+the command. Otherwise, or if it reports no viewing, the source gets a `stop`.
+
+A newer `tune` or `stop_all` takes over at any step; name the source and the
+`session_id` it has in the snapshot. The older operation fails with
+`cancelled`. Until the source has answered, a `remove` that names the source
+stops it too and leaves the rooms off. An `only` that names the source lets it
+change channel alone. Other requests get a 409 until then. Once the source has
+answered, `play` and `pause` work, and the rest get a 409 until the other
+screens have started. The group is missing from the snapshot until the first of
+them is back. Watch the operation.
+
+A source does not have to answer before it can get the next `tune` or a
+`stop`. The unanswered `tune` disappears and needs no reply; a late reply gets
+a 404. The new command names the same `session_id` as the one it replaces,
+because the server does not know how far the source got. Accept the command if
+its `session_id` is the viewing on the screen or the `session_id` the screen's
+latest `tune` command carried. Cancel what is opening. For a `tune`, report
+`failed` with the `session_id` of whatever the screen plays, even if that
+viewing came from a replaced `tune`.
+
+**Streams.** The server checks for a free stream before a `launch` or an `add`,
+as an early warning. A `move` skips the check because its source stops first.
+The start on the receiving screen enforces the limit. Nothing holds the stream
+in between, so another viewer on a full account can take it.
+
+**Groups.** Two screens play the same thing when they have the same
+`channel_id`. Each plays at its own live point, without a shared position,
+drift correction or episode change. Ignore `leader` for a channel. While
+`group_id` is set, offer no rewind or skip; a playing screen goes live on its
+own when it falls behind live. A viewer who changes channel on the screen
+itself leaves the group.
 
 ## Bandwidth probe
 
@@ -1009,6 +1126,13 @@ an end whose server died before finishing it, and whose claim has lapsed,
 finishes it as that end, with its provider events; an expiry of a copy on
 another server does the same. The admin log records the reason of the stop
 that won the row.
+A client stop that wins within 30 seconds of an administrator's stop being sent
+to the player, while that stop is still pending, records `terminated`. The
+30-second window is an attribution rule: a viewer who stops on their own during
+that window is also recorded as `terminated`. A stop the player refused, or one
+that could not be sent (including to a player with no control socket), is not
+pending. This changes only the recorded reason: a later progress report or
+replan for that session still answers as after the client's own stop.
 
 A session an administrator ends without the player confirming it (a stop,
 pause or resume the player did not answer before its deadline, or a
@@ -1123,14 +1247,22 @@ length. A proxy compresses the subtitles and WebVTT segments it serves the
 same way.
 
 An encoded transcode's playlist can list video segments past the end of the
-media. Once an FFmpeg run of the session has exited 0 without a demux error, or a
-run started past the end and wrote nothing, a request for such a segment answers
-`200` with the segment's media type and a segment that holds no media: an
-MPEG-TS PAT and PMT, or an fMP4 fragment whose tracks have no samples. It does
-not restart FFmpeg. How far a player steps over such segments depends on the
-player; the conditions and the duration correction that follows are in the
+media. Once an FFmpeg run of the session has exited 0 without a demux error,
+or a run started past the end and wrote nothing, a request for such a segment
+answers `200` with the segment's media type and a segment that holds no media
+(an MPEG-TS PAT and PMT, or an fMP4 fragment whose tracks have no samples). It
+does not restart FFmpeg.
+
+When FFmpeg reached the end cleanly and wrote media, the empty segment
+response also includes `X-Silo-Last-Segment` with the zero-based sequence
+number of the last segment with media for that audio track. The server omits
+the header for an empty run that established only an upper bound by seeking
+past the end. The `200` response bytes are unchanged, and native clients may
+ignore the header. The web player uses `X-Silo-Last-Segment` to identify the
+last real media segment so playback finishes when buffered media plays out.
+The conditions, player behavior, and duration correction are in the
 [protocol](architecture/playback-protocol-v3.md). Transcode nodes and the
-Jellyfin-compatible transcode answer it the same way.
+Jellyfin-compatible transcode answer the same way.
 
 These reuse the shared byte-delivery handlers behind the native API listener, as the raw
 playback registry allows. When a plan carries a signed stream reference `st` through the

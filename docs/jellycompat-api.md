@@ -405,10 +405,12 @@ date, ratings), the page reaching them and the last page do the same.
 
 A browse of movies and series without `Limit`, such as a library's
 `/Items?ParentId={libraryId}&Recursive=true` or an unplayed list, returns every
-match, as in Jellyfin. That supports Seerr's one-request library sync. The
-24-row default without `Limit` applies to searches, requests with a filter Silo
-ignores (such as `HasThemeSong`), collection listings, lists that can return
-episodes, and most resume, played, and favorites lists without another catalog
+match, as in Jellyfin. That supports Seerr's one-request library sync. A played
+list (`/Items?IsPlayed=true`) without `Limit` returns every watched movie and
+episode the viewer can see, for apps that import a watch history in one request.
+The 24-row default without `Limit` applies to searches, requests with a filter
+Silo ignores (such as `HasThemeSong`), collection listings, catalog browses that
+can return episodes, and most resume and favorites lists without another catalog
 filter. In a movie and series browse, `MediaTypes` without `Video` returns
 nothing.
 
@@ -578,7 +580,7 @@ serves.
 | `GET /Videos/{id}/AdditionalParts` | An empty `QueryResult`. Silo lists each file as a version, not as an additional part. |
 | `GET /Movies/Recommendations` | The profile's cached recommendation rows, filtered for the session and kept to movies, in Jellyfin's category shape. Only rows a Jellyfin heading describes truthfully are sent: up to two Because You Watched rows anchored on a movie as `SimilarToRecentlyPlayed` with the watched title as `BaselineItemName`, then taste-cluster rows as `SimilarToLikedItem` with the cluster's genre label (jellyfin-web shows "Because you watched {0}" and "Because you like {0}"). A library `ParentId` (jellyfin-web sends the movie library it shows suggestions for) keeps the titles and watched titles to that library; a library the session cannot browse, or any other parent, gets `[]`. A row whose watched title is a series or one the session cannot see, the main For You row, an unlabeled cluster, Similar Users and the server-wide rows are left out; a profile without such rows gets `[]`. A title appears in the first category that holds it, each category has its own `CategoryId`, and `categoryLimit` (default 5) and `itemLimit` (default 8) apply. |
 | `GET /Items/{id}/Similar`, `/Movies/{id}/Similar`, `/Shows/{id}/Similar` | With recommendations enabled, the item's nearest titles by embedding and co-watch, in that order, keeping those the session may see; otherwise, or when none is left, the top-rated titles of the same type in the item's first genre. An item the session cannot see answers an empty list. |
-| `GET /Persons`, `/Persons/{name}` | People with a credit on a movie, series, or episode visible to the current profile, under the native person-detail rule: an episode credit counts when the profile can see the parent series. `/Persons` accepts Jellyfin 12's `StartIndex`, `NameStartsWith`, `NameLessThan`, and `NameStartsWithOrGreater` (lowercased name comparisons) and a library, movie, series, or episode `ParentId`; a series parent includes its episodes' guest stars, a library parent includes the guest stars of its series, and other parents match nobody. Pages without `SearchTerm` hold up to 100 people; searches stay capped at 20. A `SearchTerm` treats punctuation literally and matches anywhere in the name, except that a one- or two-character term matches only the start of the name or of a word after a space; a Chinese, Japanese, Korean, Thai, Lao, Khmer or Burmese term of that length still matches anywhere, since those names run together without spaces. Search pages walk the matches in person ID order, not alphabetically, and each page is sorted by name. Identical requests return the same page, so paging through an unchanged catalog reaches every match once. A search is never counted, unlike Jellyfin's full count: when the client asks for a total (`EnableTotalRecordCount`, on by default), `TotalRecordCount` is `StartIndex` plus the page length, plus one when more matches follow so clients request the next page. A page that returns people and holds the last match, full or short, gives the exact total; a page past the last result returns no people and `StartIndex` as the total. A search under a movie, series or episode `ParentId` matches anywhere in the name, keeps name order and counts exactly. Person photo tags are signed and appear only in responses that passed this visibility check. `GET /Items/{personId}/Images/Primary` accepts a matching signed `tag` without authentication, as Jellyfin Web sends image requests without credentials; otherwise the session must see a credit for the person. Either check runs before cached artwork is used. |
+| `GET /Persons`, `/Persons/{name}` | People with a credit on a movie, series, or episode visible to the current profile, under the native person-detail rule: an episode credit counts when the profile can see the parent series. `/Persons` accepts Jellyfin 12's `StartIndex`, `NameStartsWith`, `NameLessThan`, and `NameStartsWithOrGreater` (lowercased name comparisons) and a library, movie, series, or episode `ParentId`; a series parent includes its episodes' guest stars, a library parent includes the guest stars of its series, and other parents match nobody. Pages without `SearchTerm` hold up to 100 people; searches stay capped at 20. A `SearchTerm` treats punctuation literally and matches anywhere in the name, except that a one- or two-character term matches only the start of the name or of a word after a space; a Chinese, Japanese, Korean, Thai, Lao, Khmer or Burmese term of that length still matches anywhere, since those names run together without spaces. Search pages walk the matches in person ID order, not alphabetically, and each page is sorted by name. Identical requests return the same page, so paging through an unchanged catalog reaches every match once. A search is never counted, unlike Jellyfin's full count: when the client asks for a total (`EnableTotalRecordCount`, on by default), `TotalRecordCount` is `StartIndex` plus the page length, plus one when more matches follow so clients request the next page. A page that returns people and holds the last match, full or short, gives the exact total; a page past the last result returns no people and `StartIndex` as the total. A search under a movie, series or episode `ParentId` matches anywhere in the name, keeps name order and counts exactly. When a `SearchTerm` search outside an item finds nobody at all and none of `NameStartsWith`, `NameLessThan`, or `NameStartsWithOrGreater` is set, the native people search answers instead, ignoring accents and forgiving typos, best match first. Paging and `TotalRecordCount` work as for other searches, and results end after 1,000 people. Person photo tags are signed and appear only in responses that passed this visibility check. `GET /Items/{personId}/Images/Primary` accepts a matching signed `tag` without authentication, as Jellyfin Web sends image requests without credentials; otherwise the session must see a credit for the person. Either check runs before cached artwork is used. |
 
 `GET /Items/{id}` and its older alias `GET /Users/{userId}/Items/{id}` accept
 `/Genres` and `/Studios` IDs, returning `Id`, `Type` (`Genre` or `Studio`),
@@ -958,7 +960,7 @@ returning a `PlaySessionId` it could not store, since other API servers could
 not resolve it.
 
 The HLS master playlist (`/Videos/{id}/master.m3u8` and its `audio-v2`,
-`hevc-v1`, `remux-v1`, `remux-ts-v1` and `remux-dv-v1` forms) answers HEAD as
+`hevc-v1`, `remux-v1`, `remux-ts-v1`, `remux-dv-v1` and `remux-hvc1-v1` forms) answers HEAD as
 well as GET, as Jellyfin does for its master playlists; DLNA controllers check
 a `TranscodingUrl` with HEAD before handing it to a TV. A HEAD answers `200`
 with the playlist content type and no body, `404` when the media file is gone,
@@ -986,9 +988,16 @@ Jellyfin 12's `dvh1`/`dav1` variant, listed before the fallback variant, unless
 the copied audio has no entry. AV1 profile 10.1 and 10.4 get the `dav1`
 variant on the same terms, with their base layer's `VIDEO-RANGE`. Jellyfin
 adds `SUPPLEMENTAL-CODECS` to the `av01` variant for them instead, which Silo
-cannot do because HDR AV1 has no `CODECS` entry. As in Jellyfin, AV1 profile
-10.2, whose base layer is SDR, gets no Dolby Vision variant or
-`SUPPLEMENTAL-CODECS`. MPEG-TS remuxes keep the single variant. Audio and subtitle streams
+cannot do because HDR AV1 has no `CODECS` entry. For a session that gets the
+`dav1` variant, the copied fMP4 init segment keeps the Dolby Vision
+configuration record (`dvvC`) inside the `av01` sample entry for profile 10.1
+and 10.4, so players that ignore the record can still decode the stream as
+ordinary AV1. Profile 10.0 uses the `dav1` sample entry because FFmpeg writes a
+`dvvC` record with compatibility ID 0 only there; Jellyfin uses `dav1` for all
+of them. A file whose stored compatibility ID is unknown uses `av01`, so if it
+is really profile 10.0, its init segment has no `dvvC` record until the file is
+probed again. As in Jellyfin, AV1 profile 10.2, whose base layer is SDR, gets
+no Dolby Vision variant or `SUPPLEMENTAL-CODECS`. MPEG-TS remuxes keep the single variant. Audio and subtitle streams
 carry `LocalizedLanguage`, and audio streams carry `LocalizedOriginal`, in
 English. `LocalizedLanguage` and `DisplayTitle` name a tag with a region or
 script by its CLDR name, such as "Brazilian Portuguese" for `pt-BR` or
@@ -1029,6 +1038,15 @@ layer can use HLS fMP4 remux when a positive video-range condition names both
 Vision bitstream. Explicit exclusions and all other codec, audio, sample-entry,
 resolution, and level constraints remain enforced. HDR10-only clients do not
 gain this Dolby Vision-preserving route. Original-file direct play is unchanged.
+
+HEVC without Dolby Vision is copied into HLS fMP4 without setting a tag, so
+FFmpeg writes `hev1` unless the source already carries `hvc1`. When a client's
+conditions allow no default copy but accept `VideoCodecTag` `hvc1`, as Apple
+client profiles require, `PlaybackInfo` offers the same copy tagged `hvc1`, and
+every restart of that play keeps the tag. Other clients stay on the default
+stream; with stock FFmpeg, `hvc1` also keeps parameter sets only in the init
+segment, while the FFmpeg Silo ships writes them in-band. An MPEG-TS copy never
+meets a required `VideoCodecTag`.
 
 When a client's `VideoRangeType` conditions reject a Dolby Vision stream with
 an HDR10 base layer (HEVC profile 7, or profile 8 with compatibility ID 1) but
@@ -1088,7 +1106,7 @@ session's HLS route. MPEG-TS segments (encoded H.264, `remux-ts-v1`, and
 copied MPEG-2 video) carry the muxer's shift of twice `-max_delay` (10 s): with
 `CopyTimestamps=true` the map is `MPEGTS:900000`, as in Jellyfin, and otherwise
 the start position plus that shift. fMP4 segments (`remux-v1`, `remux-dv-v1`,
-`hevc-v1`, and other copied-video routes) keep the source clock, so the map is
+`remux-hvc1-v1`, `hevc-v1`, and other copied-video routes) keep the source clock, so the map is
 `MPEGTS:0` or the start position. Direct play and progressive remux have no
 HLS segments and get the same map as fMP4. JSON track events apply the same clipping and timestamp
 rebasing; an empty timing window returns `TrackEvents: []`. Raw ASS requests requiring conversion or time-window rewriting
@@ -1165,6 +1183,23 @@ session up, two indexed reads, on whichever node answers. A revoked or expired
 login session ends the compat session with `401`; a lookup that fails is a
 retryable `503` and keeps it. `sa_` API keys have no login session and are checked
 as keys instead.
+
+A compat session also has its own expiry, `jellyfin_compat.session_ttl` after sign-in. A
+request with less than half left renews it in full, and refreshing the bridged tokens
+renews the login session too. An app in regular use stays signed in unless a sign-in
+provider can no longer re-check the account (for example, it issued no refresh token).
+That login session ends `auth.refresh_token_expiry` after the provider last vouched for
+the account; see "provider re-check" in the [auth API](auth-api.md#login-sessions). With
+the defaults, an idle app is signed out by the login session (`auth.refresh_token_expiry`,
+`720h`) long before the compat session's `87600h`.
+
+When a server starts, it shortens stored compat sessions that would outlast its limit, so
+they end that long after the start. A shorter limit therefore reaches apps already signed
+in, without signing them out at the restart. An app in use keeps renewing. An idle one is
+signed out no later than one new period after the restart, even if it was idle for longer
+before; its login session can end first. A session that a server with a longer limit
+writes later is shortened on its next request. Signing the account out ends its sessions
+at once.
 
 With the Postgres user store, deleting a profile deletes the compatibility sessions
 signed in as it in the same transaction, so their next request gets `401` on every

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -61,6 +62,29 @@ func TestToneMapFFmpegGraphsCoverSupportedExecutors(t *testing.T) {
 				t.Fatalf("hardware graph requested a software pixel format conversion: %s", joined)
 			}
 		})
+	}
+}
+
+// TestSoftwareThreadsFollowCPULimit stands in for a container CPU limit, which
+// lowers GOMAXPROCS and leaves NumCPU at the host's count.
+func TestSoftwareThreadsFollowCPULimit(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	sdr := nvencSDRBaseOpts()
+	sdr.HWAccel = transcodeHWNone
+	hevc := sdr
+	hevc.TargetCodecVideo = transcodeCodecHEVC
+	hdr := sdr
+	hdr.ToneMapPolicy, hdr.ToneMapMode = tonemap.PolicySoftwareOnly, tonemap.ModeSoftware
+	hdr.ToneMapFilter, hdr.ToneMapSourceKind = tonemap.SoftwareFilterSilo, tonemap.SourcePQ
+	for _, tc := range []struct {
+		opts TranscodeOpts
+		want []string
+	}{
+		{sdr, []string{"-threads 1 -protocol_whitelist", "-threads 1 -c:v libx264"}},
+		{hevc, []string{"-threads 1 -protocol_whitelist", ":pools=1:"}},
+		{hdr, []string{"-threads 1 -protocol_whitelist", "-threads 1 -filter_threads 1 -c:v libx264"}},
+	} {
+		assertTokens(t, strings.Join(buildFFmpegArgs(tc.opts), " "), tc.want, nil)
 	}
 }
 
@@ -563,6 +587,24 @@ var buildFFmpegArgsEmitsRecipeTokensCases = []ffmpegArgsTokenCase{
 			VideoSampleEntry: VideoSampleEntryDVH1, SegmentDuration: 2,
 		},
 		want: []string{"-c:v copy -bsf:v hevc_mp4toannexb -tag:v dvh1 -strict unofficial"},
+	},
+	{
+		// Without -strict unofficial FFmpeg drops the AV1 dvvC record.
+		name: "copy video sample entry Dolby Vision AV1",
+		opts: TranscodeOpts{
+			InputPath: "/media/movie.mkv", SourceVideoCodec: "av1", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
+			VideoSampleEntry: VideoSampleEntryAV01, SegmentDuration: 2,
+		},
+		want: []string{"-c:v copy -tag:v av01 -strict unofficial"},
+	},
+	{
+		// FFmpeg writes a 10.0 stream's dvvC record only into a dav1 entry.
+		name: "copy video sample entry Dolby Vision AV1 without a compatible base layer",
+		opts: TranscodeOpts{
+			InputPath: "/media/movie.mkv", SourceVideoCodec: "av1", TargetCodecVideo: "copy", TargetCodecAudio: "copy",
+			VideoSampleEntry: VideoSampleEntryDAV1, SegmentDuration: 2,
+		},
+		want: []string{"-c:v copy -tag:v dav1 -strict unofficial"},
 	},
 	{
 		// MPEG-TS has no sample entry, but -strict unofficial is what makes the
