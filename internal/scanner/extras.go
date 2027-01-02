@@ -77,8 +77,6 @@ type extrasClassifier struct {
 	sortedPaths []string
 	// showFolders caches walkedShowFolder answers by directory.
 	showFolders map[string]bool
-	// extrasDirs caches belowExtrasDir answers by directory.
-	extrasDirs map[string]bool
 	// singleShows caches belongsToShow answers by directory.
 	singleShows map[string]bool
 	// probeFS switches ownership checks to bounded os.ReadDir probes for
@@ -100,7 +98,6 @@ func newExtrasClassifier(folderType string, libraryRoots, walkRoots, walkedPaths
 		dirFiles:     make(map[string]bool, len(walkedPaths)),
 		walkedPaths:  walkedPaths,
 		showFolders:  make(map[string]bool),
-		extrasDirs:   make(map[string]bool),
 		singleShows:  make(map[string]bool),
 	}
 	for _, p := range walkedPaths {
@@ -117,7 +114,6 @@ func newWatchExtrasClassifier(folderType string, libraryRoots []string) *extrasC
 		libraryRoots: libraryRoots,
 		rootSet:      walkRootSet(libraryRoots),
 		showFolders:  make(map[string]bool),
-		extrasDirs:   make(map[string]bool),
 		probeFS:      true,
 	}
 }
@@ -125,7 +121,7 @@ func newWatchExtrasClassifier(folderType string, libraryRoots []string) *extrasC
 // classify reports whether the walked path is a local extra.
 //
 // Directory names win over filename suffixes. Outside movie libraries, a file
-// carrying a parseable SxxExx episode token under a show's own Extras/ folder,
+// carrying a parseable SxxExx episode token directly in a show's own Extras/,
 // or classified only by its filename suffix, is not an extra: series
 // "Extras/SxxExx" files keep their documented episode mapping. In any other
 // extras folder ("other/", "Trailers/", a season's "Extras/", "Extras/Behind
@@ -136,12 +132,15 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 	var pathContext *naming.PathContext
 	var nearestKind models.ExtraKind
 
+	// Any extras folder inside the library matters to a series; only a near one
+	// makes the file an extra by itself.
 	dir := filepath.Dir(path)
-	for depth := 0; depth < extrasDirAncestorDepth; depth++ {
+	series := !librarykind.IsMovie(c.folderType)
+	for depth := 0; depth < extrasDirAncestorDepth || (series && !c.rootSet[dir]); depth++ {
 		label := normalizeScannerDirLabel(filepath.Base(dir))
 		if kind, ok := extrasDirKinds[label]; ok {
 			nearestKind = kind
-			if c.titleDirOwns(dir) {
+			if depth < extrasDirAncestorDepth && c.titleDirOwns(dir) {
 				candidate.Kind = kind
 				candidate.SupplementalDir = dir
 			}
@@ -157,15 +156,12 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 	// Season folders inside a show's extras folder sort its extras. Naming
 	// reads them as seasons of a show called Extras, so the series root gives
 	// them away (Show/Extras/Season 01/Season 01 - Making Of.mkv).
-	if !librarykind.IsMovie(c.folderType) && (candidate.SupplementalDir != "" || c.belowExtrasDir(filepath.Dir(path))) {
+	if series && nearestKind != "" {
 		pathContext = c.pathContext(path)
 		root := cleanRoot(pathContext)
-		kind := extrasDirKinds[normalizeScannerDirLabel(filepath.Base(root))]
-		if kind != "" && pathContext.HasSeasonStructure && c.belongsToShow(firstNonSupplementalAncestor(root)) {
-			if nearestKind != "" {
-				kind = nearestKind
-			}
-			candidate.Kind = kind
+		inExtras := extrasDirKinds[normalizeScannerDirLabel(filepath.Base(root))] != ""
+		if inExtras && pathContext.HasSeasonStructure && c.belongsToShow(firstNonSupplementalAncestor(root)) {
+			candidate.Kind = nearestKind
 			candidate.SupplementalDir = root
 			return candidate, true
 		}
@@ -177,7 +173,7 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 			return extraCandidate{}, false
 		}
 		candidate.Kind = models.NormalizeExtraKind(kind)
-	} else if !librarykind.IsMovie(c.folderType) {
+	} else if series {
 		// Elsewhere, a folder named like an extras folder that holds episodes
 		// in season folders is a show of its own, even in a category folder
 		// that a loose file makes an owner (Kids/Shorts/Season 01/Shorts
@@ -193,7 +189,7 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 	// 1x05) or its season folder: the 03 in "Season 03 Recap-trailer.mp4"
 	// beside the season folders is a bare number, not an episode, and so is
 	// the 01 in "Show S2 - 01-trailer.mp4".
-	if !librarykind.IsMovie(c.folderType) && keepsEpisodeToken(candidate, pathContext) {
+	if series && keepsEpisodeToken(candidate, pathContext) {
 		if pathContext == nil {
 			pathContext = c.pathContext(path)
 		}
@@ -255,21 +251,6 @@ func (c *extrasClassifier) titleDirOwns(supplementalDir string) bool {
 	return !librarykind.IsMovie(c.folderType) && c.walkedShowFolder(owner)
 }
 
-// belowExtrasDir reports whether dir or a folder above it, inside its library,
-// is named like an extras folder.
-func (c *extrasClassifier) belowExtrasDir(dir string) bool {
-	parent := filepath.Dir(dir)
-	if c.rootSet[dir] || parent == dir {
-		return false
-	}
-	below, ok := c.extrasDirs[dir]
-	if !ok {
-		below = extrasDirKinds[normalizeScannerDirLabel(filepath.Base(dir))] != "" || c.belowExtrasDir(parent)
-		c.extrasDirs[dir] = below
-	}
-	return below
-}
-
 // belongsToShow reports whether dir belongs to one show and holds no other. The
 // extras of a folder with several shows would have no single owner, and a scan
 // leaves those out of the library.
@@ -283,6 +264,9 @@ func (c *extrasClassifier) belongsToShow(dir string) bool {
 	belongs := false
 	visit := func(file string) (bool, string) {
 		owns, other := c.fileEvidence(file, dir, singleShowDepth)
+		if other == "" {
+			other = c.seriesInsideExtras(file, dir)
+		}
 		if _, extra := naming.ParseExtraSuffix(file); extra {
 			other = "" // a loose trailer, not another title
 		}
@@ -312,6 +296,29 @@ func (c *extrasClassifier) belongsToShow(dir string) bool {
 		c.singleShows[dir] = belongs
 	}
 	return belongs
+}
+
+// seriesInsideExtras returns the series root of a file that lies too deep in
+// dir's extras folders for classify to make it an extra
+// (Show/Extras/Webisodes/Season 01/Webisodes S01E01.mkv), or "".
+func (c *extrasClassifier) seriesInsideExtras(file, dir string) string {
+	inExtras := false
+	for folder, depth := filepath.Dir(file), 0; len(folder) > len(dir); folder, depth = filepath.Dir(folder), depth+1 {
+		if extrasDirKinds[normalizeScannerDirLabel(filepath.Base(folder))] != "" {
+			if depth < extrasDirAncestorDepth {
+				return ""
+			}
+			inExtras = true
+		}
+	}
+	if !inExtras {
+		return ""
+	}
+	root := cleanRoot(c.pathContext(file))
+	if !strings.HasPrefix(root, dir+string(filepath.Separator)) || extrasDirKinds[normalizeScannerDirLabel(filepath.Base(root))] != "" {
+		return ""
+	}
+	return root
 }
 
 // walkedBelow returns the walked paths below dir, sorted.
