@@ -98,28 +98,31 @@ same file returning, within the grace restores the title as it was:
   reader state attached to the old file does not move.
 - **Added date.** Deleting a membership holds its `first_seen_at` (and an
   episode's `first_seen_scan_run_id`) on the title's missing file rows in that
-  library (`media_files.held_*`). For a multi-episode file, these columns
-  hold the first episode's date and scan ID. Each later episode has its own entry in
-  `spanned_episode_holds`, tied to the missing file. Splitting the release
-  or replacing it in stages preserves each episode's date and scan.
-  Inserting the membership again, or moving one onto the title
-  (metadata matching rebinds a replacement file's
-  provisional item this way), takes the earlier of the held and new values;
-  the held ones are cleared once the row is written. Triggers on both
-  membership tables do this, so every write path is covered. They check
-  again after the write, so an import that lands while the removal is still
-  committing keeps the date too.
+  library (`media_files.held_*`). For a multi-episode file, these columns hold
+  the first episode's date and scan ID. Each later episode has its own entry
+  in `spanned_episode_holds`, tied to the missing file. Splitting the release
+  or replacing it in stages preserves each episode's date and scan ID.
+  Inserting the membership again, or moving one onto the title (metadata
+  matching rebinds a replacement file's provisional item this way), takes the
+  earlier of the held and new values; the held ones are cleared once the row
+  is written. Triggers on both membership tables do this, so every write path
+  is covered. They check again after the write, so an import that lands while
+  the removal is still committing keeps the date too.
 
-A held value lives as long as its missing rows stay in the trash. It is
-dropped when the row is relinked to another title or library, and when the
-item is deleted: a later item with the same content ID is a new arrival. Only
-removals that leave a missing file behind are held, so relinking a present
-file to another title does not carry the old date over.
+A held value lives as long as its missing rows stay in the trash. When a
+missing file leaves a stand-in row, the stand-in also takes the later
+episodes' dates. A held value is dropped when the row is relinked to another
+title or library, and when the item is deleted: a later item with the same
+content ID is a new arrival. A later episode's held date is also dropped when
+the file's episode range changes. Only removals that leave a missing file
+behind are held, so relinking a present file to another title does not carry
+the old date over.
 
 The migration for spanned episodes retries short lock waits so a scan can
-finish during an upgrade. Its rollback refuses to drop the table while
-it holds dates. The previous schema can store only the first episode's
-date. Retry once the episodes return or the missing rows are purged.
+finish during an upgrade, with a 2-second wait every tenth attempt so an
+autovacuum does not stall it. Its rollback refuses to drop the table while it
+holds dates. The previous schema can store only the first episode's date.
+Retry once the episodes return or the missing rows are purged.
 
 The trash sweep (`FileRepository.DeleteMissingByFolder`) keeps the rows of an
 item that exists without any membership, whatever their age, except for movies

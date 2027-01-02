@@ -267,11 +267,18 @@ func (r *FileRepository) ReclaimStandIn(ctx context.Context, standInID int, move
 			return false, false, fmt.Errorf("restoring held first-seen dates: %w", err)
 		}
 	}
+	// Leave out an episode that was deleted or came back meanwhile.
 	if heldSpanned != nil {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO spanned_episode_holds (episode_id, media_file_id, first_seen_at, first_seen_scan_run_id)
-			SELECT episode_id, $1, first_seen_at, first_seen_scan_run_id
-			FROM jsonb_populate_recordset(NULL::spanned_episode_holds, $2)
+			SELECT h.episode_id, mf.id, h.first_seen_at, h.first_seen_scan_run_id
+			FROM jsonb_populate_recordset(NULL::spanned_episode_holds, $2) h
+			JOIN episodes e ON e.content_id = h.episode_id
+			JOIN media_files mf ON mf.id = $1
+			WHERE NOT EXISTS (
+				SELECT 1 FROM episode_libraries el
+				WHERE el.episode_id = h.episode_id AND el.media_folder_id = mf.media_folder_id)
+			FOR KEY SHARE OF e
 			ON CONFLICT (episode_id, media_file_id) DO NOTHING`, moved.ID, heldSpanned); err != nil {
 			return false, false, fmt.Errorf("restoring spanned episodes' held dates: %w", err)
 		}
@@ -380,8 +387,10 @@ func moveRowToTitle(ctx context.Context, tx pgx.Tx, moved *scanStateFile, mf mod
 	parked_dates AS (
 		INSERT INTO spanned_episode_holds (episode_id, media_file_id, first_seen_at, first_seen_scan_run_id)
 		SELECT h.episode_id, l.id, h.first_seen_at, h.first_seen_scan_run_id
-		FROM spanned_episode_holds h, left_behind l
+		FROM left_behind l, spanned_episode_holds h
+		JOIN episodes e ON e.content_id = h.episode_id
 		WHERE h.media_file_id = $1
+		FOR KEY SHARE OF e
 	),
 	-- A download was authorized for the title it names, so it stays with that
 	-- title: downloads of another title than the row's new one move to the

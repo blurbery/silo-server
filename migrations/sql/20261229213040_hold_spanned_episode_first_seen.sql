@@ -3,16 +3,31 @@
 -- tables in a different order. Release the whole set on a short wait so
 -- the scan can finish, then retry within the normal migration deadline.
 -- PostgreSQL cancels an autovacuum only for a session that has waited
--- deadlock_timeout (1 second by default), so every tenth wait outlasts that.
+-- deadlock_timeout (1 second by default), so every tenth attempt first waits
+-- longer for each table on its own. Holding no other lock then, it cannot
+-- deadlock with a writer.
 -- +goose StatementBegin
 DO $$
 DECLARE
     previous_timeout text := current_setting('lock_timeout');
     attempt integer := 0;
+    target text;
 BEGIN
     LOOP
         attempt := attempt + 1;
-        PERFORM set_config('lock_timeout', CASE WHEN attempt % 10 = 0 THEN '2s' ELSE '100ms' END, true);
+        IF attempt % 10 = 0 THEN
+            PERFORM set_config('lock_timeout', '2s', true);
+            FOREACH target IN ARRAY ARRAY['media_files', 'episodes', 'scan_runs', 'episode_libraries'] LOOP
+                BEGIN
+                    EXECUTE format('LOCK TABLE public.%I IN SHARE ROW EXCLUSIVE MODE', target);
+                    -- Leaving the block by an exception releases the lock.
+                    RAISE lock_not_available;
+                EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+                    NULL;
+                END;
+            END LOOP;
+        END IF;
+        PERFORM set_config('lock_timeout', '100ms', true);
         BEGIN
             LOCK TABLE public.media_files, public.episodes, public.scan_runs, public.episode_libraries
                 IN SHARE ROW EXCLUSIVE MODE;
@@ -113,16 +128,6 @@ BEGIN
         WHERE episode_id = NEW.episode_id AND media_folder_id = NEW.media_folder_id
           AND first_seen_at > held.first_seen_at;
     END IF;
-    -- The trash sweep deletes a file's holds and then waits for this episode,
-    -- which this insert has locked. Leave it the holds it already has.
-    DELETE FROM public.spanned_episode_holds
-    WHERE (episode_id, media_file_id) IN (
-        SELECT h.episode_id, h.media_file_id
-        FROM public.spanned_episode_holds h
-        JOIN public.media_files mf ON mf.id = h.media_file_id
-        WHERE h.episode_id = NEW.episode_id AND mf.media_folder_id = NEW.media_folder_id
-        FOR UPDATE OF h SKIP LOCKED
-    );
     RETURN NULL;
 END;
 $$;
@@ -131,9 +136,35 @@ $$;
 CREATE TRIGGER episode_libraries_restore_spanned_first_seen
 BEFORE INSERT OR UPDATE OF episode_id, media_folder_id ON public.episode_libraries
 FOR EACH ROW EXECUTE FUNCTION public.restore_spanned_episode_first_seen();
-CREATE TRIGGER episode_libraries_consume_spanned_first_seen
+CREATE TRIGGER episode_libraries_recheck_spanned_first_seen
 AFTER INSERT OR UPDATE OF episode_id, media_folder_id ON public.episode_libraries
 FOR EACH ROW EXECUTE FUNCTION public.restore_spanned_episode_first_seen();
+
+-- Clear the used holds at commit, and never wait for one. The trash sweep
+-- deletes the same rows while it locks their episodes, so deleting them
+-- earlier could deadlock with it. A locked hold goes with the sweep's file.
+-- +goose StatementBegin
+CREATE FUNCTION public.clear_spanned_episode_holds() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM public.spanned_episode_holds
+    WHERE (episode_id, media_file_id) IN (
+        SELECT h.episode_id, h.media_file_id
+        FROM public.spanned_episode_holds h
+        JOIN public.media_files mf ON mf.id = h.media_file_id
+        WHERE h.episode_id = NEW.episode_id AND mf.media_folder_id = NEW.media_folder_id
+          -- The transaction may have removed the membership again.
+          AND EXISTS (SELECT 1 FROM public.episode_libraries el
+                      WHERE el.episode_id = NEW.episode_id AND el.media_folder_id = NEW.media_folder_id)
+        FOR UPDATE OF h SKIP LOCKED
+    );
+    RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+CREATE CONSTRAINT TRIGGER episode_libraries_clear_spanned_holds
+AFTER INSERT OR UPDATE OF episode_id, media_folder_id ON public.episode_libraries
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION public.clear_spanned_episode_holds();
 
 -- A different link must never give the old episode's date to another library.
 -- +goose StatementBegin
@@ -172,10 +203,12 @@ $$;
 -- +goose StatementEnd
 
 DROP TRIGGER media_files_drop_spanned_episode_holds ON public.media_files;
-DROP TRIGGER episode_libraries_consume_spanned_first_seen ON public.episode_libraries;
+DROP TRIGGER episode_libraries_clear_spanned_holds ON public.episode_libraries;
+DROP TRIGGER episode_libraries_recheck_spanned_first_seen ON public.episode_libraries;
 DROP TRIGGER episode_libraries_restore_spanned_first_seen ON public.episode_libraries;
 DROP TRIGGER episode_libraries_hold_spanned_first_seen ON public.episode_libraries;
 DROP FUNCTION public.drop_spanned_episode_holds();
+DROP FUNCTION public.clear_spanned_episode_holds();
 DROP FUNCTION public.restore_spanned_episode_first_seen();
 DROP FUNCTION public.hold_spanned_episode_first_seen();
 DROP TABLE public.spanned_episode_holds;
