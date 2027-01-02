@@ -197,10 +197,22 @@
       "value": "Coba lagi"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Tayang"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Tidak dapat memuat episode."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Dirilis"
     }
   ],
   "error.account_disabled": [
@@ -2879,6 +2891,18 @@
       "value": "Kecerahan hanya disimpan di perangkat ini. Perangkat lain menggunakan pengaturan profil."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "Pilih bahasa subtitel pilihan. Tanpa bahasa pilihan, hanya subtitel paksa yang dapat muncul."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "Pilih bahasa subtitel"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3423,6 +3447,24 @@
     {
       "type": 0,
       "value": "Kecerahan subtitel"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "Digunakan jika judul tidak memiliki subtitel dalam bahasa pilihan Anda."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "Bahasa subtitel cadangan"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "Tidak ada"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4495,6 +4537,12 @@
     {
       "type": 0,
       "value": "Tidak ada info acara untuk saluran ini pada waktu ini."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Tayangan ulang"
     }
   ],
   "tv.guide.noListings": [
@@ -65798,6 +65846,18 @@
       "value": "Tampilkan di jaringan lokal"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Rentang CIDR, dipisahkan koma, yang dianggap lokal untuk batas bitrate dan kualitas Otomatis, selain rentang privat."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Jaringan lokal"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -94373,6 +94433,48 @@
       "value": "Urutan saluran"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "Hanya profil dengan izin langsung yang melihat filter ini. Profil lain tetap dapat menonton saluran yang dapat mereka akses."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "Pengaturan ini juga mengontrol baris Sedang tayang untuk koleksi ini di Beranda. Pengaturan ini tidak mengubah akses saluran, yang Anda kelola di Pengguna dan Grup akses."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "Filter panduan acara hanya untuk profil dengan izin langsung"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "Tampilkan secara default"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "Profil melihat filter ini jika dapat menonton saluran dalam koleksi. Profil anak selalu memerlukan izin langsung."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "Filter panduan acara ditampilkan secara default"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "Filter panduan acara"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -94633,6 +94735,12 @@
       "value": "Pratinjau"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "Izin ini juga muncul di Pengguna, pada izin siaran langsung setiap profil. Profil anak memerlukan izin langsung. Batas rating usia dan perpustakaan tetap berlaku."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -94645,6 +94753,34 @@
     {
       "type": 0,
       "value": " profil dapat diberi akses. Keluarkan beberapa profil sebelum menyimpan."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "Izin profil"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "Ubah urutan "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "Daftar koleksi telah berubah. Tinjau urutan terbaru, lalu coba lagi."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "Tidak dapat menyimpan urutan koleksi."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -111485,6 +111621,225 @@
     {
       "type": 0,
       "value": "Nama pengguna"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Semua seri"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " buku"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Detail buku"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "Buku "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " dari seri "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Lanjutkan mendengarkan"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Lanjutkan membaca"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Selesai"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " buku selesai"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Selesai pada "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " tidak ada di perpustakaan"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Tidak ada di perpustakaan: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Lainnya yang sedang berjalan"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Berikutnya"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Berikutnya: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Sekarang"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "Di daftar tonton Anda"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Dengarkan buku audio"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "Buka ebook"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Baru ditambahkan"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Tampilkan lainnya"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Mulai mendengarkan"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Mulai membaca"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Mulai seri"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Lihat semua"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Daftar tonton"
     }
   ],
   "web.calendar.allLibraries": [
@@ -158332,6 +158687,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "Subtitel cadangan: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

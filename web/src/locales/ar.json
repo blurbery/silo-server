@@ -197,10 +197,22 @@
       "value": "إعادة المحاولة"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "تاريخ العرض"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "تعذّر تحميل الحلقات."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "تاريخ الإصدار"
     }
   ],
   "error.account_disabled": [
@@ -3068,6 +3080,18 @@
       "value": "يُحفظ السطوع على هذا الجهاز فقط. تستخدم الأجهزة الأخرى إعدادات الملف الشخصي."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "اختر لغة الترجمة المفضّلة. بدونها، لا يمكن أن تظهر إلا الترجمة الإجبارية."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "اختيار لغة الترجمة"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3612,6 +3636,24 @@
     {
       "type": 0,
       "value": "سطوع الترجمة"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "تُستخدم عندما لا تتوفر للعنوان ترجمة بلغتك المفضّلة."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "لغة الترجمة الاحتياطية"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "بلا"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4684,6 +4726,12 @@
     {
       "type": 0,
       "value": "لا توجد معلومات في الدليل لهذه القناة في هذا الوقت."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "إعادة"
     }
   ],
   "tv.guide.noListings": [
@@ -100894,6 +100942,18 @@
       "value": "الظهور على الشبكة المحلية"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "نطاقات CIDR مفصولة بفواصل تُعدّ محلية في حدود معدل البت والجودة التلقائية، إضافةً إلى النطاقات الخاصة."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "الشبكات المحلية"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -136526,6 +136586,48 @@
       "value": "ترتيب القنوات"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "لا يرى عامل التصفية إلا الملفات الشخصية التي لديها منح مباشر. ولا يزال بإمكان الملفات الشخصية الأخرى مشاهدة القنوات التي يمكنها الوصول إليها."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "يتحكم هذا الإعداد أيضًا في صف «يُعرض الآن» الخاص بالمجموعة في الرئيسية. ولا يغيّر الوصول إلى القنوات، الذي تديره من «المستخدمون» و«مجموعات الوصول»."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "عامل تصفية الدليل للملفات الشخصية الممنوح لها فقط"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "العرض افتراضيًا"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "ترى الملفات الشخصية عامل التصفية إذا كان بإمكانها مشاهدة قناة في المجموعة. وتحتاج الملفات الشخصية للأطفال دائمًا إلى منح مباشر."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "عامل تصفية الدليل معروض افتراضيًا"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "عامل تصفية الدليل"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -136890,6 +136992,12 @@
       "value": "معاينة"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "تظهر هذه المنح أيضًا في «المستخدمون» ضمن أذونات البث المباشر لكل ملف شخصي. وتحتاج الملفات الشخصية للأطفال إلى منح مباشر. ولا تزال حدود التصنيف العمري والمكتبة سارية."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -136902,6 +137010,34 @@
     {
       "type": 0,
       "value": " من الملفات الشخصية. أزل بعض الملفات الشخصية قبل الحفظ."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "أذونات الملف الشخصي"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "إعادة ترتيب "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "تغيّرت قائمة المجموعات. راجع أحدث ترتيب وحاول مرة أخرى."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "تعذّر حفظ ترتيب المجموعات."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -161524,6 +161660,363 @@
     {
       "type": 0,
       "value": "اسم المستخدم"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "كل السلاسل"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا كتب"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "كتاب واحد"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "كتابان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتب"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتابًا"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتاب"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "تفاصيل الكتاب"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "الكتاب "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " من سلسلة "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "متابعة الاستماع"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "متابعة القراءة"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "مكتملة"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا كتب مكتملة"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "كتاب واحد مكتمل"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "كتابان مكتملان"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتب مكتملة"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتابًا مكتملًا"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتاب مكتمل"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "مكتملة في "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "zero": {
+          "value": [
+            {
+              "type": 0,
+              "value": "لا كتب ناقصة في المكتبة"
+            }
+          ]
+        },
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "كتاب واحد غير موجود في المكتبة"
+            }
+          ]
+        },
+        "two": {
+          "value": [
+            {
+              "type": 0,
+              "value": "كتابان غير موجودين في المكتبة"
+            }
+          ]
+        },
+        "few": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتب غير موجودة في المكتبة"
+            }
+          ]
+        },
+        "many": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتابًا غير موجود في المكتبة"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " كتاب غير موجود في المكتبة"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "ليس في المكتبة: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "المزيد قيد التقدّم"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "التالي"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "التالي: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "الآن"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "في قائمة المشاهدة"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "الاستماع إلى الكتاب الصوتي"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "فتح الكتاب الإلكتروني"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "أُضيف مؤخرًا"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "عرض المزيد"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "بدء الاستماع"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "بدء القراءة"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "ابدأ سلسلة"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "عرض الكل"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "قائمة المشاهدة"
     }
   ],
   "web.calendar.allLibraries": [
@@ -227170,6 +227663,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "الترجمة الاحتياطية: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

@@ -197,10 +197,22 @@
       "value": "다시 시도"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "방영일"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "에피소드를 불러오지 못했어요."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "개봉일"
     }
   ],
   "error.account_disabled": [
@@ -2883,6 +2895,18 @@
       "value": "밝기는 이 기기에만 저장돼요. 다른 기기에서는 프로필 설정을 사용해요."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "선호하는 자막 언어를 선택하세요. 선택하지 않으면 강제 자막만 표시될 수 있어요."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "자막 언어 선택"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3427,6 +3451,24 @@
     {
       "type": 0,
       "value": "자막 밝기"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "작품에 선호 언어로 된 자막이 없을 때 사용돼요."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "대체 자막 언어"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "없음"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4499,6 +4541,12 @@
     {
       "type": 0,
       "value": "이 시간에는 이 채널의 편성 정보가 없어요."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "재방송"
     }
   ],
   "tv.guide.noListings": [
@@ -66426,6 +66474,18 @@
       "value": "로컬 네트워크에 표시"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "사설 범위 외에 비트레이트 제한과 자동 화질에서 로컬로 간주할 CIDR 범위를 쉼표로 구분해 입력하세요."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "로컬 네트워크"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -95073,6 +95133,48 @@
       "value": "채널 순서"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "직접 허용받은 프로필만 필터를 볼 수 있어요. 다른 프로필도 접근 권한이 있는 채널은 계속 시청할 수 있어요."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "이 설정은 홈에 있는 이 컬렉션의 “지금 방송 중” 행에도 적용돼요. 채널 접근 권한은 바뀌지 않아요. 채널 접근 권한은 사용자 및 접근 그룹에서 관리하세요."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "직접 허용된 프로필에만 편성표 필터 표시"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "기본으로 표시"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "컬렉션의 채널을 시청할 수 있는 프로필에는 필터가 표시돼요. 어린이 프로필은 항상 직접 허용이 필요해요."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "편성표 필터 기본 표시"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "편성표 필터"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -95325,6 +95427,12 @@
       "value": "미리보기"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "이 허용 항목은 사용자에서 각 프로필의 라이브 권한에도 표시돼요. 어린이 프로필은 직접 허용이 필요해요. 관람 등급 및 라이브러리 제한은 계속 적용돼요."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -95337,6 +95445,34 @@
     {
       "type": 0,
       "value": "개까지 부여할 수 있어요. 저장하기 전에 일부 프로필을 제거하세요."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "프로필 권한"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 1,
+      "value": "name"
+    },
+    {
+      "type": 0,
+      "value": " 순서 변경"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "컬렉션 목록이 변경됐어요. 최신 순서를 확인하고 다시 시도해 주세요."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "컬렉션 순서를 저장할 수 없어요."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -112215,6 +112351,225 @@
     {
       "type": 0,
       "value": "사용자 이름"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "모든 시리즈"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "권"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "책 정보"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": " 시리즈 "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": "권"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "이어서 듣기"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "이어서 읽기"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "완료"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "권 완료"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": "년에 완료한 책"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "권 라이브러리에 없음"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "라이브러리에 없음: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "진행 중인 다른 책"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "다음"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "다음: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "현재"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "보고 싶은 목록에 있음"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "오디오북 듣기"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "전자책 열기"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "최근 추가됨"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "더 보기"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "듣기 시작"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "읽기 시작"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "시리즈 시작하기"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "모두 보기"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "보고 싶은 목록"
     }
   ],
   "web.calendar.allLibraries": [
@@ -159274,6 +159629,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "대체 자막: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

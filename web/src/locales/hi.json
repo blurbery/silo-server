@@ -197,10 +197,22 @@
       "value": "फिर से कोशिश करें"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "प्रसारण"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "एपिसोड लोड नहीं किए जा सके।"
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "रिलीज़ की तारीख"
     }
   ],
   "error.account_disabled": [
@@ -2939,6 +2951,18 @@
       "value": "ब्राइटनेस सिर्फ़ इस डिवाइस पर सेव की जाती है। दूसरे डिवाइस प्रोफ़ाइल की सेटिंग इस्तेमाल करते हैं।"
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "सबटाइटल की कोई पसंदीदा भाषा चुनें। भाषा चुने बिना सिर्फ़ फ़ोर्स्ड सबटाइटल दिख सकते हैं।"
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "सबटाइटल की भाषा चुनें"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3483,6 +3507,24 @@
     {
       "type": 0,
       "value": "सबटाइटल की ब्राइटनेस"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "जब किसी टाइटल में आपकी पसंदीदा भाषा में सबटाइटल न हों, तब इसका इस्तेमाल होता है।"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "फ़ॉलबैक सबटाइटल भाषा"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "कोई नहीं"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4555,6 +4597,12 @@
     {
       "type": 0,
       "value": "इस समय इस चैनल के लिए गाइड में कोई जानकारी नहीं है।"
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "दोबारा प्रसारण"
     }
   ],
   "tv.guide.noListings": [
@@ -72786,6 +72834,18 @@
       "value": "लोकल नेटवर्क पर दिखाएँ"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "कॉमा से अलग की गई CIDR रेंज, जिन्हें प्राइवेट रेंज के अलावा बिटरेट सीमाओं और “ऑटो” क्वालिटी के लिए लोकल माना जाता है।"
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "लोकल नेटवर्क"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -102911,6 +102971,48 @@
       "value": "चैनलों का क्रम"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "फ़िल्टर सिर्फ़ उन प्रोफ़ाइलों को दिखता है जिन्हें सीधी अनुमति दी गई है। बाकी प्रोफ़ाइलें फिर भी वे चैनल देख सकती हैं जिनका ऐक्सेस उनके पास है।"
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "यह सेटिंग होम पर कलेक्शन की “अभी चल रहा है” पंक्ति को भी कंट्रोल करती है। इससे चैनल का ऐक्सेस नहीं बदलता, जिसे उपयोगकर्ता और ऐक्सेस ग्रुप में मैनेज किया जाता है।"
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "सिर्फ़ सीधी अनुमति वाली प्रोफ़ाइलों के लिए गाइड फ़िल्टर"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "डिफ़ॉल्ट रूप से दिखाएँ"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "अगर कोई प्रोफ़ाइल कलेक्शन का कोई चैनल देख सकती है, तो उसे फ़िल्टर दिखता है। बच्चों की प्रोफ़ाइलों को हमेशा सीधी अनुमति चाहिए।"
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "गाइड फ़िल्टर डिफ़ॉल्ट रूप से दिखता है"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "गाइड फ़िल्टर"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -103191,6 +103293,12 @@
       "value": "प्रीव्यू"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "ये अनुमतियाँ उपयोगकर्ता में हर प्रोफ़ाइल की लाइव अनुमतियों में भी दिखती हैं। बच्चों की प्रोफ़ाइलों को सीधी अनुमति चाहिए। आयु रेटिंग और लाइब्रेरी की सीमाएँ फिर भी लागू होती हैं।"
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -103203,6 +103311,38 @@
     {
       "type": 0,
       "value": " प्रोफ़ाइलों को ऐक्सेस दिया जा सकता है। सेव करने से पहले कुछ प्रोफ़ाइलें हटाएँ।"
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "प्रोफ़ाइल की अनुमतियाँ"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "कलेक्शन "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    },
+    {
+      "type": 0,
+      "value": " का क्रम बदलें"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "कलेक्शन की सूची बदल गई है। सबसे नया क्रम देखें और फिर से कोशिश करें।"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "कलेक्शन का क्रम सेव नहीं किया जा सका।"
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -121736,6 +121876,254 @@
     {
       "type": 0,
       "value": "उपयोगकर्ता नाम"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "सभी सीरीज़"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताब"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताबें"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "किताब की जानकारी"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 1,
+      "value": "series"
+    },
+    {
+      "type": 0,
+      "value": " की किताब "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "सुनना जारी रखें"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "पढ़ना जारी रखें"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "पूर्ण"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताब पूरी हुई"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " किताबें पूरी हुईं"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 1,
+      "value": "year"
+    },
+    {
+      "type": 0,
+      "value": " में पूरी हुई किताबें"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " लाइब्रेरी में नहीं"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " लाइब्रेरी में नहीं"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "लाइब्रेरी में नहीं: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "अन्य जारी किताबें"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "अगली"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "अगली: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "अभी"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "आपकी वॉचलिस्ट में"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "ऑडियोबुक सुनें"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "ई-बुक खोलें"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "हाल ही में जोड़ी गई"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "और दिखाएँ"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "सुनना शुरू करें"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "पढ़ना शुरू करें"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "कोई सीरीज़ शुरू करें"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "सभी देखें"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "वॉचलिस्ट"
     }
   ],
   "web.calendar.allLibraries": [
@@ -172180,6 +172568,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "फ़ॉलबैक सबटाइटल: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

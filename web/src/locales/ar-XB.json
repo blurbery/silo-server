@@ -197,10 +197,22 @@
       "value": "\u200F\u202ETry again\u202C"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EAired\u202C"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "\u200F\u202ECouldn't load episodes.\u202C"
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EReleased\u202C"
     }
   ],
   "error.account_disabled": [
@@ -2951,6 +2963,18 @@
       "value": "\u200F\u202EBrightness is saved only on this device. Other devices use the profile’s settings.\u202C"
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EChoose a preferred subtitle language. Without one, only forced subtitles can appear.\u202C"
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EChoose a subtitle language\u202C"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3495,6 +3519,24 @@
     {
       "type": 0,
       "value": "\u200F\u202ESubtitle brightness\u202C"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EUsed when a title has no subtitles in your preferred language.\u202C"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EFallback subtitle language\u202C"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENone\u202C"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4567,6 +4609,12 @@
     {
       "type": 0,
       "value": "\u200F\u202EThere are no listings for this channel at this time.\u202C"
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ERepeat\u202C"
     }
   ],
   "tv.guide.noListings": [
@@ -77182,6 +77230,18 @@
       "value": "\u200F\u202EShow on the local network\u202C"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EComma-separated CIDR ranges that count as local for bitrate limits and Auto quality, in addition to private ranges.\u202C"
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ELocal networks\u202C"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -108511,6 +108571,48 @@
       "value": "\u200F\u202EChannel order\u202C"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EOnly profiles with a direct grant see the filter. Other profiles can still watch channels they have access to.\u202C"
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EThis setting also controls the collection’s On Now row on Home. It doesn’t change channel access, which you manage in Users and Access groups.\u202C"
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EGuide filter for granted profiles only\u202C"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EShow by default\u202C"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EProfiles see the filter if they can watch a channel in the collection. Child profiles always need a direct grant.\u202C"
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EGuide filter shown by default\u202C"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EGuide filter\u202C"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -108807,6 +108909,12 @@
       "value": "\u200F\u202EPreview\u202C"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EThese grants also appear in Users under each profile’s Live permissions. Child profiles need a direct grant. Rating and library limits still apply.\u202C"
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -108819,6 +108927,34 @@
     {
       "type": 0,
       "value": "\u202E profiles can be granted access. Remove some profiles before saving.\u202C"
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EProfile permissions\u202C"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EReorder \u202C"
+    },
+    {
+      "type": 1,
+      "value": "name"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EThe collection list changed. Review the latest order and try again.\u202C"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ECould not save the collection order.\u202C"
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -128368,6 +128504,282 @@
     {
       "type": 0,
       "value": "\u200F\u202EUsername\u202C"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EAll series\u202C"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "\u202E book\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "\u202E books\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EBook details\u202C"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EBook \u202C"
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": "\u202E of \u202C"
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EContinue listening\u202C"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EContinue reading\u202C"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EFinished\u202C"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "\u202E book finished\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "\u202E books finished\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EFinished in \u202C"
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "\u202E not in library\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": "\u202E not in library\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENot in library: \u202C"
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EMore in progress\u202C"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENext\u202C"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENext: \u202C"
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENow\u202C"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EOn your watchlist\u202C"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EListen to audiobook\u202C"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EOpen ebook\u202C"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ERecently added\u202C"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EShow more\u202C"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EStart listening\u202C"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EStart reading\u202C"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EStart a series\u202C"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EView all\u202C"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EWatchlist\u202C"
     }
   ],
   "web.calendar.allLibraries": [
@@ -181620,6 +182032,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EFallback subtitles: \u202C"
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

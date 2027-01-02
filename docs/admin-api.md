@@ -347,13 +347,20 @@ field. For the devices that hold a direct path now, whether or not they are
 playing, read [the peers list](direct-connections-api.md#peers-read).
 
 `stream_location` on each admin session row reports `local` or `remote` using
-the same trusted client-IP and provider-path classification as the bitrate
-policy. Private, loopback, and link-local clients on the default path are local;
-provider paths and public or unknown client addresses are remote. A client is
-also unknown, and so remote, when its request came through a forwarder outside
-`clientip.trusted_proxies`, or a trusted proxy's forwarding headers name no
-usable client address: the resolved address is then the forwarder's own. The web
-Activity panel shows this separately from the access-network badge.
+the same trusted client-IP and network-path classification as the bitrate
+policy. On the default path, private, loopback, and link-local clients are
+local, as are clients in `clientip.local_networks` (`SILO_LOCAL_NETWORKS`). That
+setting takes a comma-separated list of CIDR ranges an administrator adds, such
+as a home network's public IPv6 prefix. Listed clients get the local bitrate
+limit and Auto quality planning, and Jellyfin clients are told they are in
+network. The list does not trust forwarders or change sign-in or rate limits.
+Direct paths and provider paths are remote even when the client's address is
+listed. Any unlisted public address or unknown client address is also remote. A
+client is also unknown (and remote) when its request arrives through a forwarder
+outside `clientip.trusted_proxies`, or when a trusted proxy's forwarding headers
+name no usable client address; in both cases, the resolved address is the
+forwarder's own. The web Activity panel shows the stream location separately
+from the access-network badge.
 `GET /api/v2/admin/sessions/capabilities` advertises `stream_location` for client
 feature detection. The displayed location is fixed at playback negotiation,
 even if a later media request arrives over another network path. A session's
@@ -425,9 +432,10 @@ session rows: the pixel height of the source's primary video track.
 (`1600p`). A client compares the target height with `source_video_height` to
 tell a full-resolution transcode from a downscale.
 
-`silo_playback_routing_decisions_total` counts routing outcomes with bounded
-`workload`, `execution`, `egress`, `outcome`, and `reason` labels. It never
-labels observations with playback-session or node identity.
+`silo_playback_routing_decisions_total` counts non-dry-run routing resolutions
+with bounded `workload`, `execution`, `egress`, `outcome`, and `reason` labels
+(see [observability](architecture/observability.md)). It never labels
+observations with playback-session or node identity.
 
 ## `GET /api/v2/admin/nodes`
 
@@ -998,8 +1006,10 @@ inherited directory) and `download_artifact_max_bytes_override` (bytes, `0` for 
 budget; `null` or `-1` restores `download.artifact_max_bytes`) are writable here too.
 A new budget applies at the next storage maintenance pass. A new directory applies
 when the node restarts; files in the old directory are not moved, so in-use files are
-prepared again and cached ones are dropped. See
-[prepared download storage](architecture/download-storage.md).
+prepared again and cached ones are dropped. Silo does not delete the old directory or
+its files, including the default `download-artifacts` directory inside the node's
+transcode directory. Delete the old directory by hand after the node restarts on the
+new one. See [prepared download storage](architecture/download-storage.md).
 
 `source_access` (`local` or `core`) is writable here for a transcode node; a
 proxy accepts only `local`, and anything else is `422 validation_failed`. See
@@ -2553,7 +2563,8 @@ delivered on the transport the attempt ended on, with the live rows' values: `di
 `remux` (copied into a new container) or `transcode`. These describe the play, so the
 first finalization that knows one records it and later ones never change it, even one
 that did not get further. `end_reason` is why the attempt ended: `stopped` (the viewer's
-client stopped it), `terminated` (an administrator stopped or terminated it), `expired`
+client stopped it), `terminated` (an administrator stopped or terminated it, including a
+stop the player carried out whose own stop reached the server first), `expired`
 (the liveness reaper ended it after the client went quiet), `aborted` (the server
 abandoned it) or `replaced` (a Jellyfin client switched play method or version, and
 the play continues under a new session with its own row). Every end records a row, including a
@@ -4575,6 +4586,7 @@ identifies the acting administrator. Actor filters use
 | `tv_channel.updated` | `putAdminTVChannelOnScreenLogo`, `deleteAdminTVChannelOnScreenLogo`; target is the channel | `on_screen_logo_image` (as `logo`, for the image shown over the picture) |
 | `tv_channel.updated` | `putAdminTVScheduleRule`; target is the channel | `schedule_rule` (the selector, ordering, seed and anchor; no before side for a channel's first rule) |
 | `tv_channel.switched` | `switchAdminTVChannels`; one row a run, with target `filter` | `enabled`, `filter` (the filters sent, as JSON text), `matched`, `changed`, `already`, `failed` and `unbuilt` (counts of channels), `failures` (each `source:count:reason`) |
+| `tv_collection.updated` | `replaceAdminTVCollectionOrder` (one row for target `order` when the order changes) | `collection_ids` before and after the move |
 | `tv_collection.created`, `tv_collection.updated`, `tv_collection.deleted` | `createAdminTVCollection`, `updateAdminTVCollection`, `replaceAdminTVCollectionChannels`, `deleteAdminTVCollection` | `name`, `sort_order`, `channel_order`, `default_visible`, `channel_ids` (the channel list in order) |
 | `tv_source.created`, `tv_source.updated`, `tv_source.deleted` | `createAdminTVSource`, `updateAdminTVSource`, `deleteAdminTVSource`; recorded once the server has live sources | `kind`, `name`, `enabled`, `stream_limit`, `number_mode`, `number_start`, `refresh_interval_seconds`, `device_id`, `enabled_channels`, `address_revision` (a count that moves when the address is replaced; never the address or a header). A refresh is not recorded |
 | `tv_guide_source.created`, `tv_guide_source.updated`, `tv_guide_source.deleted` | `createAdminTVGuideSource`, `updateAdminTVGuideSource`, `deleteAdminTVGuideSource`; recorded once the server has guide sources | `name`, `enabled`, `refresh_interval_seconds`, `address_revision` |

@@ -197,10 +197,22 @@
       "value": "Opnieuw proberen"
     }
   ],
+  "detail.aired": [
+    {
+      "type": 0,
+      "value": "Uitgezonden"
+    }
+  ],
   "detail.error.loadEpisodes": [
     {
       "type": 0,
       "value": "Kan afleveringen niet laden."
+    }
+  ],
+  "detail.released": [
+    {
+      "type": 0,
+      "value": "Verschenen"
     }
   ],
   "error.account_disabled": [
@@ -2927,6 +2939,18 @@
       "value": "De helderheid wordt alleen op dit apparaat opgeslagen. Andere apparaten gebruiken de instellingen van het profiel."
     }
   ],
+  "settings.subtitles.chooseLanguageNote": [
+    {
+      "type": 0,
+      "value": "Kies een voorkeurstaal voor ondertitels. Zonder voorkeurstaal kunnen alleen geforceerde ondertitels verschijnen."
+    }
+  ],
+  "settings.subtitles.chooseLanguageTitle": [
+    {
+      "type": 0,
+      "value": "Kies een ondertiteltaal"
+    }
+  ],
   "settingsManifest.catalog.hide_unwatched_episode_images.description": [
     {
       "type": 0,
@@ -3471,6 +3495,24 @@
     {
       "type": 0,
       "value": "Ondertitelhelderheid"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.description": [
+    {
+      "type": 0,
+      "value": "Gebruikt als een titel geen ondertitels heeft in je voorkeurstaal."
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.label": [
+    {
+      "type": 0,
+      "value": "Alternatieve ondertiteltaal"
+    }
+  ],
+  "settingsManifest.playback.subtitle_fallback_language.unsetLabel": [
+    {
+      "type": 0,
+      "value": "Geen"
     }
   ],
   "settingsManifest.playback.subtitle_language.description": [
@@ -4543,6 +4585,12 @@
     {
       "type": 0,
       "value": "Er zijn op dit moment geen gidsgegevens voor dit kanaal."
+    }
+  ],
+  "tv.detail.repeat": [
+    {
+      "type": 0,
+      "value": "Herhaling"
     }
   ],
   "tv.guide.noListings": [
@@ -72814,6 +72862,18 @@
       "value": "Tonen op het lokale netwerk"
     }
   ],
+  "web.admin.settings.general.network.localNetworks.description": [
+    {
+      "type": 0,
+      "value": "Kommagescheiden CIDR-bereiken die naast privébereiken als lokaal gelden voor bitratelimieten en de kwaliteit Auto."
+    }
+  ],
+  "web.admin.settings.general.network.localNetworks.label": [
+    {
+      "type": 0,
+      "value": "Lokale netwerken"
+    }
+  ],
   "web.admin.settings.general.network.localUrl.description": [
     {
       "type": 0,
@@ -102855,6 +102915,48 @@
       "value": "Kanaalvolgorde"
     }
   ],
+  "web.admin.tv.collections.filter.grantedHelp": [
+    {
+      "type": 0,
+      "value": "Alleen profielen met een directe toekenning zien het filter. Andere profielen kunnen nog steeds kanalen bekijken waartoe ze toegang hebben."
+    }
+  ],
+  "web.admin.tv.collections.filter.help": [
+    {
+      "type": 0,
+      "value": "Deze instelling bepaalt ook de rij Nu op tv van de collectie op Home. De kanaaltoegang verandert niet; die beheer je in Gebruikers en Toegangsgroepen."
+    }
+  ],
+  "web.admin.tv.collections.filter.limited": [
+    {
+      "type": 0,
+      "value": "Gidsfilter alleen voor profielen met een toekenning"
+    }
+  ],
+  "web.admin.tv.collections.filter.show": [
+    {
+      "type": 0,
+      "value": "Standaard tonen"
+    }
+  ],
+  "web.admin.tv.collections.filter.showHelp": [
+    {
+      "type": 0,
+      "value": "Profielen zien het filter als ze een kanaal in de collectie kunnen bekijken. Kinderprofielen hebben altijd een directe toekenning nodig."
+    }
+  ],
+  "web.admin.tv.collections.filter.shown": [
+    {
+      "type": 0,
+      "value": "Gidsfilter standaard getoond"
+    }
+  ],
+  "web.admin.tv.collections.filter.title": [
+    {
+      "type": 0,
+      "value": "Gidsfilter"
+    }
+  ],
   "web.admin.tv.collections.granted.account": [
     {
       "type": 0,
@@ -103139,6 +103241,12 @@
       "value": "Voorbeeld"
     }
   ],
+  "web.admin.tv.collections.profileHelp": [
+    {
+      "type": 0,
+      "value": "Deze toekenningen staan ook in Gebruikers onder Liverechten van elk profiel. Kinderprofielen hebben een directe toekenning nodig. Limieten voor leeftijdsclassificatie en bibliotheek blijven gelden."
+    }
+  ],
   "web.admin.tv.collections.profileLimit": [
     {
       "type": 0,
@@ -103151,6 +103259,34 @@
     {
       "type": 0,
       "value": " profielen toegang geven. Verwijder enkele profielen voordat je opslaat."
+    }
+  ],
+  "web.admin.tv.collections.profilePermissions": [
+    {
+      "type": 0,
+      "value": "Profielrechten"
+    }
+  ],
+  "web.admin.tv.collections.reorder.drag": [
+    {
+      "type": 1,
+      "value": "name"
+    },
+    {
+      "type": 0,
+      "value": " herschikken"
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderChanged": [
+    {
+      "type": 0,
+      "value": "De collectielijst is gewijzigd. Bekijk de nieuwste volgorde en probeer het opnieuw."
+    }
+  ],
+  "web.admin.tv.collections.reorder.orderFailed": [
+    {
+      "type": 0,
+      "value": "Kan de volgorde van de collecties niet opslaan."
     }
   ],
   "web.admin.tv.collections.saveDetails": [
@@ -121662,6 +121798,258 @@
     {
       "type": 0,
       "value": "Gebruikersnaam"
+    }
+  ],
+  "web.books.home.allSeries": [
+    {
+      "type": 0,
+      "value": "Alle series"
+    }
+  ],
+  "web.books.home.bookCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " boek"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " boeken"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.bookDetails": [
+    {
+      "type": 0,
+      "value": "Boekdetails"
+    }
+  ],
+  "web.books.home.bookInSeries": [
+    {
+      "type": 0,
+      "value": "Boek "
+    },
+    {
+      "type": 1,
+      "value": "number"
+    },
+    {
+      "type": 0,
+      "value": " van "
+    },
+    {
+      "type": 1,
+      "value": "series"
+    }
+  ],
+  "web.books.home.continueListening": [
+    {
+      "type": 0,
+      "value": "Verder luisteren"
+    }
+  ],
+  "web.books.home.continueReading": [
+    {
+      "type": 0,
+      "value": "Verder lezen"
+    }
+  ],
+  "web.books.home.finished": [
+    {
+      "type": 0,
+      "value": "Voltooid"
+    }
+  ],
+  "web.books.home.finishedCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " boek voltooid"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " boeken voltooid"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.finishedInYear": [
+    {
+      "type": 0,
+      "value": "Voltooid in "
+    },
+    {
+      "type": 1,
+      "value": "year"
+    }
+  ],
+  "web.books.home.missingCount": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " niet in bibliotheek"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 7
+            },
+            {
+              "type": 0,
+              "value": " niet in bibliotheek"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.books.home.missingNumbers": [
+    {
+      "type": 0,
+      "value": "Niet in bibliotheek: "
+    },
+    {
+      "type": 1,
+      "value": "numbers"
+    }
+  ],
+  "web.books.home.moreInProgress": [
+    {
+      "type": 0,
+      "value": "Ook begonnen"
+    }
+  ],
+  "web.books.home.next": [
+    {
+      "type": 0,
+      "value": "Volgende"
+    }
+  ],
+  "web.books.home.nextTitle": [
+    {
+      "type": 0,
+      "value": "Volgende: "
+    },
+    {
+      "type": 1,
+      "value": "title"
+    }
+  ],
+  "web.books.home.now": [
+    {
+      "type": 0,
+      "value": "Nu"
+    }
+  ],
+  "web.books.home.onWatchlist": [
+    {
+      "type": 0,
+      "value": "Op je kijklijst"
+    }
+  ],
+  "web.books.home.openAudiobook": [
+    {
+      "type": 0,
+      "value": "Luisterboek beluisteren"
+    }
+  ],
+  "web.books.home.openEbook": [
+    {
+      "type": 0,
+      "value": "E-book openen"
+    }
+  ],
+  "web.books.home.recentlyAdded": [
+    {
+      "type": 0,
+      "value": "Recent toegevoegd"
+    }
+  ],
+  "web.books.home.showMore": [
+    {
+      "type": 0,
+      "value": "Meer tonen"
+    }
+  ],
+  "web.books.home.startListening": [
+    {
+      "type": 0,
+      "value": "Beginnen met luisteren"
+    }
+  ],
+  "web.books.home.startReading": [
+    {
+      "type": 0,
+      "value": "Beginnen met lezen"
+    }
+  ],
+  "web.books.home.startSeries": [
+    {
+      "type": 0,
+      "value": "Begin aan een serie"
+    }
+  ],
+  "web.books.home.viewAll": [
+    {
+      "type": 0,
+      "value": "Alles bekijken"
+    }
+  ],
+  "web.books.home.watchlist": [
+    {
+      "type": 0,
+      "value": "Kijklijst"
     }
   ],
   "web.calendar.allLibraries": [
@@ -172050,6 +172438,16 @@
     {
       "type": 1,
       "value": "mode"
+    }
+  ],
+  "web.settings.library.summary.fallbackSubtitles": [
+    {
+      "type": 0,
+      "value": "Alternatieve ondertitels: "
+    },
+    {
+      "type": 1,
+      "value": "language"
     }
   ],
   "web.settings.library.summary.forcedSubtitles": [

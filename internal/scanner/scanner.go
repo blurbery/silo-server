@@ -27,6 +27,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/naming"
 	"github.com/Silo-Server/silo-server/internal/pathscope"
+	"github.com/Silo-Server/silo-server/internal/procmem"
 	"github.com/Silo-Server/silo-server/internal/rootcheck"
 	"github.com/Silo-Server/silo-server/internal/scanignore"
 	"github.com/Silo-Server/silo-server/internal/themesongs"
@@ -268,6 +269,17 @@ func (s *Scanner) SetEbookEnrichmentQueue(queue EbookEnrichmentQueue) {
 	s.ebookEnrichmentQueue = queue
 }
 
+const scanBurstMinChanges = 8
+
+func noteScanBurst(res *ScanResult) {
+	if res == nil {
+		return
+	}
+	if res.New+res.Updated+res.Missing+res.FilesDeleted+res.ItemsDeleted >= scanBurstMinChanges {
+		procmem.NoteBurst()
+	}
+}
+
 // ScanFolder walks a media folder's directory tree, discovers media files,
 // probes them for technical data, and upserts them into the database.
 // Files previously in the DB that no longer exist on disk are marked as missing.
@@ -275,7 +287,8 @@ func (s *Scanner) SetEbookEnrichmentQueue(queue EbookEnrichmentQueue) {
 // Audiobook libraries are handled by ScanAudiobookFolder and podcast
 // libraries by ScanPodcastFolder; both bypass the per-file movie/TV
 // pipeline entirely.
-func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*ScanResult, error) {
+func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (res *ScanResult, retErr error) {
+	defer func() { noteScanBurst(res) }()
 	watchCtx, stopWatch := s.watchFolderContext(ctx, folder.ID)
 	defer stopWatch()
 
@@ -323,7 +336,8 @@ func (s *Scanner) ScanFolder(ctx context.Context, folder *models.MediaFolder) (*
 // files that live beneath that subtree. subtreePath must lie under one of
 // folder's roots. A podcast library scans the whole show folder that holds
 // the subtree (see scanPodcastSubtree).
-func (s *Scanner) ScanSubtree(ctx context.Context, folder *models.MediaFolder, subtreePath string) (*ScanResult, error) {
+func (s *Scanner) ScanSubtree(ctx context.Context, folder *models.MediaFolder, subtreePath string) (res *ScanResult, retErr error) {
+	defer func() { noteScanBurst(res) }()
 	cleanSubtree := filepath.Clean(subtreePath)
 	if err := requirePathInLibrary(cleanSubtree, folder); err != nil {
 		return nil, err
@@ -1421,7 +1435,7 @@ func (s *Scanner) scanPaths(
 		return result, ctx.Err()
 	}
 
-	extraStats := s.processExtraFiles(ctx, folder, extraCandidates, existingByPath, result.Sidecars, nil)
+	extraStats := s.processScopedExtras(ctx, folder, extraCandidates, existingByPath, result.Sidecars)
 	extraStats.addTo(result)
 
 	if err := s.syncPresentPathState(ctx, folder.ID, reconcileRoots[0]); err != nil {
@@ -1912,6 +1926,9 @@ func (s *Scanner) scanFolderByRoots(
 	if err := s.checkFullScanInventory(ctx, inventory); err != nil {
 		return result, err
 	}
+	if err := catalog.DropExcludedSharedFiles(ctx, s.fileRepo.Pool(), folder.ID, protectedRoots); err != nil {
+		return nil, err
+	}
 	removedMemberships, deletedItems, orphanedImageDirs, err := s.reconcileLibraryMemberships(ctx, folder.ID, false, protectedRoots, s.libraryRepo.WithScanInventory(inventoryAt, deletedContentIDs))
 	if err != nil {
 		return nil, fmt.Errorf("reconciling library membership for folder %d: %w", folder.ID, err)
@@ -2360,8 +2377,15 @@ func (s *Scanner) applyScopedScan(
 
 	// Delete directly: marking missing first would advance updated_at past
 	// the inventory cutoff, just like a concurrent scan restoring the file.
+	held := s.handOffUnseenFiles(ctx, folder.ID, scope.unseenExisting, nil, protectedRoots, optionalTime(inventoryAt))
+	if len(held) > 0 {
+		scope.result.Errors++
+	}
 	ids := make([]int, 0, len(scope.unseenExisting))
 	for _, existing := range scope.unseenExisting {
+		if held[existing.ID] {
+			continue
+		}
 		if pathWithinAnyRoot(existing.FilePath, protectedRoots) {
 			scope.result.MissingSkippedProtected++
 			continue
@@ -2417,6 +2441,9 @@ func mergeScanResult(dst *ScanResult, src *ScanResult) {
 // incomplete tells us nothing about whether its files exist, and hiding them
 // on that basis turns a storage blip into a library outage.
 //
+// A file still on disk that another library shares goes to that library
+// instead (handOffUnseenFiles).
+//
 // Shared by the folder scan and the scoped scan so the two cannot drift.
 func (s *Scanner) markMissingExcludingProtected(
 	ctx context.Context,
@@ -2431,6 +2458,10 @@ func (s *Scanner) markMissingExcludingProtected(
 	// A subtree or incomplete inventory may miss a move's destination.
 	protectMoves := inventoryAt.IsZero() || len(protectedRoots) != 0
 	before := optionalTime(inventoryAt)
+	held := s.handOffUnseenFiles(ctx, folderID, existingFiles, seenPaths, protectedRoots, before)
+	if len(held) > 0 {
+		result.Errors++
+	}
 	for _, existing := range existingFiles {
 		if seenPaths[existing.FilePath] {
 			continue
@@ -2441,7 +2472,7 @@ func (s *Scanner) markMissingExcludingProtected(
 		}
 		// A file already marked by an earlier scan is waiting out the removal
 		// grace period; it is not news to this scan, so it is not counted.
-		if existing.MissingSince != nil {
+		if existing.MissingSince != nil || held[existing.ID] {
 			continue
 		}
 		err := s.fileRepo.markMissing(ctx, folderID, existing.ID, existing.FilePath, now, before, protectMoves)
@@ -2460,6 +2491,32 @@ func (s *Scanner) markMissingExcludingProtected(
 		result.Missing++
 	}
 	logProtectedMissingSkips(ctx, folderID, result.MissingSkippedProtected, protectedRoots)
+}
+
+// handOffUnseenFiles gives the files a walk did not see, but that are still on
+// disk, to a library that shares and admits them. A scan calls it before it
+// retires unseen files. It returns the files the scan must leave alone because
+// they could not be checked or transferred; the next scan tries again.
+func (s *Scanner) handOffUnseenFiles(ctx context.Context, folderID int, existing []scanPresence, seenPaths map[string]bool, protectedRoots []string, before *time.Time) map[int]bool {
+	files := make(map[int]string)
+	for _, file := range existing {
+		if file.MissingSince == nil && !seenPaths[file.FilePath] && !pathWithinAnyRoot(file.FilePath, protectedRoots) {
+			files[file.ID] = file.FilePath
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	left, err := catalog.HandOffSharedFiles(ctx, s.fileRepo.Pool(), folderID, files, before)
+	if err != nil {
+		slog.ErrorContext(ctx, "scanner: handing files to an overlapping library failed", "component", "scanner",
+			"folder_id", folderID, "files", len(left), "error", err)
+	}
+	held := make(map[int]bool, len(left))
+	for _, id := range left {
+		held[id] = true
+	}
+	return held
 }
 
 // reprobeScopeRoots checks the configured children folded into a populated
@@ -2792,16 +2849,17 @@ func (s *Scanner) syncPresentStateOnce(ctx context.Context, folderID int, scope 
 			desc: "restoring folder memberships",
 			sql: `
 		INSERT INTO media_item_libraries (content_id, media_folder_id, first_seen_at)
-		SELECT DISTINCT mf.content_id, mf.media_folder_id, NOW()
-		FROM media_files mf
+		SELECT DISTINCT mf.content_id, mf.library_id, NOW()
+		FROM ` + catalog.FilesByLibrarySQL + ` mf
 		JOIN media_items mi ON mi.content_id = mf.content_id
 		WHERE mf.media_folder_id = $1` + filePredicate + `
 		  AND mf.missing_since IS NULL
 		  AND mf.content_id IS NOT NULL
 		  AND NOT EXISTS (
 			SELECT 1 FROM media_item_libraries mil
-			WHERE mil.content_id = mf.content_id AND mil.media_folder_id = mf.media_folder_id
+			WHERE mil.content_id = mf.content_id AND mil.media_folder_id = mf.library_id
 		  )
+		ORDER BY mf.content_id, mf.library_id
 		ON CONFLICT (content_id, media_folder_id) DO NOTHING
 	`,
 		},
@@ -3196,7 +3254,7 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, folder *models.
 	// A local extra (Trailers/ dir, -trailer suffix, ...) bypasses identity
 	// inference and matching entirely.
 	if candidate, isExtra := newWatchExtrasClassifier(folder.Type, folder.Paths).classify(cleanFile); isExtra {
-		stats := s.processExtraFiles(ctx, folder, []extraCandidate{candidate}, existingByPath, nil, nil)
+		stats := s.processScopedExtras(ctx, folder, []extraCandidate{candidate}, existingByPath, nil)
 		// File scans have no later folder drain to hand off a pending owner.
 		var result ScanResult
 		stats.addTo(&result)
@@ -3658,13 +3716,23 @@ func (s *Scanner) processFile(
 	var externalSubs []ExternalSubtitleInfo
 	externalSubsLoaded := false
 	externalSubsChecked := false
+	trustWalk := true
 	loadExternalSubs := func() []ExternalSubtitleInfo {
 		if externalSubsLoaded {
 			return externalSubs
 		}
 		externalSubsLoaded = true
+		// Only an unchanged video without stored subtitles takes the walk's
+		// word that it still has none.
+		detect := subtitleCache.Detect
+		stored := existingByPath[filePath]
+		trustWalk = trustWalk && stored != nil && stored.MissingSince == nil && len(stored.ExternalSubtitlePaths) == 0 &&
+			stored.FileSize == fileSize && sameFileModifiedAt(stored.FileModifiedAt, fileModifiedAt)
+		if trustWalk {
+			detect = subtitleCache.DetectUnchanged
+		}
 		var subErr error
-		externalSubs, subErr = subtitleCache.Detect(filePath)
+		externalSubs, subErr = detect(filePath)
 		if subErr != nil {
 			// Keep what was found (sidecars beside the video when only a
 			// Subs/ folder failed), but leave the set unchecked so the
@@ -3680,6 +3748,10 @@ func (s *Scanner) processFile(
 	// stores. After a failed listing it keeps the stored sidecars the scan
 	// could not see instead of storing only the ones it found.
 	externalSubsToStore := func() ([]models.ExternalSubtitle, error) {
+		if trustWalk {
+			// Another scan may have stored a subtitle since the walk.
+			trustWalk, externalSubsLoaded = false, false
+		}
 		found := externalSubtitleModels(loadExternalSubs())
 		if externalSubsChecked {
 			return found, nil
@@ -3828,7 +3900,7 @@ func (s *Scanner) processFile(
 					// preserve. Continue through the normal upsert path.
 				}
 			} else {
-				s.confirmAfterFailedProbe(ctx, folder.ID, filePath, fileSize, fileModifiedAt)
+				s.confirmLeftAlone(ctx, folder.ID, []*scanStateFile{existing})
 				return actionUnchanged, updateReasons, nil
 			}
 		}

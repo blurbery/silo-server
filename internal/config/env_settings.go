@@ -53,7 +53,9 @@ const (
 // environment. API servers (integrated and api mode) read it; proxies and
 // transcode nodes do not. A key belongs here only when setting it needs
 // nothing an admin save does beyond normalization, the cross-field checks,
-// and the guards CheckEnvironmentSettings runs.
+// and the guards CheckEnvironmentSettings runs. SILO_TRANSCODE_DIR is the
+// exception: an overlap an admin save refuses must not stop a server that
+// already runs with it.
 //
 //nolint:goconst // The table spells each key out so it reads as the contract it is.
 var envSettingVars = []EnvSettingVar{
@@ -65,6 +67,7 @@ var envSettingVars = []EnvSettingVar{
 	{"SILO_LOG_LEVEL", "server.log_level", EnvScopeStored},
 	{"SILO_LOG_FORMAT", serverLogFormatSettingKey, EnvScopeStored},
 	{"SILO_TRUSTED_PROXIES", "clientip.trusted_proxies", EnvScopeStored},
+	{"SILO_LOCAL_NETWORKS", "clientip.local_networks", EnvScopeStored},
 	{"SILO_SIGNUP_ENABLED", "signup.enabled", EnvScopeStored},
 
 	{"SILO_JELLYFIN_ENABLED", "jellyfin_compat.enabled", EnvScopeStored},

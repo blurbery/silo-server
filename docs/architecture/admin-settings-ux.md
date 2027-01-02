@@ -43,7 +43,8 @@ A setting lives on the page whose name covers it. Public signups and
 self-service password reset only work with Silo passwords, so they sit with
 password sign-in on Sign-in. Logging holds every log setting, the server log
 and the activity log retention alike. General holds what the whole server runs
-on: its name and address, the trusted proxies beside the public URL, the database pool, and Redis. Storage holds where
+on: its name and address, the trusted proxies beside the public URL, the
+networks that count as local, the database pool, and Redis. Storage holds where
 files go, including whether provider artwork is copied there. Its bucket
 sections show for S3 and Automatic. Local disk keeps avatars, diagnostics, and
 catalog artifacts in the local path, so it hides both, keeping private storage

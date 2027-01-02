@@ -44,7 +44,7 @@ COPY migrations/ migrations/
 # manifest, so the binary carries the exact bytes it was built from. It lives
 # outside internal/ because clients vendor these files.
 COPY contracts/ contracts/
-RUN --network=none go build ./internal/... ./migrations/... ./contracts/...
+RUN --network=none go build -trimpath ./internal/... ./migrations/... ./contracts/...
 COPY cmd/ cmd/
 COPY web/embed.go web/embed.go
 COPY --from=frontend_dist / web/dist
@@ -53,8 +53,8 @@ ARG BUILD_REVISION
 ARG BUILD_DIRTY=false
 ARG BUILD_NUMBER
 ARG BUILD_DATE
-RUN --network=none go build \
-    -ldflags "-X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
+RUN --network=none go build -trimpath \
+    -ldflags "-s -w -X github.com/Silo-Server/silo-server/internal/buildinfo.revisionOverride=${BUILD_REVISION} -X github.com/Silo-Server/silo-server/internal/buildinfo.dirtyOverride=${BUILD_DIRTY} -X github.com/Silo-Server/silo-server/internal/buildinfo.buildNumberOverride=${BUILD_NUMBER} -X github.com/Silo-Server/silo-server/internal/buildinfo.builtAtOverride=${BUILD_DATE}" \
     -o /silo ./cmd/silo/
 
 # Allow CI to inject a binary built with a persistent Go cache via a named
@@ -122,17 +122,18 @@ ARG INTEL_IGC_LEGACY_VERSION=1.0.17537.24
 ARG INTEL_NEO_LEGACY_VERSION=24.35.30872.36
 # internal/playback/subtitle_plain_webvtt.go writes the bytes this FFmpeg does.
 # Before a bump, run TestPlainSubRipConvertsWithoutFFmpeg with the new ffmpeg on PATH.
-ARG SILO_FFMPEG_VERSION=8.1.3-silo8
-ARG SILO_FFMPEG_SHA256_AMD64=94006c913565b6f87836387e0344d86fafdd1eac85d9cf74a84d057ff0121ea1
-ARG SILO_FFMPEG_SHA256_ARM64=bb49450970dbd0fb478d955cf240e0c568033694ee16c1cb502b4bc1e1f60149
+ARG SILO_FFMPEG_VERSION=8.1.3-silo9
+ARG SILO_FFMPEG_SHA256_AMD64=6590aa95cbd860920f7003fb738e6f6783bad16a0090eae2c8bc5892d70aff99
+ARG SILO_FFMPEG_SHA256_ARM64=ecf7831ef1146e8ad209ec42390be77ad9207c20cf37ebd6dc880ff15ad1587e
 # SHA-256 of the PGDG signing key file (primary key B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8).
 # The key comes from the same host as the packages, so pin it here.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 ARG DEPS_DATE=
 # Backups run pg_dump and pg_restore on the API server (internal/backup), and
-# pg_dump must be at least the database server's major version, so the
-# PostgreSQL 18 client comes from the PostgreSQL apt repository, as the
-# omnibus image's server does.
+# pg_dump must be at least the database server's major version. Both supported
+# majors are installed because a dump from a newer pg_dump may not restore into
+# an older server; backup.FindTools picks one per server. They come from the
+# PostgreSQL apt repository, as the omnibus image's server does.
 RUN echo "Packages as of ${DEPS_DATE:-this build}" && \
     apt-get update && \
     apt-get upgrade -y && \
@@ -144,7 +145,7 @@ RUN echo "Packages as of ${DEPS_DATE:-this build}" && \
       > /etc/apt/sources.list.d/pgdg.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-      git fonts-noto-core fonts-noto-cjk postgresql-client-18 \
+      git fonts-noto-core fonts-noto-cjk postgresql-client-18 postgresql-client-19 \
       libcgif0 libexif12 libexpat1 libglib2.0-0t64 libheif1 libhwy1t64 \
       libimagequant0 libjpeg62-turbo liblcms2-2 libpng16-16t64 librsvg2-2 libtiff6 libwebpdemux2 \
       libass9 libbluray2 libchromaprint1 libdav1d7 libdrm2 \
