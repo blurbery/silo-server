@@ -76,10 +76,10 @@ and a strong caller-bound ETag. `PUT` on that resource requires `If-Match` and a
 `triggers` array, including an empty array to disable scheduling. The database
 compares the original revision under the schedule parent lock, and every
 schedule writer advances the revision. A mismatch returns 412 with the current
-validator in `ETag` and does not retry the write. When the conflicting schedule
-is unsaved (revision zero), its validator also covers the default triggers, so
-the server reads the schedule again to build it; if that read fails, the 412
-carries no `ETag` and the client reads the schedule itself. An empty schedule
+validator in `ETag` and does not retry the write. The validator also covers the
+triggers shown, so after a conflicting save the server reads the schedule again
+to build it; if that read fails, the 412 carries no `ETag` and the client reads
+the schedule itself. An empty schedule
 remains configured across restarts rather than restoring task defaults. A plugin
 task without a persisted schedule reports the default it runs (binding trigger,
 else manifest default, else startup) at revision zero, under a validator that
@@ -100,6 +100,14 @@ schedule state are separate reads. The web editor captures the persisted schedul
 when editing begins, keeps the draft and original validator after conflicts, and
 requires explicit review and revision adoption before another submission. It
 disables both mutation retries and authentication-refresh replay.
+
+`cleanup_operational_log` and `cleanup_client_diagnostics` run at startup and at
+the interval in `opslog.cleanup_interval_minutes` and
+`diagnostics.cleanup_interval_minutes`. The diagnostics interval is capped at
+seven days. A changed setting applies when the server restarts, which also
+changes the validator. Until then, `GET` reports the interval in use. With
+several servers, restart them all. Saving a schedule with `PUT`, even an empty
+one, overrides the setting for that task.
 
 A trigger's `max_runtime_ms` bounds each run that trigger starts. When it
 elapses, the task runner cancels the run's context, the same signal a cancel
@@ -142,8 +150,10 @@ records each one that stops on the cancellation the same way; a task that
 returns its own error keeps it. It waits up to five seconds for those writes. The admin API
 reports these as ordinary failures. A task's interval counts from its last run
 that wasn't interrupted, so a run cut off by a restart runs again once due.
-Plugin tasks and `sync_watch_providers` run each firing on at most one server,
-so an overdue rerun of theirs can wait a full interval after the restart (see
+Plugin tasks, `sync_watch_providers` and `scan_libraries` run each firing on at
+most one server, so an overdue rerun of theirs can wait for the next scheduled
+time after the restart. Startup triggers of `scan_libraries` run on every server
+that starts (see
 [one run per firing](architecture/plugin-scheduled-tasks.md#one-run-per-firing)).
 At startup, a task that has never run counts its first interval from when
 its schedule was saved. For an unsaved plugin interval, the current binding

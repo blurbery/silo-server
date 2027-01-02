@@ -216,7 +216,7 @@ The foundation configures the framework rather than inheriting convenience defau
 - disables the built-in OpenAPI, documentation, and schema routes and removes the default schema-link
   response transformer; Silo serves the exact committed artifact and omits production `$schema`
   additions as specified above; and
-- sets the structured-body read deadline to 30 seconds, the server's own `ReadTimeout` baseline,
+- sets the default structured-body read deadline to 30 seconds, the server's own `ReadTimeout` baseline,
   rather than inheriting Huma's audited five-second default, which would silently supersede it.
   The deadline, its boundary, and Silo's `408` Problem Details response have integration tests.
 
@@ -328,7 +328,11 @@ The foundation is `internal/apiv2`. These facts about it are not derivable from 
   credential header is logged.
 - **The body read timeout.** `apiv2.BodyReadTimeout` is the server's 30 s `ReadTimeout`
   baseline, not Huma's 5 s default. Ratified on #135, 2026-09-02; the constant is the one
-  place to change it.
+  place to change the default. An operation that needs more time to read its
+  body sets its own `BodyReadTimeout`, as `importProfile` does (5 minutes total,
+  or 30 seconds without new bytes). It must also extend the connection's write
+  deadline past the read deadline: the listener's 120 s write timeout starts
+  with the request, so the response to a slow upload would otherwise be lost.
 - **Request IDs.** v2 sets `X-Request-ID` from the same context value `apimw.RequestID` already stored, so the request log, activity log, and the
   Problem Details `instance` name the same request.
 - **Optimistic concurrency.** An operation opts in at registration: `Guarded` (PUT, PATCH,
@@ -890,7 +894,9 @@ are part of the foundation contract.
 
 Its one per-request member is `request_origin`: the origin the request reached, serialized and
 derived exactly like the OAuth `iss` (`clientip.RequestOrigin`) — the transport scheme and `Host`,
-replaced by `X-Forwarded-Proto` and `X-Forwarded-Host` only from a configured trusted proxy. A
+replaced by `X-Forwarded-Proto` only from a configured trusted proxy or a network access
+provider with a valid ingress token, and by `X-Forwarded-Host` only from a configured trusted
+proxy. A
 client that must not send credentials to an origin it did not configure (the Roku client follows
 redirects silently and re-sends a request body on 307) compares it with its configured origin
 before signing in. Because of that member the response is `Cache-Control: private, no-cache`, so a
@@ -2176,7 +2182,8 @@ The bundled web client reads discovery and creates media requests through v2.
 creation time and unique request ID descending. Its signed cursor binds the account,
 profile, filters and ordering; deleting an emitted request or inserting a newer one
 does not shift continuation. Request lists belong to the account; profile gates still
-apply to every call. Provider discovery retains the provider's page numbers.
+apply to every call. Provider discovery retains the provider's page numbers. A person's
+titles outside the library (`listPersonMissingTitles`) page by a signed cursor instead.
 
 `POST /api/v2/requests` is non-retryable after an uncertain response. The database
 prevents concurrent active requests for the same media, but terminal requests no

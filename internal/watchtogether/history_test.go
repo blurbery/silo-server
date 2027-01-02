@@ -33,7 +33,7 @@ func historyPG(t *testing.T) *pgxpool.Pool {
 		CREATE TABLE episodes (content_id text PRIMARY KEY, series_id text, season_number int, episode_number int,
 		    file_season_number int, file_episode_number int, unlisted boolean DEFAULT false, metadata_source text);
 		CREATE TABLE episode_libraries (episode_id text);
-		CREATE TABLE media_files (id int PRIMARY KEY, content_id text, episode_id text, duration bigint DEFAULT 120,
+		CREATE TABLE media_files (id int PRIMARY KEY, shared_library_ids int[] NOT NULL DEFAULT '{}', content_id text, episode_id text, duration bigint DEFAULT 120,
 		    multi_episode_start int, multi_episode_end int, missing_since timestamptz, media_folder_id int DEFAULT 3,
 		    presentation_part_index int, presentation_part_total int, resolution text);
 		INSERT INTO media_items VALUES ('series',NULL);
@@ -243,6 +243,37 @@ func TestPrivateResumeBelongsToHostUntilPlayback(t *testing.T) {
 		if !ok || snap.ResumePositionSeconds != want {
 			t.Errorf("socket role %v received resume %v, want %v", snap.SelfRole, snap.ResumePositionSeconds, want)
 		}
+	}
+}
+
+// Staging a title from a library that does not hold it still resumes where the
+// group stopped. The resume lookup reads any catalog error as no saved place,
+// so passing it the ignored library would lose the place silently.
+func TestStagingFromAnotherLibraryKeepsTheGroupsPlacePG(t *testing.T) {
+	now := time.Now().UTC()
+	ctx := t.Context()
+	pool := historyPG(t)
+	room := lobbyRoom(now)
+	s := newServiceForTest(now, &stubRepo{room: room}, nil, nil, NewCatalogSelectionResolver(libraryRoomWatchDetail{}))
+	t.Cleanup(s.Close)
+	repo := NewRepository(pool)
+	s.repo = repo
+	s.SetHistoryScopeResolver(historyScopes{})
+	if _, err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Connect(ctx, room.ID, 7, "host", new(recordingConn)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO media_files(id,content_id) VALUES(7,'movie-1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO watch_together_history(user_id,profile_id,group_key,unit_id,content_id,file_id,duration_seconds,position_seconds,completed,updated_at) VALUES(7,'host',$1,'movie-1','movie-1',7,120,50,false,now())`, historyGroup([]MemberSummary{{UserID: 7, ProfileID: "host"}})); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.StageItem(ctx, room.ID, 7, "host", SelectItemInput{ContentID: "movie-1", LibraryID: new(2)})
+	if err != nil || got.ResumePositionSeconds != 50 {
+		t.Fatalf("staged from another library: resume at %g, error = %v; want 50", got.ResumePositionSeconds, err)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Silo-Server/silo-server/internal/ctxerr"
 	"github.com/Silo-Server/silo-server/internal/fspath"
 
 	"github.com/Silo-Server/silo-server/internal/config"
@@ -157,19 +159,21 @@ func (h *PlaybackHandler) requireCompatChildHLSRoute(w http.ResponseWriter, play
 // than the native global playback default so the first requested HLS chunk and
 // the near-head follow-up segments arrive quickly enough for browser playback.
 const (
-	compatSegmentDuration      = 2
-	compatHLSPathSegment       = "hls"
-	compatAudioV2PathSegment   = "audio-v2"
-	compatRemuxV1PathSegment   = "remux-v1"
-	compatRemuxTSV1PathSegment = "remux-ts-v1"
-	compatRemuxDVV1PathSegment = "remux-dv-v1"
-	compatHEVCV1PathSegment    = "hevc-v1"
+	compatSegmentDuration        = 2
+	compatHLSPathSegment         = "hls"
+	compatAudioV2PathSegment     = "audio-v2"
+	compatRemuxV1PathSegment     = "remux-v1"
+	compatRemuxTSV1PathSegment   = "remux-ts-v1"
+	compatRemuxDVV1PathSegment   = "remux-dv-v1"
+	compatRemuxHVC1V1PathSegment = "remux-hvc1-v1"
+	compatHEVCV1PathSegment      = "hevc-v1"
 )
 
 type compatAudioV2RouteContextKey struct{}
 type compatRemuxV1RouteContextKey struct{}
 type compatRemuxTSV1RouteContextKey struct{}
 type compatRemuxDVV1RouteContextKey struct{}
+type compatRemuxHVC1V1RouteContextKey struct{}
 type compatHEVCV1RouteContextKey struct{}
 
 func withCompatAudioV2Route(r *http.Request) *http.Request {
@@ -208,6 +212,15 @@ func isCompatRemuxDVV1Route(r *http.Request) bool {
 	return marked
 }
 
+func withCompatRemuxHVC1V1Route(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), compatRemuxHVC1V1RouteContextKey{}, true))
+}
+
+func isCompatRemuxHVC1V1Route(r *http.Request) bool {
+	marked, _ := r.Context().Value(compatRemuxHVC1V1RouteContextKey{}).(bool)
+	return marked
+}
+
 func withCompatHEVCV1Route(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), compatHEVCV1RouteContextKey{}, true))
 }
@@ -224,6 +237,7 @@ func validateCompatHLSRoute(w http.ResponseWriter, r *http.Request, source Playb
 		isCompatAudioV2Route(r) == compatHLSUsesAudioV2Route(source) &&
 		isCompatRemuxV1Route(r) == compatHLSUsesRemuxV1Route(source) &&
 		isCompatRemuxDVV1Route(r) == compatHLSUsesRemuxDVV1Route(source) &&
+		isCompatRemuxHVC1V1Route(r) == compatHLSUsesRemuxHVC1V1Route(source) &&
 		isCompatRemuxTSV1Route(r) == compatHLSUsesRemuxTSV1Route(source) {
 		return true
 	}
@@ -282,6 +296,9 @@ func compatHLSRoutePathSegment(source PlaybackMediaSource) string {
 	if compatHLSUsesRemuxDVV1Route(source) {
 		return compatRemuxDVV1PathSegment
 	}
+	if compatHLSUsesRemuxHVC1V1Route(source) {
+		return compatRemuxHVC1V1PathSegment
+	}
 	if compatHLSUsesRemuxTSV1Route(source) {
 		return compatRemuxTSV1PathSegment
 	}
@@ -295,7 +312,8 @@ func compatHLSRoutePathSegment(source PlaybackMediaSource) string {
 }
 
 func compatHLSUsesAudioV2Route(source PlaybackMediaSource) bool {
-	return !source.HLSRemuxMPEGTS && !compatHLSUsesRemuxDVV1Route(source) && !compatHLSUsesHEVCV1Route(source) && compatHLSRequiresAudioV2(source)
+	return !source.HLSRemuxMPEGTS && !compatHLSUsesRemuxDVV1Route(source) && !compatHLSUsesRemuxHVC1V1Route(source) &&
+		!compatHLSUsesHEVCV1Route(source) && compatHLSRequiresAudioV2(source)
 }
 
 func compatHLSUsesRemuxTSV1Route(source PlaybackMediaSource) bool {
@@ -310,7 +328,7 @@ func compatHLSUsesHEVCV1Route(source PlaybackMediaSource) bool {
 }
 
 func compatHLSUsesRemuxV1Route(source PlaybackMediaSource) bool {
-	return !source.HLSRemuxMPEGTS && !compatHLSUsesRemuxDVV1Route(source) && compatHLSUsesAudioCopyV1(source)
+	return !source.HLSRemuxMPEGTS && !compatHLSUsesRemuxDVV1Route(source) && !compatHLSUsesRemuxHVC1V1Route(source) && compatHLSUsesAudioCopyV1(source)
 }
 
 // compatHLSUsesRemuxDVV1Route gives the Dolby Vision strip its own route. A
@@ -320,6 +338,13 @@ func compatHLSUsesRemuxV1Route(source PlaybackMediaSource) bool {
 // audio-v2, which every binary serving it also implements.
 func compatHLSUsesRemuxDVV1Route(source PlaybackMediaSource) bool {
 	return source.DVStripToHDR10 && compatHLSCopiesVideo(source)
+}
+
+// compatHLSUsesRemuxHVC1V1Route gives a copy the client takes only as hvc1 its
+// own route for the same reason: a binary that predates HLSRemuxHVC1 would copy
+// it as hev1. The segment also subsumes remux-v1 and audio-v2.
+func compatHLSUsesRemuxHVC1V1Route(source PlaybackMediaSource) bool {
+	return source.HLSRemuxHVC1 && compatHLSCopiesVideo(source)
 }
 
 func compatHLSCopiesVideo(source PlaybackMediaSource) bool {
@@ -351,11 +376,11 @@ const compatContainerTS = "ts"
 // players can play the audio of an fMP4 copy silently (JellyRock issue #573),
 // and Roku clients list their MPEG-TS transcoding profile first, as Jellyfin
 // would use it. The copy was negotiated for fMP4, so the profile's MPEG-TS
-// rules must accept the same video and audio. The Dolby Vision strip keeps
-// fMP4, which its hvc1 output needs.
+// rules must accept the same video and audio. The Dolby Vision strip and a
+// copy the client takes only as hvc1 keep fMP4, which that entry needs.
 func compatRokuMPEGTS(userAgent string, profile DeviceProfile, source PlaybackMediaSource) bool {
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(userAgent)), "roku/") ||
-		!compatHLSCopiesVideo(source) || source.DVStripToHDR10 {
+		!compatHLSCopiesVideo(source) || source.DVStripToHDR10 || source.HLSRemuxHVC1 {
 		return false
 	}
 	if source.TranscodeAudio {
@@ -407,6 +432,13 @@ func compatRecipeFileID(playSession *PlaybackSession, source PlaybackMediaSource
 	return fileID
 }
 
+// compatSampleEntryMatches reports whether a running or recorded copy has the
+// hvc1 entry its client requires. A server older than HLSRemuxHVC1 starts the
+// copy without it.
+func compatSampleEntryMatches(entry string, source PlaybackMediaSource) bool {
+	return !source.HLSRemuxHVC1 || entry == playback.VideoSampleEntryHVC1
+}
+
 func compatRecipeMatchesSource(recipe *playback.RecipeCard, source PlaybackMediaSource) bool {
 	return recipe != nil &&
 		recipe.MediaFileID == source.FileID &&
@@ -416,6 +448,7 @@ func compatRecipeMatchesSource(recipe *playback.RecipeCard, source PlaybackMedia
 		recipe.SourceAudioChannels == compatHLSRecipeSourceAudioChannels(source) &&
 		recipe.CopyVideoMPEGTS == source.HLSRemuxMPEGTS &&
 		(!compatHLSCopiesVideo(source) || recipe.KeyframePlaylist == source.KeyframePlaylist) &&
+		compatSampleEntryMatches(recipe.VideoSampleEntry, source) &&
 		recipe.SubtitleBurnIn == source.SubtitleBurnIn && (!source.SubtitleBurnIn || (recipe.SubtitleTrackIndex == source.SubtitleTrackIndex && recipe.SubtitleCodec == source.SubtitleCodec)) &&
 		(source.TargetBitrateKbps == 0 || recipe.TargetBitrateKbps == source.TargetBitrateKbps) &&
 		(source.TargetResolution == "" || recipe.TargetResolution == source.TargetResolution)
@@ -490,6 +523,18 @@ func (h *PlaybackHandler) HandleRemuxDVV1HLSManifest(w http.ResponseWriter, r *h
 
 func (h *PlaybackHandler) HandleRemuxDVV1HLSSegment(w http.ResponseWriter, r *http.Request) {
 	h.HandleHLSSegment(w, withCompatRemuxDVV1Route(r))
+}
+
+func (h *PlaybackHandler) HandleRemuxHVC1V1MasterManifest(w http.ResponseWriter, r *http.Request) {
+	h.HandleMasterManifest(w, withCompatRemuxHVC1V1Route(r))
+}
+
+func (h *PlaybackHandler) HandleRemuxHVC1V1HLSManifest(w http.ResponseWriter, r *http.Request) {
+	h.HandleHLSManifest(w, withCompatRemuxHVC1V1Route(r))
+}
+
+func (h *PlaybackHandler) HandleRemuxHVC1V1HLSSegment(w http.ResponseWriter, r *http.Request) {
+	h.HandleHLSSegment(w, withCompatRemuxHVC1V1Route(r))
 }
 
 func (h *PlaybackHandler) HandleHEVCV1MasterManifest(w http.ResponseWriter, r *http.Request) {
@@ -920,18 +965,53 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 	requiredToneMapMode := tonemap.Mode("")
 	excludedNodes := make(map[string]struct{})
 	excludedShapes := make(map[string]struct{})
+	if compatRemoteWorkerURL(playSession) != "" && !compatRecipeMatchesSource(playSession.Recipe, *source) {
+		// An audio switch stores its track before it restarts the worker.
+		// Let one that is under way finish.
+		switched := make(chan struct{})
+		go func(key string) {
+			h.tm.LockSessionLifecycle(key)()
+			close(switched)
+		}(compatAudioSelectionLock(playSession.ID))
+		select {
+		case <-switched:
+		case <-r.Context().Done():
+			writeCompatTranscodeError(w, playback.ErrManifestNotReady)
+			return
+		}
+		if playSession = h.currentCompatPlay(playSession); playSession != nil {
+			source = findMediaSource(playSession, source.ID)
+		}
+		if playSession == nil || source == nil {
+			writeCompatUpstreamError(w, errUpstreamReplaced)
+			return
+		}
+	}
+	if node := compatRemoteWorkerURL(playSession); node != "" {
+		if health, ok := h.NodePlanner.(compatTranscodeNodeHealth); ok && !health.TranscodeNodeHealthy(node) {
+			// The worker died since the last request. Move the stream as a
+			// segment request would, rather than start the play over.
+			if playSession = h.moveRunningCompatWorker(r.Context(), playSession, node); playSession == nil {
+				writeCompatUpstreamError(w, errUpstreamReplaced)
+				return
+			}
+			excludedNodes[strings.TrimRight(node, "/")] = struct{}{}
+		}
+	}
 	localRouteSelected := false
 	localRoutingWorkload := noderouting.Workload("")
 	routingPolicy := h.playbackRoutingPolicy()
 	var lastPreparationErr error
-	var stoppedNode string
 	for attempts := 0; attempts < 32; attempts++ {
-		decision, routeErr := h.resolveCompatHLSRouteWithPolicy(r.Context(), upstreamSession, file, *source, requiredToneMapMode, excludedNodes, excludedShapes, routingPolicy)
+		decision, running := h.runningCompatRoute(r.Context(), playSession, *source, excludedNodes, excludedShapes, routingPolicy)
+		var routeErr error
+		if !running {
+			decision, routeErr = h.resolveCompatHLSRouteWithPolicy(r.Context(), upstreamSession, file, *source, requiredToneMapMode, excludedNodes, excludedShapes, routingPolicy)
+		}
 		if routeErr != nil {
 			// A sibling can publish a worker during discovery, even after
 			// this reader had to abandon a different node.
 			if requestErr := r.Context().Err(); requestErr != nil && errors.Is(routeErr, requestErr) {
-				h.forgetStoppedCompatWorker(r.Context(), playSession, *source, stoppedNode)
 				writeCompatTranscodeError(w, playback.ErrManifestNotReady)
 				return
 			}
@@ -940,6 +1020,14 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if !decision.Selected() {
+			if _, serving := h.runningCompatWorker(playSession, excludedNodes); serving {
+				// Only the way to the worker is full or down. The stream still
+				// runs, so the player can ask again.
+				w.Header().Set("Retry-After", "5")
+				writeError(w, http.StatusServiceUnavailable, compatRouteOutcomeCode(decision.Outcome),
+					"The running transcode has no available route right now")
+				return
+			}
 			h.teardownPlaySession(context.WithoutCancel(r.Context()), playSession, nil, nil)
 			if lastPreparationErr != nil {
 				writeCompatTranscodeError(w, lastPreparationErr)
@@ -964,7 +1052,10 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 		tcNode := plan.TranscodeNode
 		initialSeekSeconds, _ := compatInitialTranscodePosition(*source, h.compatSegmentDuration(), playSession.InitialSeekSeconds)
 		remoteNodeURL := tcNode.URL
-		startErr := h.startRemoteTranscodeWithToneMapMode(r.Context(), playSession.ID, playSession.UpstreamSessionID, *source, file, initialSeekSeconds, tcNode.URL, requiredToneMapMode, false)
+		var startErr error
+		if !running {
+			startErr = h.startRemoteTranscodeWithToneMapMode(r.Context(), playSession.ID, playSession.UpstreamSessionID, *source, file, initialSeekSeconds, tcNode.URL, requiredToneMapMode, false)
+		}
 		if errors.Is(startErr, errRemoteStartAdoptedLocal) {
 			// Route resolution reserved the remote candidate before the concurrent
 			// local winner was observed. Neither the allowed local continuation nor
@@ -1032,6 +1123,10 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 					ExecutionNodeID: executionNodeID, ExecutionNodeURL: remoteNodeURL,
 					Egress: string(noderouting.EgressProxy), EgressNodeID: plan.ProxyNode.ID, EgressNodeURL: plan.ProxyNode.URL,
 				}); err != nil {
+					if errors.Is(err, errUpstreamReplaced) {
+						writeCompatUpstreamError(w, err)
+						return
+					}
 					h.teardownPlaySession(context.WithoutCancel(r.Context()), playSession, nil, nil)
 					writeError(w, http.StatusInternalServerError, "ServerError", "Failed to bind playback route")
 					return
@@ -1058,9 +1153,23 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 				writeCompatTranscodeError(w, playback.ErrManifestNotReady)
 				return
 			}
-			stoppedNode = remoteNodeURL
+			if running && nodepool.IsConnectFailure(relayErr) && len(excludedNodes) < compatMaxMoveHops {
+				moved := h.moveRunningCompatWorker(r.Context(), playSession, remoteNodeURL, slices.Collect(maps.Keys(excludedNodes))...)
+				if moved == nil {
+					writeCompatUpstreamError(w, errUpstreamReplaced)
+					return
+				}
+				excludedNodes[strings.TrimRight(remoteNodeURL, "/")] = struct{}{}
+				if !sameCompatNode(compatRemoteWorkerURL(moved), remoteNodeURL) {
+					playSession = moved
+					continue
+				}
+			}
+			if !h.stopFailedCompatWorker(r.Context(), playSession, *source, remoteNodeURL, relayErr) {
+				writeCompatUpstreamError(w, errUpstreamReplaced)
+				return
+			}
 			lastPreparationErr = relayErr
-			h.tm.StopRemoteTranscodeAfterFailure(playSession.UpstreamSessionID, remoteNodeURL, relayErr)
 			h.releaseCompatSessionReservation(playSession.UpstreamSessionID)
 			excludedNodes[strings.TrimRight(remoteNodeURL, "/")] = struct{}{}
 			continue
@@ -1069,6 +1178,10 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 			Workload: string(decision.Shape.Workload), Execution: string(noderouting.ExecutionTranscode),
 			ExecutionNodeID: executionNodeID, ExecutionNodeURL: remoteNodeURL, Egress: string(noderouting.EgressAPI),
 		}); err != nil {
+			if errors.Is(err, errUpstreamReplaced) {
+				writeCompatUpstreamError(w, err)
+				return
+			}
 			h.teardownPlaySession(context.WithoutCancel(r.Context()), playSession, nil, nil)
 			writeError(w, http.StatusInternalServerError, "ServerError", "Failed to bind playback route")
 			return
@@ -1110,13 +1223,132 @@ func (h *PlaybackHandler) HandleMasterManifest(w http.ResponseWriter, r *http.Re
 	writeCompatMasterManifest(w, r, manifest, playSession, *source, h.compatSegmentDuration())
 }
 
-// A failed relay has already stopped its worker. If the next route
-// lookup is canceled, prevent a retry from adopting that worker without
-// dropping the play or a replacement that another reader published.
-func (h *PlaybackHandler) forgetStoppedCompatWorker(ctx context.Context, play *PlaybackSession, source PlaybackMediaSource, node string) {
-	if node == "" {
-		return
+// compatRemoteWorkerURL is the node play's published transcode runs on, if any.
+// The route is unset until the first playlist is served.
+func compatRemoteWorkerURL(play *PlaybackSession) string {
+	if !play.TranscodeStarted || play.Recipe == nil ||
+		play.RoutingAssignment != nil && play.RoutingAssignment.Execution != string(noderouting.ExecutionTranscode) {
+		return ""
 	}
+	return play.Recipe.TranscodeNodeURL
+}
+
+// currentCompatPlay returns play as stored now, or nil once it streams
+// something else.
+func (h *PlaybackHandler) currentCompatPlay(play *PlaybackSession) *PlaybackSession {
+	if current := h.refreshPlaySession(play); current.UpstreamSessionID == play.UpstreamSessionID {
+		return current
+	}
+	return nil
+}
+
+// moveRunningCompatWorker moves play's transcode off a dead node and returns
+// currentCompatPlay, which still names that node if nothing else can take it.
+func (h *PlaybackHandler) moveRunningCompatWorker(ctx context.Context, play *PlaybackSession, node string, failed ...string) *PlaybackSession {
+	if _, err := h.moveCompatTranscodeOffNode(ctx, play.UpstreamSessionID, node, failed...); err != nil {
+		slog.InfoContext(ctx, "could not move a transcode off its dead node", "component", "jellycompat",
+			"playback_session_id", play.UpstreamSessionID, "error", logredact.SanitizeText(err.Error()))
+	}
+	return h.currentCompatPlay(play)
+}
+
+// runningCompatWorker returns the healthy node that already runs play's
+// transcode. A drained node runs no session, so its recorded job is gone.
+func (h *PlaybackHandler) runningCompatWorker(play *PlaybackSession, excluded map[string]struct{}) (*nodepool.Node, bool) {
+	nodeURL := compatRemoteWorkerURL(play)
+	if nodeURL == "" || play.Recipe.SessionID != play.UpstreamSessionID || h.tm.GetTranscodeSession(play.UpstreamSessionID) != nil {
+		return nil, false
+	}
+	if _, failed := excluded[strings.TrimRight(nodeURL, "/")]; failed {
+		return nil, false
+	}
+	planner, ok := h.NodePlanner.(interface {
+		compatTranscodeNodeLookup
+		compatTranscodeNodeHealth
+		compatTranscodeNodeDrain
+	})
+	if !ok || !planner.TranscodeNodeHealthy(nodeURL) || planner.TranscodeNodeDrained(nodeURL) {
+		return nil, false
+	}
+	return planner.TranscodeNodeByURL(nodeURL)
+}
+
+// runningCompatRoute returns a legal route to the worker that already runs
+// source for play, over the proxy the play was given or through this server.
+// The worker and the proxy count this play in their job reports, so asking
+// the planner for a slot would refuse a play its own stream once they are full.
+// The decision is unselected when no proxy can serve that worker for now.
+func (h *PlaybackHandler) runningCompatRoute(ctx context.Context, play *PlaybackSession, source PlaybackMediaSource, excludedNodes, excludedShapes map[string]struct{}, policy config.PlaybackRoutingPolicy) (noderouting.Decision, bool) {
+	worker, ok := h.runningCompatWorker(play, excludedNodes)
+	if !ok || !compatRecipeMatchesSource(play.Recipe, source) || playback.ValidateCopyFMP4RecipeCard(*play.Recipe) != nil {
+		return noderouting.Decision{}, false
+	}
+	// Another API server may have started or moved the worker.
+	if upstream, err := h.sessionMgr.GetSession(play.UpstreamSessionID); err != nil {
+		return noderouting.Decision{}, false
+	} else if !sameCompatNode(upstream.TranscodeNodeURL, worker.URL) &&
+		h.sessionMgr.SetTranscodeNodeURL(play.UpstreamSessionID, worker.URL) != nil {
+		return noderouting.Decision{}, false
+	}
+	workload, delivery := noderouting.WorkloadRemux, noderouting.DeliveryHLSRemux
+	if !compatHLSCopiesVideo(source) {
+		workload, delivery = noderouting.WorkloadVideoTranscode, noderouting.DeliveryHLSVideo
+	}
+	legal, err := noderouting.Candidates(noderouting.Request{
+		Workload: workload, Delivery: delivery, Policy: policy, ProxyAllowed: h.JWTSecret != "",
+	})
+	if err != nil {
+		return noderouting.Decision{}, false
+	}
+	var egress string
+	if play.RoutingAssignment != nil {
+		egress = play.RoutingAssignment.Egress
+	}
+	// The play's other playlists and segments keep to the egress it has, so
+	// leave it only when it is gone.
+	viaProxy := false
+	for _, stay := range []bool{true, false} {
+		for _, shape := range legal.Candidates {
+			if _, excluded := excludedShapes[shape.ID]; excluded || shape.Execution != noderouting.ExecutionTranscode ||
+				(string(shape.Egress) == egress) != stay {
+				continue
+			}
+			plan := nodepool.Plan{TranscodeNode: worker}
+			if shape.Egress == noderouting.EgressProxy {
+				viaProxy = true
+				if plan.ProxyNode = h.compatProxyForWorker(ctx, play, worker, source.Version.Bitrate); plan.ProxyNode == nil {
+					continue
+				}
+			}
+			return noderouting.Decision{Shape: shape, Plan: plan, Outcome: noderouting.OutcomeSelected}, true
+		}
+	}
+	return noderouting.Decision{Outcome: noderouting.OutcomeCapacityUnavailable}, viaProxy
+}
+
+// compatProxyForWorker returns the proxy play streams through, whose report
+// counts it already, or else one with room for it beside worker.
+func (h *PlaybackHandler) compatProxyForWorker(ctx context.Context, play *PlaybackSession, worker *nodepool.Node, bitrateKbps int) *nodepool.Node {
+	path := netaccess.PathFromContext(ctx)
+	if pool, ok := h.NodePlanner.(compatProxyNodeLookup); ok && play.RoutingAssignment != nil {
+		proxy, found := pool.ProxyNodeByURL(play.RoutingAssignment.EgressNodeURL)
+		if found && proxy.Healthy && proxy.Enabled && proxy.ClientURLFor(path) != "" {
+			return proxy
+		}
+	}
+	return noderouting.AdaptSessionPlanner(h.NodePlanner).PlanRoute(nodepool.RouteRequest{
+		SessionID: play.UpstreamSessionID, EstimatedBitrateKbps: bitrateKbps, NeedsProxy: true,
+		RunningTranscodeURL: worker.URL, ProxyEligible: nodepool.ClientReachableVia(path, nil),
+	}).ProxyNode
+}
+
+// stopFailedCompatWorker stops a worker whose playlist failed and clears it, so
+// the next node does not adopt its job. It reports false, and changes nothing,
+// when another request has stopped the play or moved it elsewhere.
+func (h *PlaybackHandler) stopFailedCompatWorker(ctx context.Context, play *PlaybackSession, source PlaybackMediaSource, node string, failure error) bool {
+	// A start that follows the clearing must not meet the stop.
+	unlock := h.tm.LockSessionLifecycle(compatRemoteStartLock(play.UpstreamSessionID))
+	defer unlock()
 	err := h.playbackStore.Update(play.ID, func(current *PlaybackSession) error {
 		if current.Terminal || current.UpstreamSessionID != play.UpstreamSessionID ||
 			!compatRecipeMatchesSource(current.Recipe, source) || current.Recipe.SessionID != play.UpstreamSessionID ||
@@ -1128,9 +1360,14 @@ func (h *PlaybackHandler) forgetStoppedCompatWorker(ctx context.Context, play *P
 		current.RoutingAssignment = nil
 		return nil
 	})
-	if err != nil && !errors.Is(err, errUpstreamReplaced) && !errors.Is(err, ErrSessionNotFound) {
-		slog.WarnContext(ctx, "clear stopped transcode worker", "component", "jellycompat", "error", logredact.SanitizeText(err.Error()))
+	if errors.Is(err, errUpstreamReplaced) || errors.Is(err, ErrSessionNotFound) {
+		return false
 	}
+	if err != nil {
+		slog.WarnContext(ctx, "clear failed transcode worker", "component", "jellycompat", "error", logredact.SanitizeText(err.Error()))
+	}
+	h.tm.StopRemoteTranscodeAfterFailure(play.UpstreamSessionID, node, failure)
+	return true
 }
 
 func writeCompatTranscodeError(w http.ResponseWriter, err error) {
@@ -2159,6 +2396,10 @@ func (h *PlaybackHandler) cleanupPlaySession(
 	transcodeNodeURL string,
 ) {
 	h.tm.CloseTranscodeSession(playSession.UpstreamSessionID, transcodeNodeURL)
+	if playSession.Recipe != nil && !sameCompatNode(playSession.Recipe.TranscodeNodeURL, transcodeNodeURL) {
+		// Another API server started or moved the worker.
+		h.tm.StopRemoteTranscode(playSession.UpstreamSessionID, playSession.Recipe.TranscodeNodeURL)
+	}
 	if h.sessionMgr != nil {
 		// The play is over, so finish rather than stop the native session: its
 		// finish hook records the play in watch and admin history. Mid-play
@@ -2616,7 +2857,7 @@ func (h *PlaybackHandler) syncSessionsNow(ctx context.Context, reason string) {
 	ctx, cancel := context.WithTimeout(ctx, compatSessionSyncTimeout)
 	defer cancel()
 	if err := h.SessionSyncer.SyncNow(ctx); err != nil {
-		slog.ErrorContext(ctx, "jellycompat: failed to sync sessions", "component", "jellycompat", "reason", reason, "error", err)
+		slog.Log(ctx, ctxerr.LogLevel(ctx, err, slog.LevelError), "jellycompat: failed to sync sessions", "component", "jellycompat", "reason", reason, "error", err)
 	}
 }
 
@@ -2771,6 +3012,7 @@ func (h *PlaybackHandler) handlePlaybackReport(w http.ResponseWriter, r *http.Re
 	}
 	if refreshTasteProfile && playSession.ItemID != "" {
 		notifySignalsChanged(r.Context(), h.signalsNotifier, session.StreamAppUserID, session.ProfileID)
+		publishProfileChange(r.Context(), h.events, session)
 	}
 	// ID-less players still supply a final resume sample on Stopped. Persist
 	// it above, but do not use an item/source match to tear down a play: a
@@ -3543,7 +3785,7 @@ func (h *PlaybackHandler) ensureTranscodeSessionWithToneMapMode(
 	}
 	if compatHLSCopiesVideo(source) {
 		opts.TargetCodecVideo = compatCopyCodec
-		opts.VideoSampleEntry, opts.VideoBitstreamFilter = compatCopyVideoRecipe(source, file.PrimaryDVProfile())
+		opts.VideoSampleEntry, opts.VideoBitstreamFilter = compatCopyVideoRecipe(source, file)
 		opts.CopyVideoMPEGTS = source.HLSRemuxMPEGTS
 		opts.KeyframePlaylist = source.KeyframePlaylist
 	}
@@ -3890,6 +4132,7 @@ func compatLiveTranscodeMatchesAudioSource(transcodeSession *playback.TranscodeS
 		opts.SourceAudioChannels == compatHLSRecipeSourceAudioChannels(source) &&
 		opts.CopyVideoMPEGTS == source.HLSRemuxMPEGTS &&
 		(!compatHLSCopiesVideo(source) || opts.KeyframePlaylist == source.KeyframePlaylist) &&
+		compatSampleEntryMatches(opts.VideoSampleEntry, source) &&
 		opts.SubtitleBurnIn == source.SubtitleBurnIn && (!source.SubtitleBurnIn || (opts.SubtitleTrackIndex == source.SubtitleTrackIndex && opts.SubtitleCodec == source.SubtitleCodec)) &&
 		(source.TargetBitrateKbps == 0 || opts.TargetBitrateKbps == source.TargetBitrateKbps) &&
 		(source.TargetResolution == "" || opts.TargetResolution == source.TargetResolution)
@@ -4035,6 +4278,10 @@ func (h *PlaybackHandler) applyReportedAudioSelection(ctx context.Context, playS
 	return playSession, true
 }
 
+func compatAudioSelectionLock(playSessionID string) string {
+	return "compat-audio-selection\x00" + playSessionID
+}
+
 func (h *PlaybackHandler) applyCompatAudioSelection(
 	ctx context.Context,
 	playSession *PlaybackSession,
@@ -4046,7 +4293,7 @@ func (h *PlaybackHandler) applyCompatAudioSelection(
 		return nil, nil, false, ErrSessionNotFound
 	}
 	if h.tm != nil {
-		unlock := h.tm.LockSessionLifecycle("compat-audio-selection\x00" + playSession.ID)
+		unlock := h.tm.LockSessionLifecycle(compatAudioSelectionLock(playSession.ID))
 		defer unlock()
 		if current, ok := h.playbackStore.Get(playSession.ID); ok {
 			playSession = current

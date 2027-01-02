@@ -78,7 +78,20 @@ same file returning, within the grace restores the title as it was:
   probe, the scanner creates a separate item and skips grouping the new file
   with any existing format. The file keeps its group key for later imports.
   A different format normally follows ordinary ebook grouping and gets a new
-  file row, so progress stays on the original file. A rename that changes a
+  file row, so progress stays on the original file. When that file's row is
+  deleted while the title keeps another ebook file, the reading place moves to
+  that file: progress and its time stay, and the exact position becomes the
+  same fraction of the book, or the beginning for a finished or unstarted book
+  (`catalog.KeepReadingPlacesCTE`). If every other file is locked at that moment
+  by another deletion, a hand-off to another library, a rename, or an admin's
+  edit, the place is lost with the deleted file. Changing an ebook library to a
+  video library also deletes its old file rows without moving places, even if
+  the title has a file in another library. That happens on the next scan after
+  its paths are replaced, or when the old paths are empty and cleanup is
+  confirmed. When paths are replaced, a file outside the library's current paths
+  that another library also covers is handed to that library first and keeps its
+  places; only files that no other library takes over are deleted. That hand-off
+  doesn't apply to confirmed cleanup of empty paths. A rename that changes a
   filename-derived title or folder-derived author changes the title-and-author
   identity. A case-only rename on case-insensitive storage leaves the old
   spelling readable. In either case the scanner makes a new file row and the
@@ -419,6 +432,17 @@ single-file scan writes an unchanged file's
 sighting (`ConfirmPresent`) only while some full scan holds the lock, and
 otherwise only checks that the row is still present. Rewriting every
 unchanged row on each subtree scan would update every index on `media_files`.
+
+When library folders overlap, a path still has one `media_files` row, owned by
+the last library to scan it (`media_folder_id`). `shared_library_ids` keeps the
+other libraries that scanned it, and file access accepts either
+(`catalog.FileInLibraries` and its SQL form). Only the owner marks the file
+missing. Before it does, a file its walk did not see but that is still on disk,
+as after a new ignore rule, goes to a library that shares and admits it
+(`catalog.HandOffSharedFiles`). A library's full scan drops its claim on files that are gone from disk
+or that its folders or ignore rules no longer admit, except under a root it could
+not reach or that is empty, as a dropped mount leaves it. A moved file keeps only the claims of libraries whose folders contain
+the new path.
 
 During a rolling upgrade an older node ignores these keys. Its scans behave
 as before this change: its trash sweep can delete a held source, and the move

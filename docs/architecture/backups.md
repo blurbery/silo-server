@@ -71,8 +71,14 @@ the private bucket ([Destinations](#destinations), [Encryption](#encryption)).
   listed but could not be read (a timeout, a destination error), or that
   holds more objects than a listing reads of it (below), is `unreadable`:
   listed with that status and the `backup_unreadable` warning, never
-  rotated, not counted toward `backup.keep`, and never swept. A failed or
-  capped listing skips rotation and the sweep for that run.
+  rotated, not counted toward `backup.keep`, and never swept. The sweep
+  also leaves a folder alone if any object lacks a modification time.
+  Silo lists the backups and sweeps before checking free space, including
+  before an upgrade. If that listing fails or reaches its cap, the backup
+  stops before deleting anything. After writing the manifest, Silo lists
+  the backups again. A failed or capped second listing skips rotation and
+  the second sweep. Incomplete backups from the last day can still leave
+  too little space for the next backup.
 - **Listings are bounded.** Anyone who can write a bucket, or answer for its
   endpoint, could otherwise hold enough keys, or page without end, to
   exhaust the server's memory on every scheduled backup. Every listing pages
@@ -192,9 +198,10 @@ path (every Silo that writes manifests signs them):
    names exists (and, for a bucket, where backups are encrypted, the confirmed
    key check value is this server's; see [Encryption](#encryption)), its id
    is reserved, `pg_dump` and `pg_restore` are installed,
-   and a local destination has free space of at least 1.5 times the previous
-   backup plus 1 GB. The default destination shares a disk with the database,
-   and filling it would take PostgreSQL down.
+   the sweep has run (a folder it cannot delete is a warning), and a local
+   destination has free space of at least 1.5 times the previous backup plus
+   1 GB. The default destination shares a disk with the database, and filling
+   it would take PostgreSQL down.
 2. Open a `REPEATABLE READ`, read-only transaction and call
    `pg_export_snapshot()`. In the same transaction read the server and schema
    versions, the table inventory, and, except for `before-upgrade`, the
@@ -231,14 +238,16 @@ path (every Silo that writes manifests signs them):
    from a pipe and exits without reading the data; the tee then drops its copy
    and the upload continues. If the piped check fails, the check reads the
    stored object back. The manifest records which happened (`pipe` or
-   `read_back`).
+   `read_back`). When `pg_dump` exits with an error, the write fails with it
+   and the destination stores no `db.dump`.
 5. Every kind except `before-upgrade` writes `restore-set.tar` (see
    [Restore set](#restore-set)): its documents and plugin archives come from
    the same snapshot transaction, then the snapshot closes and the section
    blobs are copied, as blobs.tar's are.
 6. Except for `before-upgrade`, copy the blobs into `blobs.tar`.
-7. Write the manifest, then rotate and sweep. A failure in any earlier step
-   leaves an incomplete folder and deletes nothing.
+7. Write the manifest, then rotate and sweep. A failure in an earlier step
+   rotates nothing away and leaves what the backup stored as an incomplete
+   folder, for the sweep of a backup more than a day later.
 
 Missing fingerprints are safe to leave out: existing markers live elsewhere,
 and intro detection recomputes a season's fingerprints only when the season's
@@ -425,7 +434,7 @@ operation that writes or deletes backups, or restores from one, holds it: the
 nightly and manual backup, rotation, deletion, the sweep, upload completion,
 the deletion of a complete upload, and the restore job.
 
-- Rotation and the sweep run inside the backup that holds the lock.
+- Rotation and both sweeps run inside the backup that holds the lock.
 - "Back up now" takes the lock in the request and hands it to the task run it
   starts, so there is no window between the check and the backup. It and
   "Delete" answer 409 when the lock is held.
@@ -528,8 +537,8 @@ unencrypted copy to this server instead of the S3 bucket, and one of
 ## Rotation
 
 - Rotation runs only after a manifest is written. A failed backup never
-  deletes anything, and folders without a manifest are never rotated, only
-  swept.
+  deletes another backup, only incomplete folders over a day old. Folders
+  without a manifest are never rotated, only swept.
 - `nightly` and `manual` copies share `backup.keep`; older ones beyond it are
   deleted, oldest first.
 - The newest clean `nightly` or `manual` copy is never deleted, even when
@@ -949,9 +958,10 @@ meets the editor's own checks, run through restore targets so they are the
 editor's code: the library create command's (`CheckRestoredLibrary`), the
 admin collection create command's (`CheckRestoredCollection`), and the
 section editor's (`CheckRestoredSection`). One the editor would refuse is not
-offered, with its message. No entry may encode to more than the v2 API's
-request body cap (1 MiB; a collection's item list is not counted), as no
-editor request could write more for one.
+offered, with its message, except a collection whose sync schedule never runs:
+it keeps the schedule with no next sync. No entry may encode to more than the
+v2 API's request body cap (1 MiB; a collection's item list is not counted), as
+no editor request could write more for one.
 
 Any of those failures refuses the whole set. An entry whose own values no
 restore could write is left out instead, and the rest stays readable
@@ -989,11 +999,12 @@ verifies the whole archive again.
 
 The restore table (`internal/backup/restore_settings.go`) is an allowlist,
 grouped by the admin page that edits each key: a key or prefix with its class.
+A key the settings API would refuse as unknown (`config.KnownAdminSetting`),
+such as one an earlier version used, is never offered.
 
 - **portable**: offered.
 - **external service**: offered, and flagged in review as connecting to an
-  outside service (mail, Discord, request integrations, metadata provider
-  credentials, AI keys).
+  outside service (mail, Discord, requests, metadata provider credentials).
 - **server-specific**: never offered: the server's identity and URLs, storage
   identities, locations and credentials (`artwork.*`, `s3.*`, `storage.*`),
   the search provider and its endpoint, key, and index, `database.*`,
@@ -1040,9 +1051,10 @@ grouped by the admin page that edits each key: a key or prefix with its class.
   one gets the environment's value back at the next start anyway; a
   process one (`scanner.workers`, `matcher.workers`) is never stored, so
   the row stays as other API servers read it. The preview compares the
-  backup with the environment's value (`RestoreTargets.EnvironmentValue`),
-  marks a difference `managed_by_environment`, and restores the rest of the
-  page. An outside-service connection the environment sets any setting of
+  backup with the stored value, or with the environment's value for a process
+  setting (`RestoreTargets.EnvironmentValue`), marks a difference
+  `managed_by_environment`, and restores the rest of the page. An
+  outside-service connection the environment sets any setting of
   (`outboundBundles`, the units the full restore carries) keeps every
   setting of it as it is (`keepEnvironmentBundles`), so a restore never
   pairs the environment's SMTP transport, address, or password with the
@@ -1437,7 +1449,7 @@ nothing.
 
 | Data type | Owner | Tables | Merge rule |
 |---|---|---|---|
-| `watch_history` | `watchstate` | `user_watch_progress`, `user_watch_history`, `user_history_hidden_items` | progress: one upsert takes the backup's row only when it is newer (`updated_at`) than the row as committed, so a playback heartbeat landing meanwhile wins; plays: added unless the profile has a play of the item at the same second, whatever its source, except that a partial play does not stand in for a completed one (a partial and a completed play in one second are both kept, as live history records them); a play's source is a fixed one (`playback`, `import`, …) or a watch-sync plugin's, `plugin:<installation id>:<capability id>` (`userstore.ParsePluginWatchSource`; the capability id a lowercase slug of at most 128 characters), which stays on the server that wrote it, elsewhere names the one installation here of the same plugin (from the restore set's plugins section) with that capability, and otherwise becomes `import`, as does any source the reader would refuse when it is exported; history hides: `hidden_before` and `removed_before` each keep the later cutoff, independently (a legacy NULL `removed_before` reads as its `hidden_before`), and `-infinity`/`infinity` cutoffs round-trip as those strings. Plays and hides merge under the profile's history lock (`userstore.LockImportedHistory`) |
+| `watch_history` | `watchstate` | `user_watch_progress`, `user_watch_history`, `user_history_hidden_items` | progress: one upsert takes the backup's row only when it is newer (`updated_at`) than the row as committed, so a playback save committed before the restore takes the profile's history lock wins if newer, while one sent during the restore waits for the restore to commit and then applies; plays: added unless the profile has a play of the item at the same second, whatever its source, except that a partial play does not stand in for a completed one (a partial and a completed play in one second are both kept, as live history records them); a play's source is a fixed one (`playback`, `import`, …) or a watch-sync plugin's, `plugin:<installation id>:<capability id>` (`userstore.ParsePluginWatchSource`; the capability id a lowercase slug of at most 128 characters), which stays on the server that wrote it, elsewhere names the one installation here of the same plugin (from the restore set's plugins section) with that capability, and otherwise becomes `import`, as does any source the reader would refuse when it is exported; history hides: `hidden_before` and `removed_before` each keep the later cutoff, independently (a legacy NULL `removed_before` reads as its `hidden_before`), and `-infinity`/`infinity` cutoffs round-trip as those strings. Progress, plays, and hides merge under the profile's history lock (`userstore.LockImportedHistory`), held exclusively by the restore and in shared mode by live playback saves |
 | `ratings` | `catalog` | `user_ratings` | only where the profile has no rating; an entry's `score` is 1 to 10, and an entry from a restore set before version 7 or a profile export before version 2 carries whole stars as `rating`, restored at twice the stars |
 | `favorites` | `watchlist` | `user_favorites`, `user_watchlist`, `user_watchlist_titles` | added where missing; restored watchlist entries sort as local additions; a watchlisted title outside the library travels by its TMDB, IMDb, and TVDB ids and display snapshot and is attached as the watchlist adds one (`watchlist.AddSnapshotInTx`): to the title here holding its TMDB id, current or former, or a new title the watchlist's TMDB checks then refresh |
 | `collections` | `usercollections` | `user_personal_collections`, `user_personal_collection_items`, `user_personal_collection_profiles`, `user_collection_groups` | by name among the profile's own collections: none creates it (new id, uploaded poster copied under it, in its shelf group, found by slug or label or created), one gains missing items, sharing, and its group when ungrouped here, several leave it out. The smart query, display filter, and sync source are all remapped to this server's libraries (`userdata.RemapQueryLibraries`); a definition that would lose its whole library scope leaves the collection out, never widened to every library |
@@ -1698,14 +1710,26 @@ profile hides itself still participate in personal record transfer. Catalog
 access still controls exported metadata even if the profile hid its last
 allowed library.
 
-Exports and imports share one admission (`ProfileTransfer.admit`): one per
-account and two per server at a time, refused (409) rather than queued, and
-taken before either opens a transaction. An import's slot is taken before
-its body is read (an operation middleware on `importProfile`), so a busy
-server buffers nothing; the import parses the document once into its
-top-level members, once strictly, and runs each data type's checks once.
+Per server, an account runs one export or import at a time; a second is refused
+(409). Each server holds at most four import documents (arriving, waiting, or
+being processed) and processes at most two exports and imports at once. These
+limits are separate because a slow upload costs only memory, while processing
+holds a pool connection for a whole transaction. Before reading the body,
+operation middleware on `importProfile` claims the account and an upload slot
+without waiting, so a refused import is never buffered; it keeps both until the
+request ends. Once the body is read, the import waits up to 30 seconds to be
+processed; an export takes no upload slot and waits up to 10 seconds. If the
+wait expires, either answers 409. The import then parses the document once into
+its top-level members, once strictly, and runs each data type's checks once.
 Export runs the same data checks before returning a file so a profile can
 import what it downloads.
+
+An import's body has 5 minutes to arrive, not the default 30 seconds, so a
+64 MiB document needs about 1.8 Mbit/s. An import that receives no bytes for
+30 seconds times out with 408 (`idleTimeoutBody`), freeing its upload slot and
+account. Four slow uploads block further imports, but not exports by other
+accounts. A document's buffer can grow to twice its size, so holding four of
+the largest can take about 512 MiB, besides what processing two of them takes.
 
 Every imported document, and every account document of a restore set,
 passes one bounds check after it decodes (`userdata.CheckBounds`): a

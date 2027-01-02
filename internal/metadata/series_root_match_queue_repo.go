@@ -24,7 +24,10 @@ type SeriesRootMatchQueueRepository struct {
 }
 
 func NewSeriesRootMatchQueueRepository(pool *pgxpool.Pool) *SeriesRootMatchQueueRepository {
-	return &SeriesRootMatchQueueRepository{matchQueue{pool: pool, table: "series_root_match_queue", revision: seriesMatcherRevision}}
+	return &SeriesRootMatchQueueRepository{matchQueue{
+		pool: pool, table: "series_root_match_queue", key: "observed_root_path", keyType: "text",
+		filesSQL: `mf.media_folder_id = q.media_folder_id AND mf.observed_root_path = q.observed_root_path`, revision: seriesMatcherRevision,
+	}}
 }
 
 // seriesRootFileEligibleSQL is what a file must satisfy to keep its root in the
@@ -42,7 +45,10 @@ const seriesRootFileEligibleSQL = `folders.enabled = true
 	  AND mi.match_ignored_at IS NULL`
 
 // seriesRootClaimableSQL holds for a row (q) with a file still to match, or
-// with any eligible file when a rerun was requested.
+// with any eligible file when a rerun was requested. It also holds for a file
+// without an episode when the last attempt neither completed, which deletes the
+// row, nor recorded a rejected match: that job may have matched its files and
+// stopped before linking their episodes.
 const seriesRootClaimableSQL = `EXISTS (
 			SELECT 1
 			FROM media_files mf
@@ -51,7 +57,9 @@ const seriesRootClaimableSQL = `EXISTS (
 			WHERE mf.media_folder_id = q.media_folder_id
 			  AND mf.observed_root_path = q.observed_root_path
 			  AND ` + seriesRootFileEligibleSQL + `
-			  AND (q.rerun_requested OR q.lease_forced_rerun OR ` + matchQueueFileNeedsMatchSQL + `)
+			  AND (q.rerun_requested OR q.lease_forced_rerun
+			    OR (q.last_attempted_at IS NOT NULL AND q.failure_kind IN ('', 'provider_transient') AND mf.episode_id IS NULL)
+			    OR ` + matchQueueFileNeedsMatchSQL + `)
 		  )`
 
 // seriesRootQueueDue is movieQueueDue for the series root queue.
@@ -218,6 +226,10 @@ func (r *SeriesRootMatchQueueRepository) ClaimByFolderAndPathPrefix(
 		folderID, pathPrefix, pathscope.PrefixLike(pathPrefix), nullTime(attemptBefore))
 }
 
+func (r *SeriesRootMatchQueueRepository) waitingInScope(ctx context.Context, folderID int, pathPrefix string) ([]waitingMatch, error) {
+	return r.waiting(ctx, folderID, seriesRootInScopeSQL, pathPrefix)
+}
+
 // claim leases the next limit due roots that also satisfy scope, a condition on
 // q whose placeholders are numbered from $1 to match scopeArgs.
 func (r *SeriesRootMatchQueueRepository) claim(ctx context.Context, limit int, scope string, scopeArgs ...any) ([]models.SeriesRootMatchJob, error) {
@@ -227,6 +239,8 @@ func (r *SeriesRootMatchQueueRepository) claim(ctx context.Context, limit int, s
 	leaseToken := uuid.NewString()
 	n := len(scopeArgs)
 
+	// The claim clears the last attempt's failure, or an interrupted job would
+	// pass for a rejected one (seriesRootClaimableSQL).
 	rows, err := r.pool.Query(ctx, `
 		WITH candidates AS (
 			SELECT q.media_folder_id, q.observed_root_path,
@@ -237,7 +251,8 @@ func (r *SeriesRootMatchQueueRepository) claim(ctx context.Context, limit int, s
 		),
 		updated AS (
 			UPDATE series_root_match_queue q
-			SET `+r.leaseSQL(n+2)+`
+			SET `+r.leaseSQL(n+2)+`,
+				failure_kind = '', failure_detail = '{}'::jsonb, last_error = ''
 			FROM candidates c
 			WHERE q.media_folder_id = c.media_folder_id
 			  AND q.observed_root_path = c.observed_root_path
@@ -297,7 +312,7 @@ func (r *SeriesRootMatchQueueRepository) UpdateError(ctx context.Context, folder
 }
 
 func (r *SeriesRootMatchQueueRepository) UpdateFailure(ctx context.Context, folderID int, observedRootPath, leaseToken string, failure MatchFailure) error {
-	args, err := matchFailureArgs(failure, seriesRootQueueRetryDelay, leaseToken, nil)
+	args, err := matchFailureArgs(failure, seriesRootQueueRetryDelay, leaseToken)
 	if err != nil {
 		return err
 	}
@@ -394,7 +409,7 @@ func (r *SeriesRootMatchQueueRepository) FlushQuietWindow(ctx context.Context, f
 func (r *SeriesRootMatchQueueRepository) ListByFolder(ctx context.Context, folderID, limit, offset int) ([]models.SeriesRootMatchQueueEntry, int, error) {
 	return listMatchQueue[models.SeriesRootMatchQueueEntry](ctx, r.matchQueue, folderID, limit, offset, `
 			q.media_folder_id, q.observed_root_path, q.first_queued_at, q.available_at,
-			q.last_attempted_at, q.attempt_count, q.last_error, q.state, q.failure_kind, q.failure_detail,
+			q.last_attempted_at, q.attempt_count, q.last_error, q.state, q.failure_kind, q.failure_detail - 'local_digest',
 			q.deterministic_attempt_count, q.input_fingerprint, q.matcher_revision, q.parked_at, q.updated_at`,
 		``, `q.observed_root_path`)
 }

@@ -107,7 +107,11 @@ import {
 } from "../utils/pendingSeek";
 import { resolveVersionAudioLanguage } from "../utils/effectiveAudioLanguage";
 import { StartupGuard } from "../utils/startupGuard";
-import { isSafariBrowserV3, resolveHLSEngineV3 } from "../utils/hlsEngine";
+import {
+  isSafariBrowserV3,
+  resolveHLSEngineV3,
+  transcodeStreamController,
+} from "../utils/hlsEngine";
 import { isFirefoxUserAgent } from "../utils/browser";
 import { selectNativeAudioTrack } from "../utils/nativeAudioTrack";
 import { normalizeSubtitleMode } from "../utils/subtitleMode";
@@ -367,6 +371,7 @@ interface VideoPlayerProps {
   /** A seek the player made inside the stream it has, without a replan. */
   onSeek?: (positionSeconds: number) => void;
   preferredSubtitleLanguage?: string | null;
+  fallbackSubtitleLanguage?: string | null;
   preferredSubtitleTrackSignature?: PlayerSubtitleTrackSignature | null;
   subtitleMode?: SubtitleMode;
   showForcedSubtitles?: boolean;
@@ -439,7 +444,8 @@ interface VideoPlayerProps {
   onSubtitleChanged?: (index: number | null, inventoryTrack?: SubtitleInventoryItemV3) => void;
   onExit: (state?: PlaybackExitState) => void | Promise<void>;
   onMinimize?: (state?: PlaybackExitState) => void | Promise<void>;
-  onEnded?: () => void;
+  /** `mediaEndConfirmed` is as in `PlaybackExitState`. */
+  onEnded?: (mediaEndConfirmed: boolean) => void;
   /** Profile rewind/fast-forward intervals; the host resolves contract defaults for old servers. */
   seekIntervals: { back: number; forward: number };
   displayMode?: PlayerDisplayMode;
@@ -449,6 +455,8 @@ interface VideoPlayerProps {
   onPlaybackTransportReady?: (transport: PlayerPlaybackTransport | null) => void;
   /** Called each time a newly loaded transport shows its first frame. */
   onFirstFrame?: () => void;
+  /** The viewer or a remote command asked to play or pause, whatever the player does with it. */
+  onPlayIntent?: (playing: boolean) => void;
   onReturnFromPostRoll?: () => void;
   onRealtimeEvent?: (event: PlaybackRealtimeEventEnvelope) => void;
   onRealtimeConnectionStateChange?: (state: "disconnected" | "connecting" | "connected") => void;
@@ -509,6 +517,7 @@ const PROGRESSIVE_REMUX_IDLE_REOPEN_MS = 60_000;
 // paused player with working controls instead of retrying forever.
 const AUTOPLAY_RETRY_DELAY_MS = 400;
 const MAX_AUTOPLAY_ATTEMPTS = 4;
+const REMOTE_PLAY_ANSWER_MS = 2_000;
 // A viewer who reports this many sustained stalls to a room within the window
 // cannot keep up at its current quality and is offered a lower one.
 const ROOM_STALLS_BEFORE_LOWER_QUALITY = 2;
@@ -567,6 +576,30 @@ function roomReconnectingNotice(t: Translate): PlaybackNoticeState {
     ...watchTogetherNotice(t, t("web.player.room.reconnecting"), "warning"),
     kind: "room_reconnecting",
   };
+}
+
+/**
+ * Either result keeps the session open, but only a completed resume tells the
+ * server the player is playing. Leave a third of the deadline for delivery.
+ * A pending start can still recover and report progress after this reply.
+ */
+async function playForCommand(video: HTMLVideoElement, deadlineMs?: number): Promise<void> {
+  const timeoutMs = deadlineMs
+    ? Math.min(REMOTE_PLAY_ANSWER_MS, (deadlineMs * 2) / 3)
+    : REMOTE_PLAY_ANSWER_MS;
+  let timer: number | undefined;
+  try {
+    await Promise.race([
+      video.play(),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error("play_pending")), timeoutMs);
+      }),
+    ]);
+    // The browser engine can resolve a play cancelled by a later pause.
+    if (video.paused) throw new Error("play_cancelled");
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function isAutoplayPolicyRejection(error: unknown): boolean {
@@ -644,6 +677,7 @@ export function VideoPlayer({
   onReanchorSeek,
   onSeek,
   preferredSubtitleLanguage,
+  fallbackSubtitleLanguage,
   preferredSubtitleTrackSignature,
   subtitleMode,
   showForcedSubtitles,
@@ -691,6 +725,7 @@ export function VideoPlayer({
   onPlaybackStateChange,
   onPlaybackTransportReady,
   onFirstFrame,
+  onPlayIntent,
   onReturnFromPostRoll,
   onRealtimeEvent,
   onRealtimeConnectionStateChange,
@@ -817,6 +852,10 @@ export function VideoPlayer({
   const backendDurationRef = useRef(propDuration ?? 0);
   const autoEnterPictureInPictureAttemptedRef = useRef(false);
   const autoSkippedRecapKeyRef = useRef<string | null>(null);
+  /** Recaps the automatic skip left playing, held for an asked line or refused: they keep their pill. */
+  const [unskippedRecapKeys, setUnskippedRecapKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const lastInputWasKeyboardRef = useRef(false);
   // A seek from the end holds the original finish until the stream changes.
   // Only that seek can restore the finish if the server refuses it.
@@ -824,6 +863,7 @@ export function VideoPlayer({
   const [refusedEndSeek, setRefusedEndSeek] = useState<{ revision: number } | null>(null);
   const [hasEnded, setHasEnded] = useState(false);
   const onEndedRef = useRef(onEnded);
+  const mediaEndConfirmedRef = useRef(false);
   const currentTimeRef = useRef(0);
   const durationRef = useRef(propDuration ?? 0);
   const compatibilityFallbackKeyRef = useRef<string | null>(null);
@@ -2949,7 +2989,7 @@ export function VideoPlayer({
     if (endStateRef.current !== refusedEndSeek) return;
     endStateRef.current = "ended";
     setHasEnded(true);
-    onEndedRef.current?.();
+    onEndedRef.current?.(mediaEndConfirmedRef.current);
   }, [refusedEndSeek, replanSeekChangeInFlight, planRevision, resumeAfterEnd]);
 
   const onFirstFrameRef = useRef(onFirstFrame);
@@ -3102,13 +3142,6 @@ export function VideoPlayer({
   const activeSkipMarker = [activeRecap, activeCredits, activePreview].find(
     (region) => region !== null && currentTime >= region.start && currentTime < region.end,
   );
-  const skipMarker = useCallback(() => {
-    if (activeSkipMarker)
-      handleViewerSeek(
-        activeSkipMarker.end,
-        activeSkipMarker.kind === "recap" ? "skip_recap" : undefined,
-      );
-  }, [activeSkipMarker, handleViewerSeek]);
 
   const introPromptCanSeek =
     !roomPlaybackActive ||
@@ -3146,6 +3179,42 @@ export function VideoPlayer({
     onAutoSkip: (seconds) => handlePlayerSeek(seconds, "skip_intro"),
   });
 
+  // Recap, credits and preview pills follow the intro's `ask` rules whatever
+  // the intro mode is. The intro pill and the Next Up screen cover this pill
+  // and hold its timer without ending its range.
+  const segmentCovered = displayMode === "postroll" || activeIntroPrompt !== null;
+  const segmentKey = activeSkipMarker
+    ? `${sessionId}:${activeFileId ?? selectedVersion?.file_id ?? "unknown"}:${activeSkipMarker.kind}:${activeSkipMarker.start}:${activeSkipMarker.end}`
+    : null;
+  // The automatic skip answers for a recap it takes. Rooms never skip one.
+  const recapSkipsItself =
+    autoSkipRecap &&
+    !roomPlaybackActive &&
+    activeSkipMarker?.kind === "recap" &&
+    !unskippedRecapKeys.has(segmentKey ?? "");
+  const {
+    prompt: activeSegmentPrompt,
+    select: selectActiveSegmentPrompt,
+    dismiss: dismissActiveSegmentPrompt,
+  } = useIntroSkipPrompt({
+    mode: "ask",
+    intro: activeSkipMarker ?? null,
+    introKey: segmentKey,
+    currentTime,
+    playing: playing && !segmentCovered,
+    covered: segmentCovered,
+    controlsVisible,
+    enabled:
+      (displayMode === "foreground" || displayMode === "postroll") &&
+      isPlayerReady &&
+      !awaitingFirstFrame &&
+      introPromptCanSeek &&
+      !recapSkipsItself,
+    onSeek: (seconds) =>
+      handleViewerSeek(seconds, activeSkipMarker?.kind === "recap" ? "skip_recap" : undefined),
+    skipLabel: activeSkipMarker ? skipMarkerLabel(t, activeSkipMarker.kind) : undefined,
+  });
+
   useEffect(() => {
     if (!autoSkipRecap || !activeRecap || !isPlayerReady || awaitingFirstFrame) {
       return;
@@ -3155,17 +3224,26 @@ export function VideoPlayer({
     }
     if (roomPlaybackActive) return;
 
-    const recapKey = `${sessionId}:${activeFileId ?? "unknown"}:${activeRecap.start}:${activeRecap.end}`;
-    if (autoSkippedRecapKeyRef.current === recapKey) {
+    // Inside a recap, the segment is that recap.
+    if (segmentKey === null || autoSkippedRecapKeyRef.current === segmentKey) {
       return;
     }
-    autoSkippedRecapKeyRef.current = recapKey;
+    autoSkippedRecapKeyRef.current = segmentKey;
     // The recap that holds an asked line stays: the key is spent, as a skip
     // would spend it, so it is not skipped later either.
-    if (recapHeld) return;
-    handlePlayerSeek(activeRecap.end);
+    const settle = (skipped: boolean) =>
+      setUnskippedRecapKeys((keys) => {
+        const next = new Set(keys);
+        if (skipped) next.delete(segmentKey);
+        else next.add(segmentKey);
+        return next;
+      });
+    if (recapHeld) {
+      settle(false);
+      return;
+    }
+    void Promise.resolve(handlePlayerSeek(activeRecap.end)).then(settle, () => settle(false));
   }, [
-    activeFileId,
     autoSkipRecap,
     awaitingFirstFrame,
     currentTime,
@@ -3174,7 +3252,7 @@ export function VideoPlayer({
     activeRecap,
     recapHeld,
     roomPlaybackActive,
-    sessionId,
+    segmentKey,
   ]);
 
   // Only the bitrate matters for buffer sizing, and the plan states what is
@@ -3229,8 +3307,10 @@ export function VideoPlayer({
 
     let hls: HlsType | null = null;
     let engineSession: BrowserEngineSession | null = null;
+    let engineFailureReported = false;
     let diskBuffer: DiskBuffer | null = null;
     let destroyed = false;
+    mediaEndConfirmedRef.current = false;
     // Set when startup recovery loads a failed manifest again, so the reload's
     // own failure is not swallowed by the recovery cooldown.
     let manifestReloadPending = false;
@@ -3366,6 +3446,8 @@ export function VideoPlayer({
           // The element is paused now, whatever happens next, so the transport
           // reflects that immediately.
           setPlaying(false);
+          // The start failed this transport, and its replacement starts itself.
+          if (engineFailureReported) return;
           if (roomPlaybackActiveRef.current && isAutoplayPolicyRejection(error)) {
             // The room's start needs a click in this browser, as when the
             // room's own play is refused.
@@ -3500,6 +3582,9 @@ export function VideoPlayer({
             }
 
             hls = new Hls({
+              streamController: transcodeStreamController(Hls, () => {
+                mediaEndConfirmedRef.current = true;
+              }),
               ...(diskBuffer ? { fLoader: diskBuffer.fragmentLoader() } : {}),
               lowLatencyMode: false,
               backBufferLength: Infinity,
@@ -3805,7 +3890,8 @@ export function VideoPlayer({
               onFailure: (failure) => {
                 if (destroyed) return;
                 const fail = () => {
-                  if (!reportCurrentPlanFailure(failure)) {
+                  engineFailureReported = reportCurrentPlanFailure(failure);
+                  if (!engineFailureReported) {
                     setError(
                       tRef.current("web.player.error.playbackError", {
                         message: failure.message ?? failure.classification,
@@ -4183,7 +4269,7 @@ export function VideoPlayer({
       flushWatchProgressRef.current().catch(() => {});
       // Use ref to get the latest callback, avoiding stale closure issues
       // since this effect's dependency array is intentionally minimal.
-      onEndedRef.current?.();
+      onEndedRef.current?.(mediaEndConfirmedRef.current);
     };
 
     video.addEventListener("play", onPlay);
@@ -4370,27 +4456,29 @@ export function VideoPlayer({
     }, 0);
   }, [resetControlsTimer]);
 
-  const selectIntroPrompt = useCallback(() => {
-    if (!selectActiveIntroPrompt()) return false;
+  // The intro prompt answers first: it covers a segment prompt under it.
+  const selectSkipPrompt = useCallback(() => {
+    if (!selectActiveIntroPrompt() && !selectActiveSegmentPrompt()) return false;
     focusTransport();
     return true;
-  }, [focusTransport, selectActiveIntroPrompt]);
+  }, [focusTransport, selectActiveIntroPrompt, selectActiveSegmentPrompt]);
 
-  const dismissIntroPrompt = useCallback(() => {
-    if (!dismissActiveIntroPrompt()) return false;
+  const dismissSkipPrompt = useCallback(() => {
+    if (!dismissActiveIntroPrompt() && !dismissActiveSegmentPrompt()) return false;
     focusTransport();
     return true;
-  }, [dismissActiveIntroPrompt, focusTransport]);
+  }, [dismissActiveIntroPrompt, dismissActiveSegmentPrompt, focusTransport]);
 
-  const introPromptVisible = activeIntroPrompt !== null;
+  const visibleSkipPrompt = activeIntroPrompt ?? activeSegmentPrompt;
+  const skipPromptVisible = visibleSkipPrompt !== null;
   // Only a timed prompt takes focus and claims Enter/Space/Escape from the rest
   // of the player. The untimed offer that returns with the controls answers
   // Enter/Space only while it has focus, or Space with nothing focused would
-  // skip the intro instead of resuming.
-  const introPromptTimed = activeIntroPrompt?.timer != null;
+  // skip the range instead of resuming.
+  const skipPromptTimed = visibleSkipPrompt?.timer != null;
 
   useEffect(() => {
-    if (!introPromptVisible || displayMode !== "foreground") return;
+    if (!skipPromptVisible || displayMode !== "foreground") return;
 
     const promptSelector = '[data-intro-skip-prompt="true"]';
 
@@ -4398,12 +4486,12 @@ export function VideoPlayer({
       if (event.defaultPrevented) return;
       const key = pillKey(event, promptSelector, containerRef.current);
       if (!key) return;
-      if (!introPromptTimed) {
+      if (!skipPromptTimed) {
         const target = event.target instanceof HTMLElement ? event.target : null;
         if (key !== "select" || target?.closest(promptSelector) == null) return;
       }
 
-      const handled = key === "select" ? selectIntroPrompt() : dismissIntroPrompt();
+      const handled = key === "select" ? selectSkipPrompt() : dismissSkipPrompt();
       if (!handled) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -4411,7 +4499,7 @@ export function VideoPlayer({
 
     document.addEventListener("keydown", handlePromptKeyDown, true);
     return () => document.removeEventListener("keydown", handlePromptKeyDown, true);
-  }, [dismissIntroPrompt, displayMode, introPromptTimed, introPromptVisible, selectIntroPrompt]);
+  }, [dismissSkipPrompt, displayMode, selectSkipPrompt, skipPromptTimed, skipPromptVisible]);
 
   // A pill takes focus only after keyboard input, and never from a scrub, an
   // open menu or a text field.
@@ -4426,7 +4514,7 @@ export function VideoPlayer({
         null;
     return !interactionInProgress;
   };
-  const focusIntroPromptOnMount = introPromptTimed && pillMayTakeFocus();
+  const focusSkipPromptOnMount = skipPromptTimed && pillMayTakeFocus();
 
   // -- Marker editing --
   const currentMarkers = useMemo<MarkerDraft>(
@@ -4861,6 +4949,7 @@ export function VideoPlayer({
       mode: effectiveMode,
       tracks: candidateTracks,
       preferredLanguage: preferredSubtitleLanguage ?? null,
+      fallbackLanguage: fallbackSubtitleLanguage,
       preferredTrackSignature: preferredSubtitleTrackSignature ?? null,
       // The track this session's plan started, not one a previous file's
       // session left behind.
@@ -4879,6 +4968,7 @@ export function VideoPlayer({
   }, [
     activeSubtitleIndex,
     preferredSubtitleLanguage,
+    fallbackSubtitleLanguage,
     preferredSubtitleTrackSignature,
     effectiveSubtitleTracks,
     subtitleMode,
@@ -4923,6 +5013,7 @@ export function VideoPlayer({
         return;
       }
 
+      onPlayIntent?.(shouldPlay);
       if (shouldPlay) {
         video.play().catch(() => {});
         return;
@@ -4930,7 +5021,14 @@ export function VideoPlayer({
 
       video.pause();
     },
-    [sessionId, showWatchTogetherNotice, watchTogether, watchTogetherRoomId, watchTogetherSync],
+    [
+      onPlayIntent,
+      sessionId,
+      showWatchTogetherNotice,
+      watchTogether,
+      watchTogetherRoomId,
+      watchTogetherSync,
+    ],
   );
 
   // Zero-argument form for button and keyboard handlers, which pass the
@@ -5334,6 +5432,8 @@ export function VideoPlayer({
             // which aborts a pending play() for a reason that is gone a moment
             // later; the replacement transport's own startup resumes playback.
             if (!isAutoplayPolicyRejection(error)) {
+              // A failed transport's replacement starts with the room by itself.
+              if (transportFailedForPlanRevisionRef.current !== null) return;
               window.setTimeout(() => {
                 if (!isMountedRef.current || lastRoomCommandIdRef.current !== command.command_id)
                   return;
@@ -5641,10 +5741,10 @@ export function VideoPlayer({
     }),
     [plan, activeQualityId],
   );
-  // Intro skip and the other segment skips take priority; a
-  // buffering pill waits behind them with its timer frozen. A minimized
+  // A skip pill on screen, timed or back with the controls, takes priority; a
+  // buffering pill waits behind it with its timer frozen. A minimized
   // player shows no pill either, so the pill waits for it to come back.
-  const higherPriorityPillActive = activeIntroPrompt !== null || activeSkipMarker !== undefined;
+  const higherPriorityPillActive = visibleSkipPrompt !== null;
   const bufferingQuality = useAutoQualityDownshift({
     videoRef,
     planRevision,
@@ -5970,16 +6070,19 @@ export function VideoPlayer({
 
       switch (command.name) {
         case "pause":
+          onPlayIntent?.(false);
           video?.pause();
           return;
         case "unpause":
           if (!video) return;
-          await video.play();
+          onPlayIntent?.(true);
+          await playForCommand(video, command.deadline_ms);
           return;
         case "play_pause":
           if (!video) return;
+          onPlayIntent?.(video.paused);
           if (video.paused) {
-            await video.play();
+            await playForCommand(video, command.deadline_ms);
           } else {
             video.pause();
           }
@@ -6098,6 +6201,7 @@ export function VideoPlayer({
       handleExit,
       handleVolumeChange,
       onPlanInvalidated,
+      onPlayIntent,
       performPlayerSeek,
       replanPosition,
       showServerNotice,
@@ -6163,15 +6267,19 @@ export function VideoPlayer({
     onReturnFromPostRoll?.();
   }, [onReturnFromPostRoll]);
 
-  const handleCopyWatchTogetherInvite = useCallback(async () => {
-    const copied = await copyWatchTogetherInvite(
-      watchTogether.room?.invite_path,
-      watchTogether.room?.code,
-    );
-    if (!copied) {
-      showWatchTogetherNotice(tRef.current("web.player.room.inviteNotReady"), "info");
-    }
-  }, [showWatchTogetherNotice, watchTogether.room]);
+  const handleCopyWatchTogetherInvite = useCallback(
+    async (origin: string | undefined) => {
+      const copied = await copyWatchTogetherInvite(
+        watchTogether.room?.invite_path,
+        watchTogether.room?.code,
+        origin,
+      );
+      if (!copied) {
+        showWatchTogetherNotice(tRef.current("web.player.room.inviteNotReady"), "info");
+      }
+    },
+    [showWatchTogetherNotice, watchTogether.room],
+  );
 
   const handleToggleGuestControl = useCallback(
     async (policy: "host_only" | "guest_play_pause") => {
@@ -6437,7 +6545,7 @@ export function VideoPlayer({
           sendRoomMessage={watchTogether.partyUpgrades ? watchTogether.sendRoomMessage : undefined}
           connectionState={watchTogether.connectionState}
           visible={controlsVisible && !companion.open}
-          onCopyInvite={() => void handleCopyWatchTogetherInvite()}
+          onCopyInvite={(origin) => void handleCopyWatchTogetherInvite(origin)}
           onToggleGuestControl={(policy) => void handleToggleGuestControl(policy)}
           onEndRoom={() => void handleEndRoom()}
           onStopPlayback={() => void handleStopRoomPlayback()}
@@ -6717,25 +6825,30 @@ export function VideoPlayer({
       {/* Intro skip / undo prompt */}
       {!isDetached && activeIntroPrompt && (
         <IntroSkipButton
-          onSkip={selectIntroPrompt}
+          key={introKey}
+          onSkip={selectSkipPrompt}
           label={activeIntroPrompt.label}
           caption={activeIntroPrompt.caption}
           timer={activeIntroPrompt.timer ?? undefined}
           introPrompt
           controlsVisible={controlsVisible}
           dockHeight={dockClearance}
-          focusOnMount={focusIntroPromptOnMount}
+          focusOnMount={focusSkipPromptOnMount}
           provenance={activeIntro}
           showConfidence={showMarkerConfidence}
           showSource={showMarkerSource}
         />
       )}
-      {!isDetached && introPromptCanSeek && !activeIntroPrompt && activeSkipMarker && (
+      {!isDetached && !activeIntroPrompt && activeSegmentPrompt && (
         <IntroSkipButton
-          onSkip={skipMarker}
-          label={skipMarkerLabel(t, activeSkipMarker.kind)}
+          key={segmentKey}
+          onSkip={selectSkipPrompt}
+          label={activeSegmentPrompt.label}
+          timer={activeSegmentPrompt.timer ?? undefined}
+          introPrompt
           controlsVisible={controlsVisible}
           dockHeight={dockClearance}
+          focusOnMount={focusSkipPromptOnMount}
           provenance={activeSkipMarker}
           showConfidence={showMarkerConfidence}
           showSource={showMarkerSource}
@@ -6825,8 +6938,7 @@ export function VideoPlayer({
           versions={
             !live && versions.length > 1
               ? versions.map((v) => ({
-                  fileId: v.file_id,
-                  label: `${v.resolution} ${v.codec_video.toUpperCase()}${v.hdr ? " HDR" : ""}`,
+                  file: v,
                   // The server names the file it actually planned against; a
                   // fallback to an alternate version shows up here.
                   isCurrentSource: v.file_id === plan.effective_media_file_id,
