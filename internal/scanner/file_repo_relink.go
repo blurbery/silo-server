@@ -214,8 +214,12 @@ func (r *FileRepository) ReclaimStandIn(ctx context.Context, standInID int, move
 		return false, false, fmt.Errorf("beginning stand-in reclaim: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := lockRowForRetitle(ctx, tx, moved.ID); err != nil {
-		return false, false, err
+	// The stand-in too, so the statement that deletes it sees every date held
+	// on it meanwhile.
+	for _, id := range []int{moved.ID, standInID} {
+		if err := lockRowForRetitle(ctx, tx, id); err != nil {
+			return false, false, err
+		}
 	}
 	var links titleLinks
 	var heldItem, heldEpisode *time.Time
