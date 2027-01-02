@@ -9,22 +9,33 @@ import (
 )
 
 // A show's extras folder can sort its clips into season folders. The same
-// layout is a show of its own in a category folder, even beside a loose episode.
+// layout is a show of its own in a category or franchise folder.
 func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
 	roots := []string{root}
-	tests := map[string]bool{
-		"Show/Season 01/Show S01E01.mkv":                          false,
-		"Show/Extras/Season 01/Season 01 - Behind the Scenes.mkv": true,
-		// One clip kept as an episode would leave the others without an owner.
-		"Show/Extras/Season 01/Show S01E05 Deleted Scene.mkv": true,
+	// The value is the folder that owns the extra, or "" for an episode. Every
+	// clip below a show's extras folder must get the same answer: one left as
+	// an episode gives the show folder a second owner, and the scan then skips
+	// the rest.
+	tests := map[string]string{
+		"Show/Season 01/Show S01E01.mkv":                          "",
+		"Show/Extras/Season 01/Season 01 - Behind the Scenes.mkv": "Show",
+		"Show/Extras/Season 01/Show S01E05 Deleted Scene.mkv":     "Show",
+		"Show/Extras/Season 01/Featurettes/01 - Set Tour.mkv":     "Show",
+		"Show/Extras/Season 02/Disc 1/01 - Making Of.mkv":         "Show",
+		"Show/Specials/Show S00E01.mkv":                           "",
+		"Show/Specials/Extras/Season 01/Season 01 - Gag Reel.mkv": "Show/Specials",
 
-		"Kids/Other Show S01E01.mkv":                 false,
-		"Kids/Third Show/Season 01/Third S01E01.mkv": false,
-		"Kids/Shorts/Season 01/Shorts S01E01.mkv":    false,
-		"Kids/Shorts/Season 01/02 - Second.mkv":      false,
+		"Kids/Other Show S01E01.mkv":                 "",
+		"Kids/Third Show/Season 01/Third S01E01.mkv": "",
+		"Kids/Shorts/Season 01/Shorts S01E01.mkv":    "",
+		"Kids/Shorts/Season 01/02 - Second.mkv":      "",
+
+		"Trek/Trek/Season 01/Trek S01E01.mkv":           "",
+		"Trek/Trek Next/Season 01/Trek Next S01E01.mkv": "",
+		"Trek/Shorts/Season 01/Shorts S01E01.mkv":       "",
 	}
 	var paths []string
 	for name := range tests {
@@ -38,18 +49,19 @@ func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 		paths = append(paths, path)
 	}
 	full := newExtrasClassifier("series", roots, roots, paths)
-	for name, wantExtra := range tests {
+	for name, wantOwner := range tests {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		for scan, classifier := range map[string]*extrasClassifier{
 			"full scan":    full,
 			"subtree scan": newExtrasClassifier("series", roots, []string{filepath.Dir(path)}, []string{path}),
 			"file event":   newWatchExtrasClassifier("series", roots),
 		} {
-			extra, ok := classifier.classify(path)
-			if ok != wantExtra {
-				t.Errorf("%s: %s: classified as extra = %v, want %v", scan, name, ok, wantExtra)
-			} else if ok && extraParentLookupDir(extra) != filepath.Join(root, "Show") {
-				t.Errorf("%s: %s: owner folder = %q, want Show", scan, name, extraParentLookupDir(extra))
+			owner := ""
+			if extra, ok := classifier.classify(path); ok {
+				owner, _ = filepath.Rel(root, extraParentLookupDir(extra))
+			}
+			if filepath.ToSlash(owner) != wantOwner {
+				t.Errorf("%s: %s: owner = %q, want %q", scan, name, owner, wantOwner)
 			}
 		}
 	}

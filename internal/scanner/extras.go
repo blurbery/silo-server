@@ -64,8 +64,6 @@ type extrasClassifier struct {
 	walkRoots []string
 	// probedOwners caches filesystem ownership probes by owner directory.
 	probedOwners map[string]bool
-	// probedShows caches belongsToShow's filesystem probes the same way.
-	probedShows map[string]bool
 	// dirFiles marks directories that directly contain a walked media file.
 	dirFiles map[string]bool
 	// walkedPaths are the paths the scan walked; sortedPaths is a sorted copy,
@@ -75,6 +73,10 @@ type extrasClassifier struct {
 	sortedPaths []string
 	// showFolders caches walkedShowFolder answers by directory.
 	showFolders map[string]bool
+	// extrasDirs caches belowExtrasDir answers by directory.
+	extrasDirs map[string]bool
+	// singleShows caches belongsToShow answers by directory.
+	singleShows map[string]bool
 	// probeFS switches ownership checks to bounded os.ReadDir probes for
 	// single-file (watch event) scans, which have no walked path list.
 	probeFS bool
@@ -91,10 +93,11 @@ func newExtrasClassifier(folderType string, libraryRoots, walkRoots, walkedPaths
 		rootSet:      walkRootSet(libraryRoots),
 		walkRoots:    walkRoots,
 		probedOwners: make(map[string]bool),
-		probedShows:  make(map[string]bool),
 		dirFiles:     make(map[string]bool, len(walkedPaths)),
 		walkedPaths:  walkedPaths,
 		showFolders:  make(map[string]bool),
+		extrasDirs:   make(map[string]bool),
+		singleShows:  make(map[string]bool),
 	}
 	for _, p := range walkedPaths {
 		c.dirFiles[filepath.Dir(p)] = true
@@ -110,6 +113,7 @@ func newWatchExtrasClassifier(folderType string, libraryRoots []string) *extrasC
 		libraryRoots: libraryRoots,
 		rootSet:      walkRootSet(libraryRoots),
 		showFolders:  make(map[string]bool),
+		extrasDirs:   make(map[string]bool),
 		probeFS:      true,
 	}
 }
@@ -144,6 +148,22 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 		dir = parent
 	}
 
+	// Season folders inside a show's extras folder sort its extras. Naming
+	// reads them as seasons of a show called Extras, so the series root gives
+	// them away (Show/Extras/Season 01/Season 01 - Making Of.mkv).
+	if !librarykind.IsMovie(c.folderType) && (candidate.SupplementalDir != "" || c.belowExtrasDir(filepath.Dir(path))) {
+		pathContext = c.pathContext(path)
+		root := cleanRoot(pathContext)
+		kind := extrasDirKinds[normalizeScannerDirLabel(filepath.Base(root))]
+		if kind != "" && pathContext.HasSeasonStructure && c.belongsToShow(firstNonSupplementalAncestor(root)) {
+			if candidate.Kind == "" {
+				candidate.Kind = kind
+			}
+			candidate.SupplementalDir = root
+			return candidate, true
+		}
+	}
+
 	if candidate.SupplementalDir == "" {
 		kind, ok := naming.ParseExtraSuffix(path)
 		if !ok {
@@ -151,14 +171,11 @@ func (c *extrasClassifier) classify(path string) (extraCandidate, bool) {
 		}
 		candidate.Kind = models.NormalizeExtraKind(kind)
 	} else if !librarykind.IsMovie(c.folderType) {
-		// A folder named like an extras folder that holds episodes in season
-		// folders is a show of its own in a category folder that only a loose
-		// file makes an owner (Kids/Shorts/Season 01/Shorts S01E01.mkv).
-		// Inside a show, season folders sort its extras
-		// (Show/Extras/Season 01/Season 01 - Making Of.mkv).
-		pathContext = c.pathContext(path)
-		if pathContext.HasEpisodePattern && pathContext.HasSeasonStructure && cleanRoot(pathContext) == candidate.SupplementalDir &&
-			!c.belongsToShow(firstNonSupplementalAncestor(candidate.SupplementalDir)) {
+		// Elsewhere, a folder named like an extras folder that holds episodes
+		// in season folders is a show of its own, even in a category folder
+		// that a loose file makes an owner (Kids/Shorts/Season 01/Shorts
+		// S01E01.mkv).
+		if pathContext.HasEpisodePattern && pathContext.HasSeasonStructure && cleanRoot(pathContext) == candidate.SupplementalDir {
 			return extraCandidate{}, false
 		}
 	}
@@ -231,15 +248,69 @@ func (c *extrasClassifier) titleDirOwns(supplementalDir string) bool {
 	return !librarykind.IsMovie(c.folderType) && c.walkedShowFolder(owner)
 }
 
-// belongsToShow reports whether the files in dir's subfolders show that it belongs
-// to a show. Unlike titleDirOwns, it takes no account of files directly in dir.
-func (c *extrasClassifier) belongsToShow(dir string) bool {
-	if c.probeFS || !pathWithinAnyRoot(dir, c.walkRoots) {
-		return c.probe(c.probedShows, dir, showEvidenceDepth, func(file string) (bool, string) {
-			return c.showEvidence(file, dir)
-		})
+// belowExtrasDir reports whether dir or a folder above it, inside its library,
+// is named like an extras folder.
+func (c *extrasClassifier) belowExtrasDir(dir string) bool {
+	parent := filepath.Dir(dir)
+	if c.rootSet[dir] || parent == dir {
+		return false
 	}
-	return c.walkedShowFolder(dir)
+	below, ok := c.extrasDirs[dir]
+	if !ok {
+		below = extrasDirKinds[normalizeScannerDirLabel(filepath.Base(dir))] != "" || c.belowExtrasDir(parent)
+		c.extrasDirs[dir] = below
+	}
+	return below
+}
+
+// belongsToShow reports whether dir belongs to one show and holds no other. The
+// extras of a folder with several shows would have no single owner, and a scan
+// leaves those out of the library.
+func (c *extrasClassifier) belongsToShow(dir string) bool {
+	if c.rootSet[dir] || !pathWithinAnyRoot(dir, c.libraryRoots) {
+		return false
+	}
+	if belongs, ok := c.singleShows[dir]; ok {
+		return belongs
+	}
+	belongs := false
+	visit := func(file string) (bool, string) {
+		owns, otherShow := c.showEvidence(file, dir)
+		belongs = otherShow == "" && (belongs || owns)
+		return otherShow != "", ""
+	}
+	if c.probeFS || !pathWithinAnyRoot(dir, c.walkRoots) {
+		rules, ignored, err := scanRootIgnoreRules(dir, c.libraryRoots)
+		c.probeErr = err
+		if err != nil || ignored {
+			return false
+		}
+		c.walkMedia(dir, showEvidenceDepth, rules, visit)
+		if belongs {
+			c.probeErr = nil
+		}
+	} else {
+		for _, file := range c.walkedBelow(dir) {
+			if stop, _ := visit(file); stop {
+				break
+			}
+		}
+	}
+	if c.singleShows != nil {
+		c.singleShows[dir] = belongs
+	}
+	return belongs
+}
+
+// walkedBelow returns the walked paths below dir, sorted.
+func (c *extrasClassifier) walkedBelow(dir string) []string {
+	if c.sortedPaths == nil {
+		c.sortedPaths = append([]string(nil), c.walkedPaths...)
+		sort.Strings(c.sortedPaths)
+	}
+	start := sort.SearchStrings(c.sortedPaths, dir+string(filepath.Separator))
+	end := sort.SearchStrings(c.sortedPaths, dir+string(filepath.Separator+1))
+	return c.sortedPaths[start:end]
 }
 
 // walkedShowFolder reports whether dir, inside the walk roots, belongs to a
@@ -253,22 +324,18 @@ func (c *extrasClassifier) walkedShowFolder(dir string) bool {
 	if owns, ok := c.showFolders[dir]; ok {
 		return owns
 	}
-	if c.sortedPaths == nil {
-		c.sortedPaths = append([]string(nil), c.walkedPaths...)
-		sort.Strings(c.sortedPaths)
-	}
 	owns := false
-	prefix := dir + string(filepath.Separator)
-	for i := sort.SearchStrings(c.sortedPaths, prefix); !owns && i < len(c.sortedPaths) && strings.HasPrefix(c.sortedPaths[i], prefix); {
+	paths := c.walkedBelow(dir)
+	for i := 0; !owns && i < len(paths); {
 		var skip string
-		owns, skip = c.showEvidence(c.sortedPaths[i], dir)
+		owns, skip = c.showEvidence(paths[i], dir)
 		if skip == "" {
 			i++
 			continue
 		}
 		// Every path below skip sorts before skip followed by the character
 		// after the separator.
-		i = sort.SearchStrings(c.sortedPaths, skip+string(filepath.Separator+1))
+		i = sort.SearchStrings(paths, skip+string(filepath.Separator+1))
 	}
 	c.showFolders[dir] = owns
 	return owns
@@ -286,11 +353,11 @@ func (c *extrasClassifier) walkedShowFolder(dir string) bool {
 // one file per show. A file more than showEvidenceDepth path components
 // below dir, or inside one of dir's own extras folders
 // (Kids/Extras/Show S01E01.mkv resolves to Kids), says nothing. Neither does a
-// file directly in dir, which a category folder can hold too.
+// file directly in dir that resolves to dir, since a category folder can hold
+// loose episodes.
 func (c *extrasClassifier) showEvidence(file, dir string) (owns bool, skip string) {
 	rel, err := filepath.Rel(dir, file)
-	depth := strings.Count(rel, string(filepath.Separator))
-	if err != nil || depth == 0 || depth >= showEvidenceDepth {
+	if err != nil || strings.Count(rel, string(filepath.Separator)) >= showEvidenceDepth {
 		return false, ""
 	}
 	for _, part := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
@@ -305,7 +372,7 @@ func (c *extrasClassifier) showEvidence(file, dir string) (owns bool, skip strin
 	case root == "":
 		return false, ""
 	case root == dir:
-		return true, ""
+		return filepath.Dir(file) != dir, ""
 	case strings.HasPrefix(dir, root+sep) && !c.rootSet[root] && pathWithinAnyRoot(root, c.libraryRoots):
 		return true, ""
 	case !strings.HasPrefix(root, dir+sep):
@@ -327,36 +394,32 @@ func (c *extrasClassifier) showEvidence(file, dir string) (owns bool, skip strin
 // library walk's skip and ignore rules, so it only counts files a full scan
 // would have walked.
 func (c *extrasClassifier) probeOwner(owner string) bool {
-	if librarykind.IsMovie(c.folderType) {
-		return c.probe(c.probedOwners, owner, 1, func(string) (bool, string) { return true, "" })
+	if owns, ok := c.probedOwners[owner]; ok {
+		return owns
 	}
-	return c.probe(c.probedOwners, owner, showEvidenceDepth, func(file string) (bool, string) {
-		if filepath.Dir(file) == owner {
-			return true, ""
-		}
-		return c.showEvidence(file, owner)
-	})
-}
-
-// probe runs walkMedia below dir and reports whether visit ended the walk. A
-// non-nil cache keeps the answer by directory.
-func (c *extrasClassifier) probe(cache map[string]bool, dir string, depth int, visit func(file string) (bool, string)) bool {
-	if found, ok := cache[dir]; ok {
-		return found
-	}
-	rules, ignored, err := scanRootIgnoreRules(dir, c.libraryRoots)
+	owns := false
+	rules, ignored, err := scanRootIgnoreRules(owner, c.libraryRoots)
 	c.probeErr = err
 	if err != nil || ignored {
 		return false
 	}
-	found, _ := c.walkMedia(dir, depth, rules, visit)
-	if found {
+	if librarykind.IsMovie(c.folderType) {
+		owns, _ = c.walkMedia(owner, 1, rules, func(string) (bool, string) { return true, "" })
+	} else {
+		owns, _ = c.walkMedia(owner, showEvidenceDepth, rules, func(file string) (bool, string) {
+			if filepath.Dir(file) == owner {
+				return true, ""
+			}
+			return c.showEvidence(file, owner)
+		})
+	}
+	if owns {
 		c.probeErr = nil
 	}
-	if cache != nil {
-		cache[dir] = found
+	if c.probedOwners != nil {
+		c.probedOwners[owner] = owns
 	}
-	return found
+	return owns
 }
 
 // walkMedia is the probeFS counterpart of the walked path list. It calls
