@@ -1209,6 +1209,9 @@ func textDateSQL(expr string) string {
 
 var comparisonSQL = map[string]string{"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
+// outsideSQL is the comparison each operator rules out.
+var outsideSQL = map[string]string{"gt": "<=", "gte": "<", "lt": ">=", "lte": ">"}
+
 // buildTimestampRuleClause compares a timestamptz expression with a date
 // rule's bounds, or with a span ending now.
 func (qb *QueryBuilder) buildTimestampRuleClause(column string, rule QueryRule) (string, error) {
@@ -1245,15 +1248,18 @@ func timestampRuleClause(column string, rule QueryRule, argIdx int) (string, []a
 // Midnight can occur twice. PostgreSQL picks the second occurrence when
 // casting a date to timestamptz, so compare the item's local date instead.
 // Keep a wider bound on the bare timestamp for the catalog's range indexes.
+// The date test reads "not outside the day": PostgreSQL has no statistics for
+// the cast column, and estimates a plain range on it at 0.5% of the rows, which
+// makes a wide range sort every match instead of walking the sort index.
 func timestampComparison(column, op string, value any, argIdx int) string {
 	if s, ok := value.(string); ok {
 		if _, err := time.Parse(time.DateOnly, strings.TrimSpace(s)); err == nil {
 			day := fmt.Sprintf("$%d::date", argIdx)
-			match := fmt.Sprintf("(%s)::date %s %s", column, comparisonSQL[op], day)
+			outside := fmt.Sprintf("((%s)::date %s %s) IS NOT TRUE", column, outsideSQL[op], day)
 			if op == "gt" || op == "gte" {
-				return fmt.Sprintf("(%s >= (%s - 1)::timestamptz AND %s)", column, day, match)
+				return fmt.Sprintf("(%s >= (%s - 1)::timestamptz AND %s)", column, day, outside)
 			}
-			return fmt.Sprintf("(%s < (%s + 1)::timestamptz AND %s)", column, day, match)
+			return fmt.Sprintf("(%s < (%s + 1)::timestamptz AND %s)", column, day, outside)
 		}
 	}
 	return fmt.Sprintf("%s %s $%d::timestamptz", column, comparisonSQL[op], argIdx)
