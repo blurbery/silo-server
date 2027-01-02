@@ -829,6 +829,43 @@ func TestMixedLibraryTVDBTaggedShowFolderIsSeries(t *testing.T) {
 	}
 }
 
+// A year after a season word is the season or dates the show. The file's own
+// title and the season folder inside decide.
+func TestYearAfterSeasonWord(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		path, wantTitle string
+		wantYear        int
+	}{
+		{"/tv/MythBusters Season 2012/Season 10/MythBusters - S10E01.mkv", "MythBusters", 0},
+		{"/tv/MythBusters Season 2012/Season 10/MythBusters (2003) - S10E01.mkv", "MythBusters", 2003},
+		{"/tv/MythBusters Season 2012/Season 10/MythBusters.2003.S10E01.mkv", "MythBusters", 2003},
+		{"/tv/MythBusters Season 2012/Season 2012/S2012E01.mkv", "MythBusters", 0},
+		{"/tv/Hunting Season 2012/Season 01/S01E01.mkv", "Hunting Season 2012", 0},
+		{"/tv/Hunting Season 2012/Specials/Hunting Season (2012) - S00E01.mkv", "Hunting Season 2012", 0},
+	} {
+		if ctx := ResolvePathContext(tt.path, "series", "/tv"); ctx.Title != tt.wantTitle || ctx.Year != tt.wantYear {
+			t.Errorf("%s = %q %d, want %q %d", tt.path, ctx.Title, ctx.Year, tt.wantTitle, tt.wantYear)
+		}
+	}
+}
+
+// An episode folder gives its bare files a season, for every episode it names.
+func TestEpisodeFolderSuppliesSeason(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		path  string
+		known bool
+	}{
+		{"/tv/Undercover 2011/Undercover.S02.1080p/Undercover.S02E01-E03.1080p/E02.mkv", true},
+		{"/tv/Undercover 2011/Undercover.S02.1080p/Undercover.S02E01-E03.1080p/E04.mkv", false},
+	} {
+		if ctx := ResolvePathContext(tt.path, "series", "/tv"); ctx.SeasonKnown != tt.known || (tt.known && ctx.SeasonNum != 2) {
+			t.Errorf("%s = season %d, %v, want 2, %v", tt.path, ctx.SeasonNum, ctx.SeasonKnown, tt.known)
+		}
+	}
+}
+
 // TestDatedSeriesRootsStayDistinct covers years that only the scanner's root
 // promotion and group identity see.
 func TestDatedSeriesRootsStayDistinct(t *testing.T) {

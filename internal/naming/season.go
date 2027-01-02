@@ -199,14 +199,14 @@ func titlesDifferByReleaseYear(prefix, showTitle string, showYear int) bool {
 }
 
 // namesOtherYear reports whether prefix, the title before a season label, ends
-// in a bare year that isn't the show's. Such a season may belong to a remake
+// in a bare year that isn't the show's, when that is known. Such a season may belong to a remake
 // (Doctor Who (1963) {tvdb-76107}/Doctor.Who.2005.S01.COMPLETE).
 func namesOtherYear(prefix, showTitle string, showYear int) bool {
 	_, year, ok := splitBareReleaseYear(prefix)
 	if showYear == 0 {
 		_, showYear, _ = splitBareReleaseYear(showTitle)
 	}
-	return ok && year != showYear
+	return ok && showYear != 0 && year != showYear
 }
 
 // namesSeasonPack reports whether segment, whose season number is

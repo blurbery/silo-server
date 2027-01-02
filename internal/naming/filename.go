@@ -130,9 +130,8 @@ func resolvePathContext(filePath string, libraryType string, libraryRoots ...str
 				if rootSeasonKnown && isReleaseYear(rootSeason) {
 					title, year := parseTitleYearCandidate(root.FolderName)
 					undated, _, _ := splitBareReleaseYear(title)
-					fileTitle := normalizeInferComparable(episode.seriesTitle)
-					datesShow := seasonNum > 0 && seasonNum != rootSeason && (fileTitle == "" || fileTitle != normalizeInferComparable(ctx.Title))
-					if datesShow || (numbered && undated != "" && fileTitle == normalizeInferComparable(undated)) {
+					datesShow := seasonNum > 0 && seasonNum != rootSeason && !sameTitleButYear(episode.seriesTitle, ctx.Title)
+					if datesShow || (numbered && sameTitleButYear(episode.seriesTitle, undated)) {
 						ctx.Title, ctx.Year = title, year
 						rootSeason, rootSeasonKnown = 0, false
 					}
@@ -155,7 +154,7 @@ func resolvePathContext(filePath string, libraryType string, libraryRoots ...str
 			// file leaves out (Show.S02.1080p/Show.S02E02.1080p/E02.mkv).
 			if !ctx.SeasonKnown && numbered {
 				if folder, ok := parseEpisodeToken(parentBase, nil, false, false); ok && folder.seasonKnown &&
-					folder.season == seasonNum && folder.episode == ctx.EpisodeNum {
+					folder.season == seasonNum && folder.episode <= ctx.EpisodeNum && ctx.EpisodeNum <= max(folder.episode, folder.episodeEnd) {
 					ctx.SeasonNum, ctx.SeasonKnown = seasonNum, true
 				}
 			}
@@ -218,6 +217,19 @@ func episodeShowName(name string, token episodeToken) string {
 		}
 	}
 	return token.seriesTitle
+}
+
+// sameTitleButYear reports whether fileTitle, the title in a file name, is
+// title, with or without a year after it.
+func sameTitleButYear(fileTitle, title string) bool {
+	comparable := normalizeInferComparable(title)
+	if comparable == "" {
+		return false
+	}
+	name, _ := parseTitleYearCandidate(fileTitle)
+	name = normalizeInferComparable(name)
+	undated, _, _ := splitBareReleaseYear(name)
+	return name == comparable || undated == comparable
 }
 
 // showNameWithoutYear drops year, the show folder's, from the end of a show
