@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -647,5 +648,48 @@ func vulkanQueueStartupOpts(t *testing.T) TranscodeOpts {
 		TargetCodecVideo: transcodeCodecHEVC, TargetCodecAudio: "aac", TargetBitrateKbps: 20000,
 		ToneMapMode: tonemap.ModeHardware, ToneMapFilter: tonemap.HardwareFilterLibplacebo, ToneMapSourceKind: tonemap.SourcePQ,
 		ToneMapPolicy: tonemap.PolicyHardwareOnly, ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,
+	}
+}
+
+// waitSignal reports when a wait first selects on its context.
+type waitSignal struct {
+	context.Context //nolint:containedctx // it is a context, wrapped to observe Done
+	waiting         func()
+}
+
+func (c waitSignal) Done() <-chan struct{} {
+	c.waiting()
+	return c.Context.Done()
+}
+
+// A segment request waits for FFmpeg to rename the finished file into place,
+// with or without rename notifications, and ends with its own request.
+func TestWaitForOpenSegmentReturnsTheRenamedSegment(t *testing.T) {
+	session := &TranscodeSession{outputDir: t.TempDir(), running: true}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := session.WaitForOpenSegmentContext(canceled, "seg_00001.ts", time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait after its request ended = %v, want context.Canceled", err)
+	}
+
+	waiting, waited := make(chan struct{}), make(chan error, 1)
+	ctx := waitSignal{t.Context(), sync.OnceFunc(func() { close(waiting) })}
+	go func() {
+		lease, err := session.WaitForOpenSegmentContext(ctx, "seg_00001.ts", 10*time.Second)
+		if err == nil {
+			err = lease.Close()
+		}
+		waited <- err
+	}()
+	<-waiting // the first look found no segment
+	unfinished := filepath.Join(session.outputDir, "seg_00001.ts.tmp")
+	if err := os.WriteFile(unfinished, []byte("segment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(unfinished, filepath.Join(session.outputDir, "seg_00001.ts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waited; err != nil {
+		t.Fatalf("wait for the renamed segment: %v", err)
 	}
 }

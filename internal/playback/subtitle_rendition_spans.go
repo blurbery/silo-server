@@ -74,7 +74,8 @@ func (s *TranscodeSession) startSubtitleSpanLocked(opts TranscodeOpts) {
 // start on the cue clock before its first video frame is observed.
 func subtitleSpanStartTime(opts TranscodeOpts) float64 {
 	if !strings.EqualFold(opts.TargetCodecVideo, "copy") {
-		return float64(opts.StartSegmentNumber * renditionSegmentDuration(opts))
+		start, _ := newStartupTimeline(opts).SegmentRange(opts.StartSegmentNumber)
+		return start
 	}
 	if opts.CopySeekAnchorResolved {
 		return opts.StreamOriginSeconds
@@ -409,7 +410,7 @@ func loadSubtitleSpans(opts TranscodeOpts, plan *copySegmentPlan) ([]subtitleCue
 		if row.StartTime != nil {
 			span.startTime = *row.StartTime
 		} else {
-			span.startTime = float64(row.Start * renditionSegmentDuration(opts))
+			span.startTime, _ = newStartupTimeline(opts).SegmentRange(row.Start)
 		}
 		if span.end < 0 {
 			if i != len(record.Spans)-1 || !recordedLiveSpanProgress(root, row, followsFFmpeg, &span) {

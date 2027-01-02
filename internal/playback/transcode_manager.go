@@ -1104,7 +1104,8 @@ func fastResumeSeek(card RecipeCard, requestedSegment int) (segment int, seekSec
 		return 0, 0, false
 	}
 	if requestedSegment > card.StartSegmentNumber && card.SegmentDuration > 0 {
-		return requestedSegment, float64(requestedSegment * card.SegmentDuration), true
+		start, _ := newStartupTimelineFromRecipe(card).SegmentRange(requestedSegment)
+		return requestedSegment, start, true
 	}
 	return 0, 0, false
 }
@@ -1135,8 +1136,7 @@ func (m *TranscodeManager) doReconstructTranscode(ctx context.Context, sessionID
 	opts := card.TranscodeOpts(outputDir, cfg.FFmpegPath, m.logSink())
 	opts.Reconstructed = true
 	// Recipe cards preserve the original launch tuning, but a reconstruction is
-	// not a fresh generation: restore the conservative manifest lead so recovery
-	// never exposes a hardware encoder after only one fragment.
+	// not a fresh generation, so it uses the reconstruction lead.
 	opts.FastStart = false
 	// Re-resolve environment-specific encode knobs from current config so an
 	// operator config change applies to reconstructed sessions too.

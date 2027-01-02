@@ -140,8 +140,18 @@ type TranscodeOpts struct {
 	SegmentDuration         int    // seconds, default 6
 	SegmentRetentionSeconds int    // downloaded media retained behind the client; 0 disables pruning
 	StartSegmentNumber      int    // -hls_segment_start_number, default 0
-	FFmpegPath              string // optional explicit ffmpeg binary path
-	HWAccel                 string // auto, qsv, vaapi, nvenc, videotoolbox, none
+	// AllowStartupRamp lets a fresh start split its opening slot into shorter
+	// segments. Only a caller whose player reads this session's own playlist
+	// sets it: one that writes its own uniform playlist (Jellyfin clients), or
+	// that continues a playlist a player already holds, must not.
+	AllowStartupRamp bool
+	// StartupRampMode subdivides one SegmentDuration slot (StartupRampSlot) into
+	// geometric opening segments (0=none, 1=[0.5,0.5,1.0], 2=[0.25,0.25,0.5,1.0])
+	// so the first segment finishes in 0.25s-0.5s instead of a full 2.0s.
+	StartupRampMode int
+	StartupRampSlot int
+	FFmpegPath      string // optional explicit ffmpeg binary path
+	HWAccel         string // auto, qsv, vaapi, nvenc, videotoolbox, none
 	// EncoderHWAccel reports a remote executor's actual video encoder when
 	// HWAccel remains a GPU backend for tone mapping. Execution re-derives it.
 	EncoderHWAccel string
@@ -488,8 +498,10 @@ type TranscodeSession struct {
 	// playlist through a temp file and rename on every write, so a manifest that
 	// is still this same file was not written by the current process.
 	inheritedManifest os.FileInfo
-	// firstPlaylist can wake a fresh remux wait. The files still decide readiness.
-	firstPlaylist <-chan struct{}
+	// firstPlaylist wakes manifest startup waits when FFmpeg atomically renames
+	// stream.m3u8. Closing firstPlaylistStop tears down the watch immediately.
+	firstPlaylist     <-chan struct{}
+	firstPlaylistStop chan struct{}
 	// hwWorkloadDevice is the device this session's GPU workload is counted
 	// against, or empty when it holds none. Each replacement ffmpeg process
 	// reacquires this same device rather than re-running selection, so a restart
@@ -799,6 +811,7 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 		// The session starts at generation 0.
 		opts.copyGroupPrefix = copyGroups.startRun(opts.StartSegmentNumber, audioRecipeKey(opts), 0)
 	}
+	opts.StartupRampMode, opts.StartupRampSlot = selectStartupRamp(opts)
 
 	if opts.nvdecHigh10 != nil && !opts.high10SourceCurrent(ctx) {
 		opts.resetHigh10NVDEC()
@@ -896,8 +909,10 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 	s.stdinPipe = stdinPipe
 	s.generationStartedAt = startedAt
 	s.inheritedManifest = inheritedManifest
-	if opts.FastStart && copyGroups == nil && !opts.AudioOnly && strings.EqualFold(opts.TargetCodecVideo, "copy") {
-		s.firstPlaylist = watchFirstPlaylist(opts.OutputDir)
+	if copyGroups == nil && !opts.AudioOnly {
+		stopWatch := make(chan struct{})
+		s.firstPlaylistStop = stopWatch
+		s.firstPlaylist = watchFirstPlaylist(opts.OutputDir, stopWatch, ManifestStartupTimeout)
 	}
 	s.startSubtitleSpanLocked(opts)
 	s.saveSubtitleSpans()
@@ -1558,6 +1573,9 @@ func buildFFmpegArgs(opts TranscodeOpts) []string {
 	}
 	manifestPath := filepath.Join(opts.OutputDir, "stream.m3u8")
 	hlsTime := strconv.Itoa(opts.SegmentDuration)
+	if !isVideoCopy && opts.copyGroupPrefix == "" {
+		hlsTime = newStartupTimeline(opts).HLSTimeForRun(opts.StartSegmentNumber)
+	}
 	// Bound real playlists as well as synthetic ones. Segment files remain on
 	// disk because delete_segments is not enabled, while the manifest itself
 	// cannot grow without limit during multi-day sessions.
@@ -1878,12 +1896,16 @@ func appendSegmentBoundaryArgs(args []string, opts TranscodeOpts) []string {
 	if opts.softwareEncode {
 		opts.HWAccel = transcodeHWNone
 	}
-	expr := fmt.Sprintf("expr:gte(t,n_forced*%d)", opts.SegmentDuration)
+	tl := newStartupTimeline(opts)
+	rampRun := tl.RampActiveForRun(opts.StartSegmentNumber)
+	expr := tl.ForceKeyFramesExpr(opts.StartSegmentNumber)
 	if opts.ToneMapMode != "" {
 		return appendToneMapSegmentBoundaryArgs(args, opts, expr)
 	}
 	gop := segmentGOPFrames(opts)
 	gopStr := strconv.Itoa(gop)
+	paddedGOP := tl.PaddedGOPFrames(gop)
+	paddedStr := strconv.Itoa(paddedGOP)
 
 	switch opts.HWAccel {
 	case transcodeHWNVENC:
@@ -1892,36 +1914,53 @@ func appendSegmentBoundaryArgs(args []string, opts TranscodeOpts) []string {
 		// to true IDRs with -forced-idr 1. Time-based -force_key_frames keeps
 		// HLS segment cuts aligned to the synthetic timeline across fractional,
 		// variable, and unknown frame rates.
+		nvencGOP := strconv.Itoa(gop + 12)
+		nvencMin := gopStr
+		if rampRun {
+			nvencGOP = paddedStr
+			nvencMin = paddedStr
+		}
 		return append(args,
 			"-force_key_frames", expr,
 			"-forced-idr", "1",
-			"-g", strconv.Itoa(gop+12),
-			"-keyint_min", gopStr,
+			"-g", nvencGOP,
+			"-keyint_min", nvencMin,
 			"-no-scenecut", "1",
 		)
 	case transcodeHWQSV:
 		// QSV otherwise encodes force_key_frames requests as non-IDR intra frames.
 		// Promote requested keyframes to IDRs so the muxer cuts cleanly at the
 		// fixed-duration VOD manifest boundaries across 24p/30p/60p sources.
+		qsvGOP := gopStr
+		if rampRun {
+			qsvGOP = paddedStr
+		}
 		return append(args,
 			"-sc_threshold", "0",
 			"-force_key_frames", expr,
-			"-g", gopStr,
-			"-keyint_min", gopStr,
+			"-g", qsvGOP,
+			"-keyint_min", qsvGOP,
 			"-forced_idr", "1",
 		)
 	case transcodeHWVAAPI:
+		vaapiGOP := gopStr
+		if rampRun {
+			vaapiGOP = paddedStr
+		}
 		return append(args,
 			"-sc_threshold", "0",
 			"-force_key_frames", expr,
-			"-g", gopStr,
-			"-keyint_min", gopStr,
+			"-g", vaapiGOP,
+			"-keyint_min", vaapiGOP,
 		)
 	case transcodeHWVideoToolbox:
 		// With B-frames (-bf 2) enabled, pad -g/-keyint_min above the forced
 		// segment cadence so Apple VT does not emit a duplicate IDR 3 frames
 		// before -force_key_frames.
 		padded := strconv.Itoa(gop + 12)
+		if rampRun {
+			padded = paddedStr
+		}
 		return append(args,
 			"-sc_threshold", "0",
 			"-force_key_frames", expr,
@@ -1929,24 +1968,38 @@ func appendSegmentBoundaryArgs(args []string, opts TranscodeOpts) []string {
 			"-keyint_min", padded,
 		)
 	default:
-		return append(args,
+		args = append(args,
 			"-sc_threshold", "0",
 			"-force_key_frames", expr,
 		)
+		if rampRun && effectiveTargetVideoCodec(opts) != transcodeCodecHEVC {
+			// Pad libx264 automatic GOP above SegmentDuration so only our forced
+			// keyframes cut segments; libx265 carries keyint=<padded>:min-keyint=1
+			// in -x265-params because x265 enforces min-keyint against forced IDRs.
+			args = append(args, "-g", paddedStr, "-keyint_min", paddedStr)
+		}
+		return args
 	}
 }
 
 func appendToneMapSegmentBoundaryArgs(args []string, opts TranscodeOpts, expr string) []string {
+	tl := newStartupTimeline(opts)
+	rampRun := tl.RampActiveForRun(opts.StartSegmentNumber)
 	args = append(args, "-sc_threshold", "0", "-force_key_frames", expr)
 	if opts.HWAccel == transcodeHWQSV || opts.HWAccel == transcodeHWVAAPI ||
 		opts.HWAccel == transcodeHWNVENC || opts.HWAccel == transcodeHWVideoToolbox {
 		gop := segmentGOPFrames(opts)
-		if toneMapVTSpeedTier(opts) {
+		if rampRun {
+			gop = tl.PaddedGOPFrames(gop)
+		} else if toneMapVTSpeedTier(opts) {
 			// The speed tier turns B-frames on; see appendSegmentBoundaryArgs.
 			gop += 12
 		}
 		gopSize := strconv.Itoa(gop)
 		args = append(args, "-g", gopSize, "-keyint_min", gopSize)
+	} else if rampRun && effectiveTargetVideoCodec(opts) != transcodeCodecHEVC {
+		padded := strconv.Itoa(tl.PaddedGOPFrames(segmentGOPFrames(opts)))
+		args = append(args, "-g", padded, "-keyint_min", padded)
 	}
 	// As in appendSegmentBoundaryArgs, promote forced keyframes to IDRs on QSV
 	// and NVENC. Both otherwise encode them as non-IDR intra frames, which
@@ -2420,7 +2473,11 @@ func appendToneMapCPUCodecArgs(args []string, opts TranscodeOpts, codec, preset 
 		}
 		// With an open GOP, x265 can mark a scene cut as a keyframe and
 		// emit a plain I picture at the forced HLS boundary instead.
-		params := fmt.Sprintf("scenecut=0:open-gop=0:pools=%d:frame-threads=%d", threads, min(threads, 4))
+		keyintParam := ""
+		if tl := newStartupTimeline(opts); tl.RampActiveForRun(opts.StartSegmentNumber) {
+			keyintParam = fmt.Sprintf("keyint=%d:min-keyint=1:", tl.PaddedGOPFrames(segmentGOPFrames(opts)))
+		}
+		params := fmt.Sprintf("%sscenecut=0:open-gop=0:pools=%d:frame-threads=%d", keyintParam, threads, min(threads, 4))
 		if opts.FastStart {
 			params += ":rc-lookahead=5"
 		}
@@ -2801,7 +2858,10 @@ func appendCPUHEVCVideoArgs(args []string, opts TranscodeOpts, preset string, en
 		asmParam = "asm=avx512:"
 	}
 	keyintParam := ""
-	if opts.SourceFrameRate > 0 && opts.SourceFrameRate <= 240 {
+	if tl := newStartupTimeline(opts); tl.RampActiveForRun(opts.StartSegmentNumber) {
+		paddedGOP := tl.PaddedGOPFrames(segmentGOPFrames(opts))
+		keyintParam = fmt.Sprintf("keyint=%d:min-keyint=1:", paddedGOP)
+	} else if opts.SourceFrameRate > 0 && opts.SourceFrameRate <= 240 {
 		gop := segmentGOPFrames(opts)
 		keyintParam = fmt.Sprintf("keyint=%d:min-keyint=%d:", gop, gop)
 	}
@@ -2823,7 +2883,7 @@ func appendCPUH264VideoArgs(args []string, opts TranscodeOpts, preset string) []
 	case TranscodePresetQuality:
 		x264Preset, crf, lookahead = encoderPresetMedium, "21", 25
 	}
-	x264Params := fmt.Sprintf("open-gop=0:mbtree=1:rc-lookahead=%d:trellis=1:aq-mode=2:aq-strength=0.8:deblock=-1,-1", lookahead)
+	x264Params := fmt.Sprintf("open-gop=0:mbtree=1:sync-lookahead=4:rc-lookahead=%d:trellis=1:aq-mode=2:aq-strength=0.8:deblock=-1,-1", lookahead)
 	return append(args,
 		"-c:v", "libx264",
 		"-preset", x264Preset,
@@ -4638,9 +4698,13 @@ func validateSubtitleFilterFallbackInput(ctx context.Context, ffmpegPath, aliasP
 	return nil
 }
 
-// minManifestSegments is the startup lead for reconstructed generations that
-// do not carry FastStart.
-const minManifestSegments = 3
+// minManifestSegments is the startup lead for reconstructed hardware
+// generations that do not carry FastStart.
+const minManifestSegments = 1
+
+// minReconstructSoftwareStartupSegments is the startup lead for reconstructed
+// software generations that do not carry FastStart.
+const minReconstructSoftwareStartupSegments = 2
 
 // minCopyManifestSegments is the startup lead for codec-copy sessions.
 // One complete, atomically renamed segment (plus init.mp4) already proves the
@@ -4649,26 +4713,34 @@ const minManifestSegments = 3
 const minCopyManifestSegments = 1
 
 // minFreshHardwareStartupSegments is the startup lead for fresh live starts on
-// a hardware encoder. Once one full 2-second segment is flushed and renamed on
+// a hardware encoder. Once one full opening segment is flushed and renamed on
 // disk, hardware fallback checks have passed, and the encoder runs far enough
 // ahead of real time that the player does not catch up with it.
 const minFreshHardwareStartupSegments = 1
 
 // minFreshSoftwareStartupSegments normally keeps one segment of headroom for a fresh
-// CPU encode. A heavy CPU encode (4K tone mapping, bitmap burn-in) runs close
-// to real time, so with a one-segment lead the player would stall on the next
-// segments instead of waiting a little longer for the first frame.
+// CPU encode. Fast software encodes that finish their opening segment well ahead
+// of realtime are admitted after 1 segment by fastSoftwareSegment.
 const minFreshSoftwareStartupSegments = 2
 
 func startupSegmentRequirement(opts TranscodeOpts) int {
 	if strings.EqualFold(opts.TargetCodecVideo, "copy") {
 		return minCopyManifestSegments
 	}
-	if !opts.FastStart {
-		return minManifestSegments
-	}
 	if isHardwareTranscodeBackend(opts.EffectiveEncoderHWAccel()) {
+		if !opts.FastStart {
+			return minManifestSegments
+		}
 		return minFreshHardwareStartupSegments
+	}
+	if !opts.FastStart {
+		return minReconstructSoftwareStartupSegments
+	}
+	// Two short ramp segments hold under a second of video. An encoder that
+	// wasn't fast enough for fastSoftwareSegment needs more than that, so wait
+	// for the whole opening slot.
+	if tl := newStartupTimeline(opts); tl.Active() && opts.StartSegmentNumber == tl.slot {
+		return len(tl.parts)
 	}
 	return minFreshSoftwareStartupSegments
 }
@@ -4730,7 +4802,7 @@ func (s *TranscodeSession) getManifest(currentGeneration bool) ([]byte, error) {
 	// sequence. Requiring the referenced startup files prevents the browser from
 	// stalling on its very first segment fetch.
 	if s.running && !startupFilesReady(data, s.outputDir, requiredSegments) {
-		if requiredSegments != minFreshSoftwareStartupSegments || !s.fastSoftwareSegment(data, min(runtime.NumCPU(), runtime.GOMAXPROCS(0))) {
+		if isHardwareTranscodeBackend(s.opts.EffectiveEncoderHWAccel()) || !s.fastSoftwareSegment(data) {
 			return nil, ErrManifestNotReady
 		}
 	}
@@ -4864,9 +4936,22 @@ func (s *TranscodeSession) WaitForGenerationManifestContext(ctx context.Context,
 	return s.waitForManifest(ctx, timeout, true)
 }
 
+func (s *TranscodeSession) stopFirstPlaylistWatch() {
+	s.mu.Lock()
+	stop := s.firstPlaylistStop
+	s.firstPlaylistStop = nil
+	s.mu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+}
+
 func (s *TranscodeSession) waitForManifest(ctx context.Context, timeout time.Duration, currentGeneration bool) ([]byte, error) {
+	defer s.stopFirstPlaylistWatch()
 	deadline := time.After(timeout)
+	s.mu.Lock()
 	ready := s.firstPlaylist
+	s.mu.Unlock()
 	if s.copyGroups != nil {
 		ready = s.copyGroups.firstSegmentReady()
 	}
@@ -4902,8 +4987,10 @@ func (s *TranscodeSession) waitForManifest(ctx context.Context, timeout time.Dur
 				return s.getManifest(true)
 			}
 			return nil, s.manifestTimeoutError(timeout)
-		case <-ready:
-			ready = nil
+		case _, ok := <-ready:
+			if !ok {
+				ready = nil
+			}
 		case <-nextPoll:
 			nextPoll = nil
 		}
@@ -5832,15 +5919,9 @@ func syntheticSegmentCount(totalDuration float64, segmentDuration int) int {
 // playlist share it, so both carry exactly the same segment timeline.
 func (s *TranscodeSession) generateSyntheticPlaylist(segPrefix, rawQuery, namePrefix, segExt string, initMap bool) ([]byte, error) {
 	opts := s.Opts()
-	totalDur := opts.TotalDuration
-	segDur := opts.SegmentDuration
-	if segDur <= 0 {
-		segDur = defaultSegmentDuration
-	}
-	if totalDur <= 0 {
-		totalDur = float64(segDur) // fallback: single segment
-	}
-	segCount := syntheticSegmentCount(totalDur, segDur)
+	tl := newStartupTimeline(opts)
+	segDur := tl.segDur
+	segCount := tl.TotalSegmentCount()
 
 	queryDefinition, suffix, queryVersion, err := syntheticManifestQuery(segCount, rawQuery, opts.HLSVariableSubstitution)
 	if err != nil {
@@ -5869,14 +5950,7 @@ func (s *TranscodeSession) generateSyntheticPlaylist(segPrefix, rawQuery, namePr
 	}
 
 	for i := range segCount {
-		dur := float64(segDur)
-		if i == segCount-1 {
-			// Last segment covers the remainder.
-			dur = totalDur - float64(i)*float64(segDur)
-			if dur <= 0 {
-				dur = float64(segDur)
-			}
-		}
+		_, dur := tl.SegmentRange(i)
 		buf.WriteString(fmt.Sprintf("#EXTINF:%.6f,\n", dur))
 		fmt.Fprintf(&buf, "%s%s%05d%s%s\n", segPrefix, namePrefix, i, segExt, suffix)
 	}
@@ -6110,6 +6184,7 @@ func (s *TranscodeSession) shutdown(removeOutput bool) error {
 	s.closing = true
 	flight := s.restarting
 	s.mu.Unlock()
+	s.stopFirstPlaylistWatch()
 	s.StopThrottler()
 	if flight != nil {
 		<-flight.done
@@ -6191,10 +6266,7 @@ func (s *TranscodeSession) SegmentAt(positionSeconds float64) int {
 		}
 		return s.copyPlan.segmentAt(positionSeconds)
 	}
-	if d := s.Opts().SegmentDuration; d > 0 {
-		return int(positionSeconds / float64(d))
-	}
-	return 0
+	return newStartupTimeline(s.Opts()).SegmentAtTime(positionSeconds)
 }
 
 // Opts returns the TranscodeOpts used to create this session (for testing).
@@ -6587,6 +6659,7 @@ func (s *TranscodeSession) restart(
 		return flight.err
 	}
 	previousThrottleSeconds := s.StopThrottler()
+	s.stopFirstPlaylistWatch()
 	if s.copyGroups != nil && done != nil {
 		// Let the run being replaced set the session's timeline first.
 		s.copyGroups.awaitTimeline(ctx, done)
@@ -6892,16 +6965,30 @@ func (s *TranscodeSession) WaitForSegment(name string, timeout time.Duration) (s
 // ends, so a request the client abandoned stops polling, and does not stop
 // FFmpeg.
 func (s *TranscodeSession) WaitForOpenSegmentContext(ctx context.Context, name string, timeout time.Duration) (*SegmentLease, error) {
-	deadline := time.After(timeout)
-	for {
-		segment, err := s.OpenSegment(name)
-		if err == nil {
-			return segment, nil
-		}
-		if !errors.Is(err, ErrSegmentNotFound) {
-			return nil, err
-		}
+	segment, err := s.OpenSegment(name)
+	if err == nil {
+		return segment, nil
+	}
+	if !errors.Is(err, ErrSegmentNotFound) {
+		return nil, err
+	}
 
+	deadlineTimer := time.NewTimer(timeout)
+	defer deadlineTimer.Stop()
+
+	var ready <-chan struct{}
+	var stopWatch chan struct{}
+	if s.outputDir != "" {
+		stopWatch = make(chan struct{})
+		defer close(stopWatch)
+		ready = watchDirRename(s.outputDir, filepath.Base(name), stopWatch, timeout)
+	}
+
+	poll := 2 * time.Millisecond
+	pollTimer := time.NewTimer(poll)
+	defer pollTimer.Stop()
+
+	for {
 		s.mu.Lock()
 		running := s.running
 		restarting := s.restarting != nil
@@ -6909,34 +6996,46 @@ func (s *TranscodeSession) WaitForOpenSegmentContext(ctx context.Context, name s
 		closing := s.closing
 		s.mu.Unlock()
 
-		if restarting {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-deadline:
+		if !restarting {
+			// A session being stopped killed its own FFmpeg: the segment won't
+			// come, but nothing failed.
+			if !running && closing {
 				return nil, ErrSegmentNotFound
-			case <-time.After(outputPollInterval):
-				continue
 			}
-		}
-		// A session being stopped killed its own FFmpeg: the segment won't
-		// come, but nothing failed.
-		if !running && closing {
-			return nil, ErrSegmentNotFound
-		}
-		if !running && waitErr != nil {
-			return nil, fmt.Errorf("%w: %w", ErrTranscodeFailed, waitErr)
-		}
-		if !running {
-			return nil, ErrSegmentNotFound
+			if !running && waitErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrTranscodeFailed, waitErr)
+			}
+			if !running {
+				// Recheck once in case the file finished just before FFmpeg exited.
+				if segment, err := s.OpenSegment(name); err == nil {
+					return segment, nil
+				} else if !errors.Is(err, ErrSegmentNotFound) {
+					return nil, err
+				}
+				return nil, ErrSegmentNotFound
+			}
 		}
 
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-deadline:
+		case <-deadlineTimer.C:
 			return nil, ErrSegmentNotFound
-		case <-time.After(outputPollInterval):
+		case _, ok := <-ready:
+			if !ok {
+				ready = nil
+			}
+		case <-pollTimer.C:
+			poll = min(poll*2, outputPollInterval)
+			pollTimer.Reset(poll)
+		}
+
+		segment, err := s.OpenSegment(name)
+		if err == nil {
+			return segment, nil
+		}
+		if !errors.Is(err, ErrSegmentNotFound) {
+			return nil, err
 		}
 	}
 }
@@ -7339,11 +7438,8 @@ func (s *TranscodeSession) RestartSeekTarget(segNum int) (float64, bool, error) 
 		return 0, false, nil
 	}
 
-	segDuration := defaultSegmentDuration
-	if opts := s.Opts(); opts.SegmentDuration > 0 {
-		segDuration = opts.SegmentDuration
-	}
-	return float64(segNum * segDuration), true, nil
+	start, _ := newStartupTimeline(s.Opts()).SegmentRange(segNum)
+	return start, true, nil
 }
 
 // ReportSegmentDownloaded records that the client has downloaded the given

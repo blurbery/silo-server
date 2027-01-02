@@ -353471,6 +353471,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "startup_ramp_mode": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startup_ramp_slot": {
+            "format": "int64",
+            "type": "integer"
+          },
           "stream_location": {
             "type": "string"
           },
@@ -354068,6 +354076,9 @@
       "transcodenode_TranscodeStartRequest": {
         "additionalProperties": true,
         "properties": {
+          "allow_startup_ramp": {
+            "type": "boolean"
+          },
           "audio_recipe_version": {
             "type": "string"
           },
@@ -354181,6 +354192,14 @@
             "type": "string"
           },
           "start_segment_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startup_ramp_mode": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startup_ramp_slot": {
             "format": "int64",
             "type": "integer"
           },
@@ -354342,6 +354361,14 @@
           },
           "software_video_decode": {
             "type": "boolean"
+          },
+          "startup_ramp_mode": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "startup_ramp_slot": {
+            "format": "int64",
+            "type": "integer"
           },
           "status": {
             "type": "string"

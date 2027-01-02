@@ -198,12 +198,7 @@ func crc32MPEG2(data []byte) uint32 {
 // session's init segment has no samples, decoding from segment's start, or
 // nil (a zero-byte answer) when the init segment cannot be read.
 func (s *TranscodeSession) emptyFMP4Fragment(segment int) []byte {
-	s.mu.Lock()
-	segmentDuration := s.opts.SegmentDuration
-	s.mu.Unlock()
-	if segmentDuration <= 0 {
-		segmentDuration = defaultSegmentDuration
-	}
+	start, _ := newStartupTimeline(s.Opts()).SegmentRange(segment)
 	root, err := os.OpenRoot(s.outputDir)
 	if err != nil {
 		return nil
@@ -217,7 +212,6 @@ func (s *TranscodeSession) emptyFMP4Fragment(segment int) []byte {
 	if err != nil || len(scales) == 0 {
 		return nil
 	}
-	start := float64(segment * segmentDuration)
 	var trafs []byte
 	for _, id := range slices.Sorted(maps.Keys(scales)) {
 		decodeTime := uint64(math.Round(start * float64(scales[id])))

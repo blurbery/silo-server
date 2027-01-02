@@ -193,6 +193,8 @@ type Claims struct {
 	CopySeekAnchorResolved     bool    `json:"origin_ok,omitempty"`
 	SegmentDuration            int     `json:"segd,omitempty"`
 	StartSegmentNumber         int     `json:"ssn,omitempty"`
+	StartupRampMode            int     `json:"srmp,omitempty"`
+	StartupRampSlot            int     `json:"srms,omitempty"`
 	SubtitleTrackIndex         int     `json:"sti,omitempty"`
 	SubtitleBurnIn             bool    `json:"sbi,omitempty"`
 	SubtitleCodec              string  `json:"sbc,omitempty"`

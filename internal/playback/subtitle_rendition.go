@@ -389,10 +389,12 @@ func (s *TranscodeSession) subtitleSegmentPlacement(span subtitleCueSpan, segNum
 // on an encode's grid, and on a copy once its plan or playlist lists it.
 func (s *TranscodeSession) subtitleSegmentPlacementKnown(span subtitleCueSpan, segNum int) (subtitleCueWindow, bool) {
 	opts := s.Opts()
-	segDur := renditionSegmentDuration(opts)
+	tl := newStartupTimeline(opts)
+	spanStart, _ := tl.SegmentRange(span.start)
+	segStart, segDurSec := tl.SegmentRange(segNum)
 	grid := subtitleCueWindow{
-		offset: float64((segNum - span.start) * segDur), duration: float64(segDur),
-		open: !strings.EqualFold(opts.TargetCodecVideo, "copy") && segNum >= syntheticSegmentCount(opts.TotalDuration, segDur)-1,
+		offset: segStart - spanStart, duration: segDurSec,
+		open: !strings.EqualFold(opts.TargetCodecVideo, "copy") && segNum >= tl.TotalSegmentCount()-1,
 	}
 	var durations []float64
 	final := false
