@@ -281,10 +281,13 @@ func promoteCandidateRoot(filePath, currentRoot, title string, year int, library
 		parentIDs := ParseFolderIDs(parentBase) != nil
 		// A franchise folder can hold remakes told apart by a bare year
 		// (Doctor Who/Doctor Who 1963/Doctor.Who.S01.1080p).
+		// A bracketed year keeps the shared root its plain season folders have.
 		if hasSeasonStructure && !parentIDs {
-			if title, _, ok := splitBareReleaseYear(normalizeInferComparable(currentBase)); ok &&
-				title == normalizeInferComparable(parentBase) && seasonFolderNamesTitle(cleanRoot, filePath, title) {
-				return cleanRoot
+			if name, bracketed := parseTitleYearCandidate(currentBase); bracketed == 0 {
+				title, _, ok := splitBareReleaseYear(normalizeInferComparable(name))
+				if ok && title == normalizeInferComparable(parentBase) && seasonFolderNamesTitle(cleanRoot, filePath, title) {
+					return cleanRoot
+				}
 			}
 		}
 		childTitle, childYear := parseInferTitleYear(currentBase)

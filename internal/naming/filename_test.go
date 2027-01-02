@@ -538,6 +538,21 @@ func TestResolvePathContext(t *testing.T) {
 			wantMovieFolderEvidence: false,
 		},
 		{
+			// The file names the show, so its folder's year is the season.
+			name:                    "season named by its year holding the same season folder",
+			path:                    "/tv/MythBusters Season 2012/Season 2012/MythBusters.S2012E01.mkv",
+			libraryRoots:            []string{"/tv"},
+			libraryType:             "series",
+			wantType:                "series",
+			wantRoot:                "/tv/MythBusters Season 2012",
+			wantTitle:               "MythBusters",
+			wantSeason:              2012,
+			wantEpisode:             1,
+			wantEpisodePattern:      true,
+			wantSeasonStructure:     true,
+			wantMovieFolderEvidence: false,
+		},
+		{
 			// The range in the folder name isn't the season of a compact number.
 			name:                    "compact episode number in a pack of several seasons",
 			path:                    "/tv/Undercover/Undercover.S01-03.COMPLETE.720p-GRP/grp-undercover.201.720p.mkv",
@@ -773,16 +788,21 @@ func TestMixedLibraryTVDBTaggedShowFolderIsSeries(t *testing.T) {
 // promotion and group identity see.
 func TestDatedSeriesRootsStayDistinct(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct{ name, path, wantRoot, wantTitle string }{
-		{"remake in a franchise folder", "/tv/Doctor Who/Doctor Who 1963/Doctor.Who.S01.1080p/Doctor.Who.S01E01.mkv", "/tv/Doctor Who/Doctor Who 1963", "Doctor Who 1963"},
-		{"dated folder in a tagged show folder", "/tv/Undercover {tvdb-361549}/Undercover 2011/Undercover.S01.1080p/Undercover.S01E01.mkv", "/tv/Undercover {tvdb-361549}", "Undercover 2011"},
-		{"dated season pack in the library folder", "/tv/Undercover.2011.S01.1080p.BluRay-GRP/Undercover.2011.S01E01.mkv", "/tv/Undercover.2011.S01.1080p.BluRay-GRP", "Undercover 2011"},
+	for _, tt := range []struct {
+		name, path, wantRoot, wantTitle string
+		wantYear                        int
+	}{
+		{"remake in a franchise folder", "/tv/Doctor Who/Doctor Who 1963/Doctor.Who.S01.1080p/Doctor.Who.S01E01.mkv", "/tv/Doctor Who/Doctor Who 1963", "Doctor Who 1963", 0},
+		{"dated folder in a tagged show folder", "/tv/Undercover {tvdb-361549}/Undercover 2011/Undercover.S01.1080p/Undercover.S01E01.mkv", "/tv/Undercover {tvdb-361549}", "Undercover 2011", 0},
+		{"dated season pack in the library folder", "/tv/Undercover.2011.S01.1080p.BluRay-GRP/Undercover.2011.S01E01.mkv", "/tv/Undercover.2011.S01.1080p.BluRay-GRP", "Undercover 2011", 0},
+		// Season 01 beside this folder has the wrapper as its root, and one show needs one root.
+		{"bracketed year in a wrapper folder", "/tv/Doctor Who/Doctor Who (2005) {tvdb-78804}/Doctor.Who.S02.1080p/Doctor.Who.S02E01.mkv", "/tv/Doctor Who", "Doctor Who", 2005},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			group := InferGroupIdentity(tt.path, "series", inferTestRoots([]string{tt.path}, "series", "/tv")[tt.path])
-			if group.ObservedRootPath != tt.wantRoot || group.BaseTitle != tt.wantTitle || group.BaseYear != 0 || group.State != "resolved" {
-				t.Fatalf("group = %q %q %d %s, want %q %q 0 resolved", group.ObservedRootPath, group.BaseTitle, group.BaseYear, group.State, tt.wantRoot, tt.wantTitle)
+			if group.ObservedRootPath != tt.wantRoot || group.BaseTitle != tt.wantTitle || group.BaseYear != tt.wantYear || group.State != "resolved" {
+				t.Fatalf("group = %q %q %d %s, want %q %q %d resolved", group.ObservedRootPath, group.BaseTitle, group.BaseYear, group.State, tt.wantRoot, tt.wantTitle, tt.wantYear)
 			}
 		})
 	}
