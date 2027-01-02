@@ -195,7 +195,14 @@ LOCK TABLE public.media_files, public.episode_libraries, public.spanned_episode_
 -- +goose StatementBegin
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM public.spanned_episode_holds) THEN
+    -- A hold can outlive its use when a sweep or a move raced the restore.
+    -- Its episode has the date back, so only the others matter.
+    IF EXISTS (
+        SELECT 1 FROM public.spanned_episode_holds h
+        JOIN public.media_files mf ON mf.id = h.media_file_id
+        WHERE NOT EXISTS (SELECT 1 FROM public.episode_libraries el
+                          WHERE el.episode_id = h.episode_id AND el.media_folder_id = mf.media_folder_id)
+    ) THEN
         RAISE EXCEPTION 'Cannot roll back while missing files hold episode dates. Retry after the episodes return or the missing files expire.';
     END IF;
 END;
