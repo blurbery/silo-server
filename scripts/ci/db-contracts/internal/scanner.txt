@@ -24,6 +24,9 @@
 # A series refresh retries if an episode membership returns during the unlink.
 ./internal/scanner TestClearSeriesDuringMembershipRestoreDB
 
+# Deleting one format of an ebook does not lose the reader's place in the book.
+./internal/scanner TestDeletedEbookFormatKeepsReadingPlaceDB
+
 # An ebook file that leaves or moves takes along what only it or its info file gave.
 ./internal/scanner TestEbookFileLeavesWithItsInfoDB
 

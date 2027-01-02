@@ -362,10 +362,17 @@ func removeLibraryFileBatch(ctx context.Context, pool *pgxpool.Pool, folderID in
 				if err := transferSharedFiles(ctx, tx, folderID, locked, destinations, sourceRemains); err != nil || keepRest {
 					return err
 				}
+				// A book that survives a library's deletion keeps its reading
+				// places. Files outside a library's folders are still deleted
+				// with theirs (docs/architecture/missing-files.md).
+				keepPlaces := KeepReadingPlacesCTE
+				if sourceRemains {
+					keepPlaces = ""
+				}
 				return tx.QueryRow(ctx, `WITH deleted AS (
 					DELETE FROM media_files WHERE media_folder_id = $1 AND id = ANY($2)
-					RETURNING id, extra_id
-				)`+ClearEmptiedExtraStillsCTE+`
+					RETURNING id, extra_id, media_folder_id
+				)`+ClearEmptiedExtraStillsCTE+keepPlaces+`
 				SELECT count(*) FROM deleted`, folderID, locked).Scan(&deleted)
 			})
 			if !isLockNotAvailable(err) {
