@@ -90,9 +90,10 @@ func (r recapChapter) correct(audio Segment) (Segment, bool) {
 
 // mayRecoverIntro reports whether a file whose winning match was rejected may
 // take another one. That match is weaker evidence than one that won outright,
-// so it is only for a file that would otherwise end up without an intro: one
-// with no intro and no chapter to take it from, or one whose stored audio
-// match a complete comparison would withdraw (reconcileUnmatchedIntro).
+// so it is only for a file this comparison would otherwise leave without an
+// intro: one with no intro and no chapter to take it from, or one whose stored
+// audio match would be withdrawn (reconcileUnmatchedIntro). Like any audio
+// match, it then keeps a later chapter copy from another version out.
 func (g candidateGroup) mayRecoverIntro(c Candidate, complete bool) bool {
 	if c.recap.prefix > 0 {
 		return false
