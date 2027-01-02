@@ -54,14 +54,24 @@ differences are allowed:
   the season folder doesn't match: it may be a remake of the show the folder is named after.
 - **Any title, under a show folder with a provider ID**, when the season folder is named `S01` with
   only release details after it, or like a release of that season
-  (`Haus.des.Geldes.S01.German.1080p`, `namesSeasonPack`).
+  (`Haus.des.Geldes.S01.German.1080p`, `namesSeasonPack`). In the second form, when the show's year
+  is known, a folder whose title ends in a different bare year stays separate (`namesOtherYear`:
+  `Doctor Who (1963) {tvdb-76107}/Doctor.Who.2005.S01.COMPLETE`). A name with only release details
+  after `S01` still joins.
 
 A bare year stays in the show's title, as in `Space 1999`, and that title is searched first. When
-it finds no match, and the show's season folder or a file in it leaves the year out, the matcher
-tries the title with the year (`ParseShowFolderReleaseYear`), and then without it if the season
-folder was the one to leave it out. For a loose
-episode or a season pack with no show folder nothing confirms the year, so the matcher tries them
-apart only when the first search returned no candidates (`ParseSeriesReleaseYear`).
+it finds no match, `showFolderReleaseYear` checks every file sharing the show's root (not only the
+one the group is matched by) for a season folder or file name that leaves the year out. If one
+does, the matcher tries the title with the year (`ParseShowFolderReleaseYear`), and then without
+it if a season folder left it out. For a loose episode or a season pack with no show folder
+nothing confirms the year, so the matcher tries them apart only when the first search returned no
+candidates (`ParseSeriesReleaseYear`). A season pack that shares its root with other folders gets
+no such alternate, because its year can't speak for them.
+
+A year after a season word in a show folder (`Hunting Season 2012`) dates the show when a season
+folder is inside. It stays the season when the file names the show without the season word
+(`MythBusters Season 2012/Season 10/MythBusters - S10E01`) or the folder inside has the same year.
+`TestYearAfterSeasonWord` holds these cases.
 
 ### Extras folders in a series library
 
