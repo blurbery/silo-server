@@ -283,6 +283,9 @@ func (c *extrasClassifier) belongsToShow(dir string) bool {
 	belongs := false
 	visit := func(file string) (bool, string) {
 		owns, other := c.fileEvidence(file, dir, singleShowDepth)
+		if _, extra := naming.ParseExtraSuffix(file); extra {
+			other = "" // a loose trailer, not another title
+		}
 		belongs = other == "" && (belongs || owns)
 		return other != "", ""
 	}

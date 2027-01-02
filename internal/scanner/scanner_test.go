@@ -26,6 +26,8 @@ func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 		"Show/Extras/Season 01/Featurettes/01 - Set Tour.mkv":     "Show",
 		"Show/Extras/Season 02/Disc 1/01 - Making Of.mkv":         "Show",
 		"Show/Specials/Show S00E01.mkv":                           "",
+		// A mixed library reads a loose trailer as a film of its own.
+		"Show/Teaser One-trailer.mkv":                             "Show",
 		"Show/Specials/Extras/Season 01/Season 01 - Gag Reel.mkv": "Show/Specials",
 
 		"Kids/Other Show S01E01.mkv":                 "",
@@ -52,20 +54,22 @@ func TestSeasonFoldersInsideShowExtras(t *testing.T) {
 		}
 		paths = append(paths, path)
 	}
-	full := newExtrasClassifier("series", roots, roots, paths)
-	for name, wantOwner := range tests {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		for scan, classifier := range map[string]*extrasClassifier{
-			"full scan":    full,
-			"subtree scan": newExtrasClassifier("series", roots, []string{filepath.Dir(path)}, []string{path}),
-			"file event":   newWatchExtrasClassifier("series", roots),
-		} {
-			owner := ""
-			if extra, ok := classifier.classify(path); ok {
-				owner, _ = filepath.Rel(root, extraParentLookupDir(extra))
-			}
-			if filepath.ToSlash(owner) != wantOwner {
-				t.Errorf("%s: %s: owner = %q, want %q", scan, name, owner, wantOwner)
+	for _, library := range []string{"series", "mixed"} {
+		full := newExtrasClassifier(library, roots, roots, paths)
+		for name, wantOwner := range tests {
+			path := filepath.Join(root, filepath.FromSlash(name))
+			for scan, classifier := range map[string]*extrasClassifier{
+				"full scan":    full,
+				"subtree scan": newExtrasClassifier(library, roots, []string{filepath.Dir(path)}, []string{path}),
+				"file event":   newWatchExtrasClassifier(library, roots),
+			} {
+				owner := ""
+				if extra, ok := classifier.classify(path); ok {
+					owner, _ = filepath.Rel(root, extraParentLookupDir(extra))
+				}
+				if filepath.ToSlash(owner) != wantOwner {
+					t.Errorf("%s library, %s: %s: owner = %q, want %q", library, scan, name, owner, wantOwner)
+				}
 			}
 		}
 	}
